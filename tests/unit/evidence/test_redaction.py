@@ -36,3 +36,12 @@ def test_redaction_uses_a_stable_kind_for_a_key_with_multiple_sensitive_words() 
     result = Redactor().redact({"token_secret": "hidden"})
 
     assert result.findings[0].kind == "token"
+
+
+def test_redaction_redacts_camel_case_sensitive_keys() -> None:
+    """Would fail if an API credential stored under apiKey reached model input."""
+    result = Redactor().redact({"apiKey": "sensitive-value"})
+
+    assert "sensitive-value" not in result.text
+    assert result.findings[0].kind == "api_key"
+    assert result.findings[0].path == "$.apiKey"

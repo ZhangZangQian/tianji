@@ -53,3 +53,78 @@ def test_load_model_profiles_rejects_credential_values(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="credential values"):
         load_model_profiles(path)
+
+
+def test_load_model_profiles_rejects_nested_generation_credentials(tmp_path: Path) -> None:
+    """Would fail if an adapter setting could retain a credential value."""
+    path = tmp_path / "profiles.json"
+    path.write_text(
+        json.dumps(
+            {
+                "profiles": [
+                    {
+                        "id": "unsafe-generation",
+                        "provider": "openai",
+                        "model": "gpt-5",
+                        "generation": {"adapter": {"apiKey": "must-not-be-here"}},
+                        "credential_env_var": "OPENAI_API_KEY",
+                    }
+                ]
+            }
+        )
+    )
+
+    with pytest.raises(ValueError, match="credential values"):
+        load_model_profiles(path)
+
+
+def test_load_model_profiles_rejects_compact_nested_credential_key(tmp_path: Path) -> None:
+    """Would fail if compact credential-bearing adapter keys bypassed validation."""
+    path = tmp_path / "profiles.json"
+    path.write_text(
+        json.dumps(
+            {
+                "profiles": [
+                    {
+                        "id": "unsafe-compact-generation",
+                        "provider": "openai",
+                        "model": "gpt-5",
+                        "generation": {"adapter": {"credentialBundle": "must-not-be-here"}},
+                        "credential_env_var": "OPENAI_API_KEY",
+                    }
+                ]
+            }
+        )
+    )
+
+    with pytest.raises(ValueError, match="credential values"):
+        load_model_profiles(path)
+
+
+def test_load_model_profiles_deep_freezes_generation_settings(tmp_path: Path) -> None:
+    """Would fail if nested generation structures could mutate after loading."""
+    path = tmp_path / "profiles.json"
+    path.write_text(
+        json.dumps(
+            {
+                "profiles": [
+                    {
+                        "id": "safe",
+                        "provider": "openai",
+                        "model": "gpt-5",
+                        "generation": {"adapter": {"labels": ["reliable"]}},
+                        "credential_env_var": "OPENAI_API_KEY",
+                    }
+                ]
+            }
+        )
+    )
+
+    generation = load_model_profiles(path)["safe"].generation
+    adapter = generation["adapter"]
+    labels = adapter["labels"]
+
+    with pytest.raises(TypeError):
+        adapter["new_setting"] = "blocked"
+    with pytest.raises(AttributeError):
+        labels.append("blocked")

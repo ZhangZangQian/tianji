@@ -9,11 +9,19 @@ from dataclasses import dataclass
 
 _REDACTED = "[REDACTED]"
 _KEY_SEGMENT = re.compile(r"[^a-z0-9]+")
+_CAMEL_CASE_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _BEARER_TOKEN = re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
 _URI_CREDENTIALS = re.compile(
     r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)(?P<credentials>[^\s/@:]+:[^\s/@]+)@"
 )
-_SENSITIVE_KEY_KINDS = ("authorization", "token", "secret", "password", "cookie")
+_SENSITIVE_KEY_KINDS = (
+    "authorization",
+    "token",
+    "secret",
+    "password",
+    "cookie",
+    "credential",
+)
 
 
 @dataclass(frozen=True)
@@ -74,7 +82,7 @@ class Redactor:
     ) -> object:
         key_text = str(key)
         item_path = _json_path(path, key_text)
-        kind = _sensitive_key_kind(key_text)
+        kind = sensitive_key_kind(key_text)
         if kind is not None:
             findings.append(RedactionFinding(kind=kind, path=item_path))
             return _REDACTED
@@ -103,12 +111,13 @@ def _json_path(parent: str, key: str) -> str:
     return f"{parent}[{json.dumps(key, ensure_ascii=False)}]"
 
 
-def _sensitive_key_kind(key: str) -> str | None:
-    normalized = _KEY_SEGMENT.sub("_", key.lower()).strip("_")
+def sensitive_key_kind(key: str) -> str | None:
+    normalized = _KEY_SEGMENT.sub("_", _CAMEL_CASE_BOUNDARY.sub("_", key).lower()).strip("_")
     parts = set(normalized.split("_"))
-    if "api_key" in normalized or {"api", "key"}.issubset(parts):
+    compact = normalized.replace("_", "")
+    if "apikey" in compact:
         return "api_key"
     for kind in _SENSITIVE_KEY_KINDS:
-        if kind in parts:
+        if kind in parts or kind in compact:
             return kind
     return None
