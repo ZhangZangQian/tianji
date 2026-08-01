@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 
 import httpx
 
 from tianji_ops_agent.adapters._http import http_failure
-from tianji_ops_agent.adapters._safe_results import bound_strings
-from tianji_ops_agent.domain.models import ToolResult
-from tianji_ops_agent.evidence.bounds import serialized_json_size
+from tianji_ops_agent.adapters._safe_results import (
+    MIN_TOOL_RESULT_BYTES,
+    bound_strings,
+    tool_result_json_size,
+)
+from tianji_ops_agent.domain.models import EvidenceRef, ToolResult
 from tianji_ops_agent.evidence.store import EvidenceStore
 
 
@@ -38,7 +42,7 @@ class PrometheusAdapter:
             raise ValueError("maximum Prometheus samples must be positive")
         if max_labels <= 0:
             raise ValueError("maximum Prometheus labels must be positive")
-        if max_result_bytes < serialized_json_size({"series": []}):
+        if max_result_bytes < MIN_TOOL_RESULT_BYTES:
             raise ValueError("maximum Prometheus result size is too small")
         if timeout <= 0:
             raise ValueError("Prometheus timeout must be positive")
@@ -94,10 +98,6 @@ class PrometheusAdapter:
         )
         if not isinstance(safe_value, list):
             raise TypeError("redacted Prometheus series must remain a list")
-        safe_value, byte_truncated = _fit_prometheus_bytes(
-            safe_value,
-            max_bytes=self._max_result_bytes,
-        )
         evidence_ref = self._evidence_store.put(
             source="prometheus",
             content=response.content,
@@ -105,14 +105,11 @@ class PrometheusAdapter:
             query={"expression": expression, "start": start, "end": end},
         )
         evidence_truncated = self._evidence_store.read_redacted(evidence_ref).truncated
-        truncated = (
-            semantic_truncated or value_truncated or byte_truncated or evidence_truncated
-        )
-        return ToolResult.succeeded(
-            summary=f"Prometheus returned {len(safe_value)} bounded series.",
-            data={"series": safe_value},
-            evidence_refs=(evidence_ref,),
-            warnings=("truncated",) if truncated else (),
+        return _bounded_prometheus_result(
+            safe_value,
+            evidence_ref=evidence_ref,
+            already_truncated=semantic_truncated or value_truncated or evidence_truncated,
+            max_bytes=self._max_result_bytes,
         )
 
 
@@ -150,7 +147,11 @@ def _prometheus_sample(value: object) -> list[object]:
 
 
 def _is_scalar(value: object) -> bool:
-    return isinstance(value, str | int | float) and not isinstance(value, bool)
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return isinstance(value, str | int)
 
 
 def _string_mapping(value: object, label: str) -> dict[str, str]:
@@ -199,25 +200,42 @@ def _bound_prometheus_series(
     return bounded, truncated
 
 
-def _fit_prometheus_bytes(
+def _bounded_prometheus_result(
     series: list[object],
     *,
+    evidence_ref: EvidenceRef,
+    already_truncated: bool,
     max_bytes: int,
-) -> tuple[list[object], bool]:
-    truncated = False
-    while serialized_json_size({"series": series}) > max_bytes and series:
-        member = series[-1]
-        if not isinstance(member, dict):
-            series.pop()
-            truncated = True
-            continue
-        values = member.get("values")
-        metric = member.get("metric")
-        if isinstance(values, list) and values:
-            values.pop()
-        elif isinstance(metric, dict) and metric:
-            metric.pop(next(reversed(metric)))
-        else:
-            series.pop()
-        truncated = True
-    return series, truncated
+) -> ToolResult:
+    byte_truncated = False
+    while True:
+        truncated = already_truncated or byte_truncated
+        result = ToolResult.succeeded(
+            summary=f"Prometheus returned {len(series)} bounded series.",
+            data={"series": series},
+            evidence_refs=(evidence_ref,),
+            warnings=("truncated",) if truncated else (),
+        )
+        if tool_result_json_size(result) <= max_bytes:
+            return result
+        if not _prune_prometheus_series(series):
+            raise ValueError("maximum Prometheus result size cannot fit the result envelope")
+        byte_truncated = True
+
+
+def _prune_prometheus_series(series: list[object]) -> bool:
+    if not series:
+        return False
+    member = series[-1]
+    if not isinstance(member, dict):
+        series.pop()
+        return True
+    values = member.get("values")
+    metric = member.get("metric")
+    if isinstance(values, list) and values:
+        values.pop()
+    elif isinstance(metric, dict) and metric:
+        metric.pop(next(reversed(metric)))
+    else:
+        series.pop()
+    return True

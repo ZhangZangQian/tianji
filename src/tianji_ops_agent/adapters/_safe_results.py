@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+from tianji_ops_agent.domain.models import ToolResult
 from tianji_ops_agent.evidence.bounds import bound_key, bound_text
+
+MIN_TOOL_RESULT_BYTES = 512
 
 
 def bound_strings(value: object, *, max_bytes: int) -> tuple[object, bool]:
@@ -31,3 +34,8 @@ def bound_strings(value: object, *, max_bytes: int) -> tuple[object, bool]:
             truncated = truncated or item_truncated
         return bounded_items, truncated
     return value, False
+
+
+def tool_result_json_size(result: ToolResult) -> int:
+    """Measure the exact Pydantic JSON representation sent across the Agent boundary."""
+    return len(result.model_dump_json().encode("utf-8"))

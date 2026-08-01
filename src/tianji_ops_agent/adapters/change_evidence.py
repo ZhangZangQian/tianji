@@ -6,12 +6,15 @@ import json
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 
-from tianji_ops_agent.domain.models import ToolResult
+from tianji_ops_agent.adapters._safe_results import (
+    MIN_TOOL_RESULT_BYTES,
+    tool_result_json_size,
+)
+from tianji_ops_agent.domain.models import EvidenceRef, ToolResult
 from tianji_ops_agent.evidence.bounds import (
     JsonBounder,
     JsonBounds,
     bound_text,
-    serialized_json_size,
 )
 from tianji_ops_agent.evidence.store import EvidenceStore
 
@@ -38,7 +41,7 @@ class ChangeEvidenceAdapter:
             raise ValueError("maximum change evidence results must be positive")
         if max_value_bytes <= 0:
             raise ValueError("maximum change evidence value size must be positive")
-        if max_result_bytes < serialized_json_size({"changes": []}):
+        if max_result_bytes < MIN_TOOL_RESULT_BYTES:
             raise ValueError("maximum change evidence result size is too small")
         self._fixtures = tuple(dict(item) for item in fixtures)
         self._evidence_store = evidence_store
@@ -101,10 +104,6 @@ class ChangeEvidenceAdapter:
                 bounds=self._nested_bounds,
                 max_value_bytes=self._max_value_bytes,
             )
-            safe_value, byte_truncated = _fit_change_bytes(
-                safe_value,
-                max_bytes=self._max_result_bytes,
-            )
         except (TypeError, ValueError):
             return ToolResult.failed(
                 error_code="change_evidence_invalid_fixture",
@@ -123,17 +122,13 @@ class ChangeEvidenceAdapter:
             },
         )
         evidence_truncated = self._evidence_store.read_redacted(evidence_ref).truncated
-        truncated = (
-            len(matches) > self._max_results
-            or value_truncated
-            or byte_truncated
-            or evidence_truncated
-        )
-        return ToolResult.succeeded(
-            summary=f"Change evidence returned {len(safe_value)} bounded changes.",
-            data={"changes": safe_value},
-            evidence_refs=(evidence_ref,),
-            warnings=("truncated",) if truncated else (),
+        return _bounded_change_result(
+            safe_value,
+            evidence_ref=evidence_ref,
+            already_truncated=(
+                len(matches) > self._max_results or value_truncated or evidence_truncated
+            ),
+            max_bytes=self._max_result_bytes,
         )
 
 
@@ -198,13 +193,25 @@ def _bound_change_items(
     return bounded, truncated or bounder.truncated
 
 
-def _fit_change_bytes(
+def _bounded_change_result(
     changes: list[object],
     *,
+    evidence_ref: EvidenceRef,
+    already_truncated: bool,
     max_bytes: int,
-) -> tuple[list[object], bool]:
-    truncated = False
-    while serialized_json_size({"changes": changes}) > max_bytes and changes:
+) -> ToolResult:
+    byte_truncated = False
+    while True:
+        truncated = already_truncated or byte_truncated
+        result = ToolResult.succeeded(
+            summary=f"Change evidence returned {len(changes)} bounded changes.",
+            data={"changes": changes},
+            evidence_refs=(evidence_ref,),
+            warnings=("truncated",) if truncated else (),
+        )
+        if tool_result_json_size(result) <= max_bytes:
+            return result
+        if not changes:
+            raise ValueError("maximum change evidence size cannot fit the result envelope")
         changes.pop()
-        truncated = True
-    return changes, truncated
+        byte_truncated = True

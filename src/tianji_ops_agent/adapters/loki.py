@@ -7,9 +7,12 @@ from collections.abc import Mapping
 import httpx
 
 from tianji_ops_agent.adapters._http import http_failure
-from tianji_ops_agent.adapters._safe_results import bound_strings
-from tianji_ops_agent.domain.models import ToolResult
-from tianji_ops_agent.evidence.bounds import serialized_json_size
+from tianji_ops_agent.adapters._safe_results import (
+    MIN_TOOL_RESULT_BYTES,
+    bound_strings,
+    tool_result_json_size,
+)
+from tianji_ops_agent.domain.models import EvidenceRef, ToolResult
 from tianji_ops_agent.evidence.store import EvidenceStore
 
 
@@ -42,7 +45,7 @@ class LokiAdapter:
             raise ValueError("Loki timeout must be positive")
         if not base_url.strip():
             raise ValueError("Loki base URL must not be blank")
-        if max_result_bytes < serialized_json_size({"streams": []}):
+        if max_result_bytes < MIN_TOOL_RESULT_BYTES:
             raise ValueError("maximum Loki result size is too small")
         self._client = client
         self._base_url = base_url.rstrip("/")
@@ -99,10 +102,6 @@ class LokiAdapter:
         )
         if not isinstance(safe_value, list):
             raise TypeError("redacted Loki streams must remain a list")
-        safe_value, byte_truncated = _fit_loki_bytes(
-            safe_value,
-            max_bytes=self._max_result_bytes,
-        )
         evidence_ref = self._evidence_store.put(
             source="loki",
             content=response.content,
@@ -110,19 +109,11 @@ class LokiAdapter:
             query={"expression": expression, "start": start, "end": end},
         )
         evidence_truncated = self._evidence_store.read_redacted(evidence_ref).truncated
-        truncated = (
-            semantic_truncated or value_truncated or byte_truncated or evidence_truncated
-        )
-        line_count = sum(
-            len(stream.get("values", []))
-            for stream in safe_value
-            if isinstance(stream, Mapping)
-        )
-        return ToolResult.succeeded(
-            summary=f"Loki returned {line_count} bounded log lines.",
-            data={"streams": safe_value},
-            evidence_refs=(evidence_ref,),
-            warnings=("truncated",) if truncated else (),
+        return _bounded_loki_result(
+            safe_value,
+            evidence_ref=evidence_ref,
+            already_truncated=semantic_truncated or value_truncated or evidence_truncated,
+            max_bytes=self._max_result_bytes,
         )
 
 
@@ -205,25 +196,47 @@ def _bound_loki_streams(
     return bounded, truncated
 
 
-def _fit_loki_bytes(
+def _bounded_loki_result(
     streams: list[object],
     *,
+    evidence_ref: EvidenceRef,
+    already_truncated: bool,
     max_bytes: int,
-) -> tuple[list[object], bool]:
-    truncated = False
-    while serialized_json_size({"streams": streams}) > max_bytes and streams:
-        member = streams[-1]
-        if not isinstance(member, dict):
-            streams.pop()
-            truncated = True
-            continue
-        values = member.get("values")
-        labels = member.get("stream")
-        if isinstance(values, list) and values:
-            values.pop()
-        elif isinstance(labels, dict) and labels:
-            labels.pop(next(reversed(labels)))
-        else:
-            streams.pop()
-        truncated = True
-    return streams, truncated
+) -> ToolResult:
+    byte_truncated = False
+    while True:
+        line_count = sum(
+            len(stream.get("values", []))
+            for stream in streams
+            if isinstance(stream, Mapping)
+        )
+        truncated = already_truncated or byte_truncated
+        result = ToolResult.succeeded(
+            summary=f"Loki returned {line_count} bounded log lines.",
+            data={"streams": streams},
+            evidence_refs=(evidence_ref,),
+            warnings=("truncated",) if truncated else (),
+        )
+        if tool_result_json_size(result) <= max_bytes:
+            return result
+        if not _prune_loki_streams(streams):
+            raise ValueError("maximum Loki result size cannot fit the result envelope")
+        byte_truncated = True
+
+
+def _prune_loki_streams(streams: list[object]) -> bool:
+    if not streams:
+        return False
+    member = streams[-1]
+    if not isinstance(member, dict):
+        streams.pop()
+        return True
+    values = member.get("values")
+    labels = member.get("stream")
+    if isinstance(values, list) and values:
+        values.pop()
+    elif isinstance(labels, dict) and labels:
+        labels.pop(next(reversed(labels)))
+    else:
+        streams.pop()
+    return True

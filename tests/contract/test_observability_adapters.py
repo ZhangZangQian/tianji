@@ -8,7 +8,7 @@ import pytest
 from tianji_ops_agent.adapters.change_evidence import ChangeEvidenceAdapter
 from tianji_ops_agent.adapters.loki import LokiAdapter
 from tianji_ops_agent.adapters.prometheus import PrometheusAdapter
-from tianji_ops_agent.domain.models import thaw_json_value
+from tianji_ops_agent.domain.models import ToolResult, thaw_json_value
 from tianji_ops_agent.evidence.redaction import Redactor
 from tianji_ops_agent.evidence.store import EvidenceStore, InMemoryEvidenceRepository
 
@@ -261,6 +261,46 @@ async def test_prometheus_rejects_malformed_success_members(member: object) -> N
     assert result.retryable is False
 
 
+@pytest.mark.parametrize("non_finite", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("position", [0, 1])
+async def test_prometheus_rejects_non_finite_sample_scalars(
+    non_finite: float,
+    position: int,
+) -> None:
+    """Would fail if NaN or infinity were accepted and serialized as Agent-facing null."""
+    sample: list[object] = ["1", "2"]
+    sample[position] = non_finite
+
+    def handle(_: httpx.Request) -> httpx.Response:
+        payload = {
+            "status": "success",
+            "data": {
+                "resultType": "matrix",
+                "result": [{"metric": {"pod": "api"}, "values": [sample]}],
+            },
+        }
+        return httpx.Response(
+            200,
+            content=json.dumps(payload, allow_nan=True).encode("utf-8"),
+            headers={"content-type": "application/json"},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        adapter = PrometheusAdapter(
+            client=client,
+            base_url="https://prometheus.example",
+            auth_headers={},
+            timeout=2.0,
+            evidence_store=_store(),
+        )
+        result = await adapter.query(expression="up", start="0", end="1")
+
+    assert result.status == "failed"
+    assert result.error_code == "prometheus_invalid_response"
+    assert result.retryable is False
+    assert '"series"' not in result.model_dump_json()
+
+
 @pytest.mark.parametrize(
     "stream",
     [
@@ -320,7 +360,7 @@ async def test_prometheus_bounds_aggregate_samples_labels_and_serialized_bytes()
             evidence_store=_store(),
             max_samples=50,
             max_labels=10,
-            max_result_bytes=2_048,
+            max_result_bytes=700,
         )
         result = await adapter.query(expression="up", start="0", end="1")
 
@@ -330,7 +370,9 @@ async def test_prometheus_bounds_aggregate_samples_labels_and_serialized_bytes()
     assert isinstance(series, list)
     assert sum(len(item["values"]) for item in series) <= 50
     assert sum(len(item["metric"]) for item in series) <= 10
-    assert len(json.dumps(data, separators=(",", ":")).encode("utf-8")) <= 2_048
+    serialized_result = result.model_dump_json()
+    assert len(serialized_result.encode("utf-8")) <= 700
+    assert ToolResult.model_validate_json(serialized_result) == result
     assert result.warnings == ("truncated",)
 
 
