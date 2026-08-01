@@ -95,6 +95,45 @@ class FragmentedToolCallChatModel(CapturingChatModel):
         )
 
 
+class MultipleUnindexedToolCallsChatModel(CapturingChatModel):
+    def _stream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> Iterator[ChatGenerationChunk]:
+        del stop, run_manager, kwargs
+        self.request_texts.append("\n".join(str(message.content) for message in messages))
+        if sum(isinstance(message, ToolMessage) for message in messages) >= 2:
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(content="Both handled", chunk_position="last")
+            )
+            return
+        yield ChatGenerationChunk(
+            message=AIMessageChunk(
+                content="",
+                tool_call_chunks=[
+                    {
+                        "name": "resource_query",
+                        "args": '{"kind":"Pod"}',
+                        "id": "call-pod",
+                        "index": None,
+                        "type": "tool_call_chunk",
+                    },
+                    {
+                        "name": "resource_query",
+                        "args": '{"kind":"Service"}',
+                        "id": "call-service",
+                        "index": None,
+                        "type": "tool_call_chunk",
+                    },
+                ],
+                chunk_position="last",
+            )
+        )
+
+
 class FakeModelGateway(ModelGateway):
     def __init__(self, model: BaseChatModel) -> None:
         self._model = model
@@ -313,6 +352,32 @@ async def test_fragmented_tool_arguments_emit_one_complete_proposal(tmp_path: Pa
     assert len(proposals) == 1
     assert proposals[0].arguments == {"kind": "Pod"}
     assert [event.type for event in events].count("tool_call_completed") == 1
+
+
+async def test_multiple_complete_unindexed_tool_calls_remain_distinct(tmp_path: Path) -> None:
+    """Would fail if independent index-less calls were concatenated into invalid JSON."""
+
+    @tool
+    def resource_query(kind: str) -> str:
+        """Query one resource kind."""
+        return f"queried {kind}"
+
+    model = MultipleUnindexedToolCallsChatModel(responses=iter(()))
+
+    events = [
+        event
+        async for event in _runtime(model, tmp_path, tools=(resource_query,)).run(
+            _run_context("run-unindexed"), TextInput(text="query pods and services")
+        )
+    ]
+
+    proposals = [event for event in events if event.type == "tool_call_proposed"]
+    assert [proposal.call_id for proposal in proposals] == ["call-pod", "call-service"]
+    assert [proposal.arguments for proposal in proposals] == [
+        {"kind": "Pod"},
+        {"kind": "Service"},
+    ]
+    assert [event.type for event in events].count("tool_call_completed") == 2
 
 
 async def test_budget_breach_finishes_inconclusively_with_usage_and_evidence(

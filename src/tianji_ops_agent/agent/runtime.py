@@ -62,9 +62,18 @@ class TextInput:
 
 @dataclass
 class _PendingToolCall:
+    sequence: int
     call_id: str | None = None
     tool_name: str | None = None
     argument_parts: list[str] = field(default_factory=list)
+
+
+@dataclass
+class _ToolCallAccumulator:
+    calls: dict[str, _PendingToolCall] = field(default_factory=dict)
+    lane_keys: list[str] = field(default_factory=list)
+    next_sequence: int = 0
+    next_anonymous: int = 0
 
 
 class AgentRuntime(Protocol):
@@ -125,7 +134,7 @@ class DeepAgentRuntime:
                 subagents=[],
             )
             proposed_calls: set[str] = set()
-            pending_tool_calls: dict[int, _PendingToolCall] = {}
+            pending_tool_calls = _ToolCallAccumulator()
             stream_input = {"messages": [HumanMessage(content=input.text)]}
             config = {"configurable": {"thread_id": context.run_id}}
             streaming_agent = cast(Any, agent)
@@ -178,7 +187,7 @@ class DeepAgentRuntime:
         chunk: object,
         tracker: BudgetTracker,
         proposed_calls: set[str],
-        pending_tool_calls: dict[int, _PendingToolCall],
+        pending_tool_calls: _ToolCallAccumulator,
         evidence: list[object],
     ) -> list[AgentEvent]:
         if not isinstance(chunk, tuple) or len(chunk) != 3:
@@ -201,7 +210,7 @@ class DeepAgentRuntime:
         data: object,
         tracker: BudgetTracker,
         proposed_calls: set[str],
-        pending_tool_calls: dict[int, _PendingToolCall],
+        pending_tool_calls: _ToolCallAccumulator,
         evidence: list[object],
     ) -> list[AgentEvent]:
         if not isinstance(data, tuple) or len(data) != 2:
@@ -215,7 +224,7 @@ class DeepAgentRuntime:
             if isinstance(message, AIMessageChunk):
                 self._accumulate_tool_call_chunks(message, pending_tool_calls)
                 if message.chunk_position == "last":
-                    if pending_tool_calls:
+                    if pending_tool_calls.calls:
                         events.extend(
                             self._finish_pending_tool_calls(
                                 tracker, proposed_calls, pending_tool_calls
@@ -244,12 +253,15 @@ class DeepAgentRuntime:
     def _accumulate_tool_call_chunks(
         self,
         message: AIMessageChunk,
-        pending_tool_calls: dict[int, _PendingToolCall],
+        pending_tool_calls: _ToolCallAccumulator,
     ) -> None:
-        for chunk in message.tool_call_chunks:
-            raw_index = chunk.get("index")
-            index = raw_index if isinstance(raw_index, int) else 0
-            pending = pending_tool_calls.setdefault(index, _PendingToolCall())
+        for position, chunk in enumerate(message.tool_call_chunks):
+            key = self._tool_call_chunk_key(pending_tool_calls, chunk, position)
+            pending = pending_tool_calls.calls.get(key)
+            if pending is None:
+                pending = _PendingToolCall(sequence=pending_tool_calls.next_sequence)
+                pending_tool_calls.next_sequence += 1
+                pending_tool_calls.calls[key] = pending
             chunk_id = chunk.get("id")
             chunk_name = chunk.get("name")
             chunk_args = chunk.get("args")
@@ -260,23 +272,60 @@ class DeepAgentRuntime:
             if isinstance(chunk_args, str):
                 pending.argument_parts.append(chunk_args)
 
+    def _tool_call_chunk_key(
+        self,
+        accumulator: _ToolCallAccumulator,
+        chunk: Mapping[str, object],
+        position: int,
+    ) -> str:
+        raw_index = chunk.get("index")
+        chunk_id = chunk.get("id")
+        if isinstance(raw_index, int):
+            key = f"index:{raw_index}"
+        elif isinstance(chunk_id, str) and chunk_id:
+            key = f"id:{chunk_id}"
+        elif position < len(accumulator.lane_keys):
+            return accumulator.lane_keys[position]
+        else:
+            key = f"order:{accumulator.next_anonymous}"
+            accumulator.next_anonymous += 1
+
+        if position < len(accumulator.lane_keys):
+            previous_key = accumulator.lane_keys[position]
+            if (
+                previous_key != key
+                and previous_key in accumulator.calls
+                and key not in accumulator.calls
+            ):
+                accumulator.calls[key] = accumulator.calls.pop(previous_key)
+            accumulator.lane_keys[position] = key
+        else:
+            accumulator.lane_keys.append(key)
+        return key
+
     def _finish_pending_tool_calls(
         self,
         tracker: BudgetTracker,
         proposed_calls: set[str],
-        pending_tool_calls: dict[int, _PendingToolCall],
+        pending_tool_calls: _ToolCallAccumulator,
     ) -> list[AgentEvent]:
         completed_calls: list[dict[str, object]] = []
-        for index, pending in sorted(pending_tool_calls.items()):
+        ordered_calls = sorted(
+            pending_tool_calls.calls.values(), key=lambda pending: pending.sequence
+        )
+        for pending in ordered_calls:
             arguments = _parse_tool_arguments("".join(pending.argument_parts))
             completed_calls.append(
                 {
-                    "id": pending.call_id or f"tool-call-{index}",
+                    "id": pending.call_id or f"tool-call-{pending.sequence}",
                     "name": pending.tool_name or "unknown",
                     "args": arguments,
                 }
             )
-        pending_tool_calls.clear()
+        pending_tool_calls.calls.clear()
+        pending_tool_calls.lane_keys.clear()
+        pending_tool_calls.next_sequence = 0
+        pending_tool_calls.next_anonymous = 0
         return self._propose_calls(completed_calls, tracker, proposed_calls)
 
     def _propose_tool_calls(
