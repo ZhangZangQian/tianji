@@ -208,8 +208,9 @@ def test_evidence_reference_rejects_oversized_immutable_envelope_strings() -> No
             **base,
         )
     with pytest.raises(ValidationError):
+        uri_prefix = "evidence://prometheus/"
         EvidenceRef(
-            uri="evidence://" + ("u" * 129),
+            uri=uri_prefix + ("u" * (129 - len(uri_prefix))),
             redaction_version="v1",
             **base,
         )
@@ -218,6 +219,45 @@ def test_evidence_reference_rejects_oversized_immutable_envelope_strings() -> No
             InMemoryEvidenceRepository(),
             Redactor(),
             redaction_version="界" * 22,
+        )
+
+
+@pytest.mark.parametrize(
+    "unsafe_value",
+    [
+        "\x00" * 64,
+        "\x1f" * 64,
+        '"\\' * 32,
+        "界" * 21,
+    ],
+)
+def test_evidence_reference_rejects_json_escape_expanding_strings(
+    unsafe_value: str,
+) -> None:
+    """Would fail if raw byte bounds ignored canonical JSON wire expansion."""
+    base = {
+        "source": "prometheus",
+        "captured_at": datetime.now(UTC),
+        "content_sha256": "0" * 64,
+    }
+
+    with pytest.raises(ValidationError):
+        EvidenceRef(
+            uri="evidence://prometheus/id",
+            redaction_version=unsafe_value,
+            **base,
+        )
+    with pytest.raises(ValidationError):
+        EvidenceRef(
+            uri=f"evidence://prometheus/{unsafe_value}",
+            redaction_version="v1",
+            **base,
+        )
+    with pytest.raises(ValueError, match="redaction version"):
+        EvidenceStore(
+            InMemoryEvidenceRepository(),
+            Redactor(),
+            redaction_version=unsafe_value,
         )
 
 

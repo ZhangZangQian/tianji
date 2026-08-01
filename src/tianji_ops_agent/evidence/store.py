@@ -16,10 +16,10 @@ from uuid import uuid4
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from tianji_ops_agent.domain.models import (
-    MAX_REDACTION_VERSION_BYTES,
     EvidenceRef,
     freeze_json_mapping,
     thaw_json_value,
+    validate_redaction_version,
 )
 from tianji_ops_agent.evidence.bounds import (
     JsonBounder,
@@ -127,12 +127,7 @@ class EvidenceStore:
     ) -> None:
         if max_excerpt_bytes <= 0:
             raise ValueError("maximum evidence excerpt size must be positive")
-        if not redaction_version.strip():
-            raise ValueError("redaction version must not be blank")
-        if redaction_version != redaction_version.strip():
-            raise ValueError("redaction version must not contain surrounding whitespace")
-        if len(redaction_version.encode("utf-8")) > MAX_REDACTION_VERSION_BYTES:
-            raise ValueError("redaction version is too large")
+        validate_redaction_version(redaction_version)
         if max_locator_bytes <= 0:
             raise ValueError("maximum evidence locator size must be positive")
         if max_query_bytes < 2:

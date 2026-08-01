@@ -1,3 +1,4 @@
+import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from enum import Enum
@@ -17,6 +18,10 @@ from pydantic import (
 _JSON_OBJECT_ADAPTER = TypeAdapter(dict[str, JsonValue])
 MAX_EVIDENCE_URI_BYTES = 128
 MAX_REDACTION_VERSION_BYTES = 64
+_EVIDENCE_URI_PATTERN = re.compile(
+    r"evidence://[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)+"
+)
+_REDACTION_VERSION_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 class DomainModel(BaseModel):
@@ -115,7 +120,7 @@ class ToolCall(SnapshotModel):
 class EvidenceRef(SnapshotModel):
     """Stable reference to evidence retained outside the model context."""
 
-    uri: str = Field(pattern=r"^evidence://.+")
+    uri: str
     source: Literal["kubernetes", "prometheus", "loki", "change"]
     captured_at: datetime
     content_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -124,20 +129,12 @@ class EvidenceRef(SnapshotModel):
     @field_validator("uri", mode="after")
     @classmethod
     def bound_uri(cls, value: str) -> str:
-        if len(value.encode("utf-8")) > MAX_EVIDENCE_URI_BYTES:
-            raise ValueError("evidence URI is too large")
-        return value
+        return validate_evidence_uri(value)
 
     @field_validator("redaction_version", mode="after")
     @classmethod
     def bound_redaction_version(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("redaction version must not be blank")
-        if value != value.strip():
-            raise ValueError("redaction version must not contain surrounding whitespace")
-        if len(value.encode("utf-8")) > MAX_REDACTION_VERSION_BYTES:
-            raise ValueError("redaction version is too large")
-        return value
+        return validate_redaction_version(value)
 
 
 class ToolResult(SnapshotModel):
@@ -263,6 +260,24 @@ def _deep_freeze(value: object) -> object:
         return MappingProxyType({str(key): _deep_freeze(item) for key, item in value.items()})
     if isinstance(value, (list, tuple, set, frozenset)):
         return tuple(_deep_freeze(item) for item in value)
+    return value
+
+
+def validate_evidence_uri(value: str) -> str:
+    """Validate a canonical evidence URI whose JSON representation needs no escaping."""
+    if _EVIDENCE_URI_PATTERN.fullmatch(value) is None:
+        raise ValueError("evidence URI must use canonical unreserved ASCII characters")
+    if len(value) > MAX_EVIDENCE_URI_BYTES:
+        raise ValueError("evidence URI is too large")
+    return value
+
+
+def validate_redaction_version(value: str) -> str:
+    """Validate a canonical ASCII version identifier safe for bounded JSON envelopes."""
+    if _REDACTION_VERSION_PATTERN.fullmatch(value) is None:
+        raise ValueError("redaction version must be a canonical ASCII identifier")
+    if len(value) > MAX_REDACTION_VERSION_BYTES:
+        raise ValueError("redaction version is too large")
     return value
 
 

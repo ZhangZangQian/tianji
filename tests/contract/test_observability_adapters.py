@@ -60,6 +60,30 @@ class OversizedEnvelopeEvidenceStore(EvidenceStore):
         )
 
 
+class MaximumEnvelopeEvidenceStore(OversizedEnvelopeEvidenceStore):
+    """Store double returning the largest valid canonical evidence envelope."""
+
+    def put(
+        self,
+        *,
+        source: Literal["kubernetes", "prometheus", "loki", "change"],
+        content: object,
+        locator: str,
+        query: Mapping[str, object] | None = None,
+        captured_at: datetime | None = None,
+    ) -> EvidenceRef:
+        del content, locator, query
+        uri_prefix = f"evidence://{source}/"
+        self._last_ref = EvidenceRef(
+            uri=uri_prefix + ("u" * (128 - len(uri_prefix))),
+            source=source,
+            captured_at=captured_at or datetime.now(UTC),
+            content_sha256="0" * 64,
+            redaction_version="v" * 64,
+        )
+        return self._last_ref
+
+
 async def test_prometheus_adapter_returns_bounded_redacted_result_with_evidence_ref() -> None:
     """Would fail if Prometheus returned unbounded or credential-bearing Agent content."""
     authorization = "Bearer transport-secret"
@@ -672,6 +696,73 @@ async def test_change_returns_bounded_failure_when_immutable_envelope_cannot_fit
     assert result.error_code == "change_evidence_result_too_large"
     assert result.retryable is False
     assert len(result.model_dump_json().encode("utf-8")) <= 640
+
+
+async def test_maximum_valid_evidence_envelope_fits_all_adapter_success_results() -> None:
+    """Would fail if the 640-byte minimum did not fit every valid minimal success envelope."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/query_range":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "success",
+                    "data": {
+                        "resultType": "matrix",
+                        "result": [{"metric": {}, "values": [["1", "1"]]}],
+                    },
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "status": "success",
+                "data": {
+                    "resultType": "streams",
+                    "result": [{"stream": {}, "values": [["1", "line"]]}],
+                },
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        prometheus_result = await PrometheusAdapter(
+            client=client,
+            base_url="https://prometheus.example",
+            auth_headers={},
+            timeout=2.0,
+            evidence_store=MaximumEnvelopeEvidenceStore(),
+            max_result_bytes=640,
+        ).query(expression="up", start="0", end="1")
+        loki_result = await LokiAdapter(
+            client=client,
+            base_url="https://loki.example",
+            auth_headers={},
+            timeout=2.0,
+            evidence_store=MaximumEnvelopeEvidenceStore(),
+            max_result_bytes=640,
+        ).query(expression="{job=\"api\"}", start="0", end="1")
+
+    change_result = await ChangeEvidenceAdapter(
+        fixtures=[
+            {
+                "id": "deploy-1",
+                "cluster": "cluster-a",
+                "workload": "payments/api",
+                "occurred_at": "2026-08-01T00:04:00Z",
+            }
+        ],
+        evidence_store=MaximumEnvelopeEvidenceStore(),
+        max_result_bytes=640,
+    ).search(
+        cluster="cluster-a",
+        workload="payments/api",
+        start="2026-08-01T00:00:00Z",
+        end="2026-08-01T00:10:00Z",
+    )
+
+    for result in (prometheus_result, loki_result, change_result):
+        assert result.status == "success"
+        assert len(result.model_dump_json().encode("utf-8")) <= 640
 
 
 def _max_container_depth(value: object, depth: int = 0) -> int:
