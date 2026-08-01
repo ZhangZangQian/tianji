@@ -5,6 +5,7 @@ from pydantic import ValidationError
 
 from tianji_ops_agent.domain.models import ToolResult
 from tianji_ops_agent.executor.protocol import (
+    ClusterWideMutationGrant,
     ExecuteRequest,
     ExecuteResult,
     ExecutorHeartbeat,
@@ -165,3 +166,24 @@ def test_execute_result_rejects_unknown_nested_wire_fields() -> None:
                 },
             }
         )
+
+
+def test_cluster_wide_mutation_grant_is_versioned_bound_and_credential_free() -> None:
+    """Would fail if cluster-wide authority were an unscoped boolean or credential-bearing claim."""
+    grant = ClusterWideMutationGrant(
+        grant_version="1",
+        organization_id="org-1",
+        cluster_id="cluster-a",
+        call_id="call-1",
+        policy_rule_id="admin.cluster_wide_change",
+        issued_at="2026-08-01T00:00:00Z",
+        expires_at="2026-08-01T00:01:00Z",
+    )
+
+    encoded = grant.model_dump_json()
+
+    assert ClusterWideMutationGrant.model_validate_json(encoded) == grant
+    assert "token" not in encoded.lower()
+    assert "credential" not in encoded.lower()
+    with pytest.raises(ValidationError):
+        grant.model_copy(update={"expires_at": "2026-07-31T23:59:59Z"})

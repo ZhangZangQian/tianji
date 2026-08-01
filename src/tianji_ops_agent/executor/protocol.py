@@ -57,6 +57,45 @@ class VersionedMessage(ExecutorWireModel):
         return _canonical_identifier(value, "protocol version")
 
 
+class ClusterWideMutationGrant(ExecutorWireModel):
+    """Short-lived policy grant narrowly bound to one cluster-wide mutation call."""
+
+    grant_version: str = "1"
+    organization_id: str
+    cluster_id: str
+    call_id: str
+    policy_rule_id: str
+    issued_at: datetime
+    expires_at: datetime
+
+    @field_validator(
+        "grant_version",
+        "organization_id",
+        "cluster_id",
+        "call_id",
+        "policy_rule_id",
+        mode="after",
+    )
+    @classmethod
+    def validate_identifiers(cls, value: str) -> str:
+        return _canonical_identifier(value, "cluster-wide mutation grant identifier")
+
+    @field_validator("issued_at", "expires_at", mode="after")
+    @classmethod
+    def canonicalize_times(cls, value: datetime) -> datetime:
+        return _aware_utc(value, "cluster-wide mutation grant time")
+
+    @model_validator(mode="after")
+    def validate_time_window(self) -> ClusterWideMutationGrant:
+        if self.expires_at <= self.issued_at:
+            raise ValueError("cluster-wide mutation grant must expire after issuance")
+        return self
+
+    @field_serializer("issued_at", "expires_at")
+    def serialize_times(self, value: datetime) -> str:
+        return _utc_text(value)
+
+
 class ExecutorAuthorization(ExecutorWireModel):
     """Credential-free authorization claims already approved by the control plane."""
 
@@ -65,6 +104,7 @@ class ExecutorAuthorization(ExecutorWireModel):
     environment: str | None = None
     namespaces: tuple[str, ...] = ()
     roles: tuple[str, ...] = ()
+    cluster_wide_mutation_grant: ClusterWideMutationGrant | None = None
 
     @field_validator("organization_id", "actor_id", mode="after")
     @classmethod
@@ -213,6 +253,7 @@ class ExecutorHeartbeat(VersionedMessage):
     organization_id: str
     cluster_id: str
     executor_id: str
+    connection_generation: str | None = None
     sent_at: datetime
     active_call_ids: tuple[str, ...] = ()
 
@@ -220,6 +261,13 @@ class ExecutorHeartbeat(VersionedMessage):
     @classmethod
     def validate_identity(cls, value: str) -> str:
         return _canonical_identifier(value, "heartbeat identity")
+
+    @field_validator("connection_generation", mode="after")
+    @classmethod
+    def validate_connection_generation(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _canonical_identifier(value, "connection generation")
 
     @field_validator("sent_at", mode="after")
     @classmethod

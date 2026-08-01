@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -13,6 +14,7 @@ from tianji_ops_agent.adapters.cluster_gateway import (
 from tianji_ops_agent.domain.models import Actor, Scope, ToolCall, ToolResult
 from tianji_ops_agent.executor.client import ExecutorDisconnected
 from tianji_ops_agent.executor.protocol import (
+    ClusterWideMutationGrant,
     ExecuteRequest,
     ExecuteResult,
     ExecutorHeartbeat,
@@ -45,10 +47,44 @@ class RecordingTransport:
             return ExecuteResult(
                 protocol_version=request.protocol_version,
                 call_id=request.call_id,
-                completed_at="2026-08-01T00:00:01Z",
+                completed_at=request.deadline - timedelta(microseconds=1),
                 result=ToolResult.succeeded(summary="executor completed"),
             )
         return self.result
+
+
+class BlockingTransport:
+    def __init__(self) -> None:
+        self.requests: list[ExecuteRequest] = []
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def send(self, request: ExecuteRequest) -> ExecuteResult:
+        self.requests.append(request)
+        self.started.set()
+        await self.release.wait()
+        return ExecuteResult(
+            protocol_version=request.protocol_version,
+            call_id=request.call_id,
+            completed_at="2026-08-01T00:00:01Z",
+            result=ToolResult.succeeded(summary="executor completed"),
+        )
+
+
+class DelayedTransport:
+    def __init__(self, delay_seconds: float) -> None:
+        self.delay_seconds = delay_seconds
+        self.requests: list[ExecuteRequest] = []
+
+    async def send(self, request: ExecuteRequest) -> ExecuteResult:
+        self.requests.append(request)
+        await asyncio.sleep(self.delay_seconds)
+        return ExecuteResult(
+            protocol_version=request.protocol_version,
+            call_id=request.call_id,
+            completed_at=request.deadline - timedelta(microseconds=1),
+            result=ToolResult.succeeded(summary="executor completed"),
+        )
 
 
 def _hello(
@@ -93,12 +129,19 @@ def _gateway(
     clock: FakeClock,
     *,
     read_only_tools: frozenset[str] = frozenset({"resource_query"}),
+    request_timeout: timedelta = timedelta(seconds=30),
+    replay_ttl: timedelta = timedelta(hours=24),
+    max_replay_entries: int = 10_000,
+    max_future_heartbeat_skew: timedelta = timedelta(seconds=30),
 ) -> ClusterGateway:
     return ClusterGateway(
         token_bindings=(ClusterTokenBinding.from_token("org-1", "cluster-a", "token-a"),),
         clock=clock,
-        request_timeout=timedelta(seconds=30),
+        request_timeout=request_timeout,
         read_only_tools=read_only_tools,
+        replay_ttl=replay_ttl,
+        max_replay_entries=max_replay_entries,
+        max_future_heartbeat_skew=max_future_heartbeat_skew,
     )
 
 
@@ -121,6 +164,28 @@ def test_connection_authenticates_token_binding_to_claimed_org_and_cluster() -> 
         gateway.connect(_hello(organization_id="org-2"), bearer_token="token-a", transport=transport)
     with pytest.raises(ExecutorAuthenticationError):
         gateway.connect(_hello(), bearer_token="wrong-token", transport=transport)
+
+
+def test_connection_compares_presented_and_stored_token_digests_constant_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Would fail if authentication compared user-controlled identity strings instead of digests."""
+    import tianji_ops_agent.adapters.cluster_gateway as cluster_gateway_module
+
+    comparisons: list[tuple[str, str]] = []
+
+    def compare_digest(left: str, right: str) -> bool:
+        comparisons.append((left, right))
+        return left == right
+
+    monkeypatch.setattr(cluster_gateway_module.hmac, "compare_digest", compare_digest)
+    gateway = _gateway(FakeClock(datetime(2026, 8, 1, tzinfo=UTC)))
+
+    gateway.connect(_hello(), bearer_token="token-a", transport=RecordingTransport())
+
+    assert comparisons
+    assert len(comparisons[0][0]) == 64
+    assert len(comparisons[0][1]) == 64
 
 
 def test_connection_rejects_protocol_version_mismatch() -> None:
@@ -207,6 +272,64 @@ async def test_duplicate_idempotent_call_returns_recorded_result_without_redispa
     assert len(transport.requests) == 1
 
 
+async def test_concurrent_idempotent_duplicate_returns_explicitly_retryable_state() -> None:
+    """Would fail if a coalescible concurrent read looked like a terminal operation failure."""
+    gateway = _gateway(FakeClock(datetime(2026, 8, 1, tzinfo=UTC)))
+    transport = BlockingTransport()
+    gateway.connect(_hello(), bearer_token="token-a", transport=transport)
+    call = _call(name="resource_query")
+    first_task = asyncio.create_task(gateway.execute("cluster-a", call))
+    await transport.started.wait()
+
+    duplicate = await gateway.execute("cluster-a", call)
+    transport.release.set()
+    first = await first_task
+
+    assert first.status == "success"
+    assert duplicate.error_code == "idempotent_call_in_flight"
+    assert duplicate.retryable is True
+    assert len(transport.requests) == 1
+
+
+async def test_read_timeout_is_retryable_not_cached_and_can_redispatch_after_reconnect() -> None:
+    """Would fail if a timed-out read poisoned its idempotency key or lacked a local timeout."""
+    gateway = _gateway(
+        FakeClock(datetime(2026, 8, 1, tzinfo=UTC)),
+        request_timeout=timedelta(milliseconds=1),
+    )
+    blocked = BlockingTransport()
+    gateway.connect(_hello(), bearer_token="token-a", transport=blocked)
+    call = _call(name="resource_query")
+
+    timed_out = await gateway.execute("cluster-a", call)
+    replacement = RecordingTransport()
+    gateway.connect(_hello(), bearer_token="token-a", transport=replacement)
+    retried = await gateway.execute("cluster-a", call)
+
+    assert timed_out.error_code == "executor_timeout"
+    assert timed_out.retryable is True
+    assert retried.status == "success"
+    assert len(replacement.requests) == 1
+
+
+async def test_cancelled_mutation_finishes_unknown_and_does_not_leave_inflight_state() -> None:
+    """Would fail if caller cancellation escaped without conservatively finalizing replay state."""
+    gateway = _gateway(FakeClock(datetime(2026, 8, 1, tzinfo=UTC)))
+    transport = BlockingTransport()
+    gateway.connect(_hello(), bearer_token="token-a", transport=transport)
+    call = _call(arguments={"operation": "scale", "idempotency_key": "run-1:call-1"})
+    task = asyncio.create_task(gateway.execute("cluster-a", call))
+    await transport.started.wait()
+
+    task.cancel()
+    cancelled = await task
+    duplicate = await gateway.execute("cluster-a", call)
+
+    assert cancelled.error_code == "mutation_outcome_unknown"
+    assert cancelled.retryable is False
+    assert duplicate == cancelled
+
+
 async def test_result_with_mismatched_call_id_or_protocol_is_rejected() -> None:
     """Would fail if a delayed result could be attributed to the wrong operation."""
     clock = FakeClock(datetime(2026, 8, 1, tzinfo=UTC))
@@ -259,13 +382,16 @@ async def test_mutation_disconnect_remains_unknown_and_is_never_inferred_by_hear
     gateway.connect(_hello(), bearer_token="token-a", transport=transport)
 
     result = await gateway.execute("cluster-a", _call())
-    gateway.connect(_hello(), bearer_token="token-a", transport=RecordingTransport())
+    connection = gateway.connect(
+        _hello(), bearer_token="token-a", transport=RecordingTransport()
+    )
     gateway.record_heartbeat(
         ExecutorHeartbeat(
             protocol_version="1",
             organization_id="org-1",
             cluster_id="cluster-a",
             executor_id="executor-1",
+            connection_generation=connection.generation,
             sent_at="2026-08-01T00:00:05Z",
             active_call_ids=(),
         )
@@ -288,10 +414,15 @@ async def test_read_disconnect_is_retryable_but_not_reported_as_completed() -> N
     gateway.connect(_hello(), bearer_token="token-a", transport=transport)
 
     result = await gateway.execute("cluster-a", _call(name="resource_query"))
+    replacement = RecordingTransport()
+    gateway.connect(_hello(), bearer_token="token-a", transport=replacement)
+    retried = await gateway.execute("cluster-a", _call(name="resource_query"))
 
     assert result.status == "failed"
     assert result.error_code == "executor_unavailable"
     assert result.retryable is True
+    assert retried.status == "success"
+    assert len(replacement.requests) == 1
 
 
 async def test_stale_transport_failure_does_not_disconnect_same_executor_replacement() -> None:
@@ -317,12 +448,15 @@ def test_heartbeat_requires_current_connection_identity_and_updates_health() -> 
     """Would fail if a stale or foreign Executor could make a connection appear healthy."""
     clock = FakeClock(datetime(2026, 8, 1, tzinfo=UTC))
     gateway = _gateway(clock)
-    gateway.connect(_hello(), bearer_token="token-a", transport=RecordingTransport())
+    connection = gateway.connect(
+        _hello(), bearer_token="token-a", transport=RecordingTransport()
+    )
     heartbeat = ExecutorHeartbeat(
         protocol_version="1",
         organization_id="org-1",
         cluster_id="cluster-a",
         executor_id="executor-1",
+        connection_generation=connection.generation,
         sent_at="2026-08-01T00:00:10Z",
         active_call_ids=("call-1",),
     )
@@ -337,13 +471,171 @@ def test_heartbeat_requires_current_connection_identity_and_updates_health() -> 
         gateway.record_heartbeat(heartbeat.model_copy(update={"executor_id": "stale"}))
 
 
+def test_stale_same_executor_generation_cannot_disconnect_or_heartbeat_replacement() -> None:
+    """Would fail if executor identity alone authorized lifecycle events for a new socket."""
+    gateway = _gateway(FakeClock(datetime(2026, 8, 1, tzinfo=UTC)))
+    old = gateway.connect(_hello(), bearer_token="token-a", transport=RecordingTransport())
+    replacement = gateway.connect(
+        _hello(), bearer_token="token-a", transport=RecordingTransport()
+    )
+
+    gateway.disconnect(old)
+
+    assert gateway.connection_health("cluster-a").connected is True
+    with pytest.raises(ExecutorProtocolError):
+        gateway.record_heartbeat(
+            ExecutorHeartbeat(
+                protocol_version="1",
+                organization_id="org-1",
+                cluster_id="cluster-a",
+                executor_id="executor-1",
+                connection_generation=old.generation,
+                sent_at="2026-08-01T00:00:01Z",
+            )
+        )
+    gateway.disconnect(replacement)
+    assert gateway.connection_health("cluster-a").connected is False
+
+
+def test_heartbeat_rejects_excessive_future_clock_skew() -> None:
+    """Would fail if a future heartbeat could keep a dead Executor healthy indefinitely."""
+    clock = FakeClock(datetime(2026, 8, 1, tzinfo=UTC))
+    gateway = _gateway(clock, max_future_heartbeat_skew=timedelta(seconds=10))
+    connection = gateway.connect(
+        _hello(), bearer_token="token-a", transport=RecordingTransport()
+    )
+
+    with pytest.raises(ExecutorProtocolError):
+        gateway.record_heartbeat(
+            ExecutorHeartbeat(
+                protocol_version="1",
+                organization_id="org-1",
+                cluster_id="cluster-a",
+                executor_id="executor-1",
+                connection_generation=connection.generation,
+                sent_at="2026-08-01T00:00:11Z",
+            )
+        )
+
+
 def test_disconnect_only_removes_the_matching_executor_session() -> None:
     """Would fail if a stale disconnect event could tear down a replacement connection."""
     gateway = _gateway(FakeClock(datetime(2026, 8, 1, tzinfo=UTC)))
-    gateway.connect(_hello(executor_id="executor-old"), bearer_token="token-a", transport=RecordingTransport())
-    gateway.connect(_hello(executor_id="executor-new"), bearer_token="token-a", transport=RecordingTransport())
+    old = gateway.connect(
+        _hello(executor_id="executor-old"),
+        bearer_token="token-a",
+        transport=RecordingTransport(),
+    )
+    gateway.connect(
+        _hello(executor_id="executor-new"),
+        bearer_token="token-a",
+        transport=RecordingTransport(),
+    )
 
-    gateway.disconnect("cluster-a", executor_id="executor-old")
+    gateway.disconnect(old)
 
     assert gateway.connection_health("cluster-a").connected is True
     assert gateway.connection_health("cluster-a").executor_id == "executor-new"
+
+
+async def test_replay_cache_ttl_and_capacity_evict_deterministically() -> None:
+    """Would fail if replay state retained full results without configured time and size bounds."""
+    clock = FakeClock(datetime(2026, 8, 1, tzinfo=UTC))
+    gateway = _gateway(clock, replay_ttl=timedelta(seconds=10), max_replay_entries=1)
+    transport = RecordingTransport()
+    gateway.connect(_hello(), bearer_token="token-a", transport=transport)
+    first = _call(call_id="read-1", name="resource_query")
+    second = _call(call_id="read-2", name="resource_query")
+
+    await gateway.execute("cluster-a", first)
+    await gateway.execute("cluster-a", first)
+    await gateway.execute("cluster-a", second)
+    await gateway.execute("cluster-a", first)
+    clock.now += timedelta(seconds=11)
+    await gateway.execute("cluster-a", first)
+
+    assert [request.call_id for request in transport.requests] == [
+        "read-1",
+        "read-2",
+        "read-1",
+        "read-1",
+    ]
+
+
+async def test_read_cache_pressure_does_not_evict_retained_mutation_replay_guard() -> None:
+    """Would fail if read-result churn weakened mutation duplicate safety within retention."""
+    gateway = _gateway(
+        FakeClock(datetime(2026, 8, 1, tzinfo=UTC)),
+        max_replay_entries=1,
+    )
+    transport = RecordingTransport()
+    gateway.connect(_hello(), bearer_token="token-a", transport=transport)
+    mutation = _call(call_id="mutation-1")
+
+    await gateway.execute("cluster-a", mutation)
+    await gateway.execute("cluster-a", _call(call_id="read-1", name="resource_query"))
+    duplicate = await gateway.execute("cluster-a", mutation)
+
+    assert duplicate.error_code == "duplicate_non_idempotent_call"
+    assert [request.call_id for request in transport.requests] == ["mutation-1", "read-1"]
+
+
+async def test_cluster_wide_mutation_grant_is_bound_to_policy_scope_and_call() -> None:
+    """Would fail if cluster-wide mutation authority could be replayed across calls or clusters."""
+    clock = FakeClock(datetime(2026, 8, 1, tzinfo=UTC))
+    gateway = _gateway(clock)
+    transport = RecordingTransport()
+    gateway.connect(_hello(), bearer_token="token-a", transport=transport)
+    call = _call()
+    grant = ClusterWideMutationGrant(
+        grant_version="1",
+        organization_id="org-1",
+        cluster_id="cluster-a",
+        call_id="call-1",
+        policy_rule_id="admin.cluster_wide_change",
+        issued_at="2026-08-01T00:00:00Z",
+        expires_at="2026-08-01T00:01:00Z",
+    )
+
+    result = await gateway.execute(
+        "cluster-a",
+        call,
+        cluster_wide_mutation_grant=grant,
+    )
+
+    assert result.status == "success"
+    request = transport.requests[0]
+    assert request.authorized_scope is not None
+    assert request.authorized_scope.cluster_wide_mutation_grant == grant
+    mismatched = await gateway.execute(
+        "cluster-a",
+        _call(call_id="call-2"),
+        cluster_wide_mutation_grant=grant,
+    )
+    assert mismatched.error_code == "invalid_cluster_wide_mutation_grant"
+
+
+async def test_cluster_wide_grant_expiry_shortens_local_transport_timeout() -> None:
+    """Would fail if transport execution could outlive a short-lived policy grant."""
+    clock = FakeClock(datetime(2026, 8, 1, tzinfo=UTC))
+    gateway = _gateway(clock, request_timeout=timedelta(milliseconds=100))
+    transport = DelayedTransport(0.02)
+    gateway.connect(_hello(), bearer_token="token-a", transport=transport)
+    call = _call(arguments={"idempotency_key": "run-1:call-1"})
+    grant = ClusterWideMutationGrant(
+        organization_id="org-1",
+        cluster_id="cluster-a",
+        call_id="call-1",
+        policy_rule_id="admin.cluster_wide_change",
+        issued_at="2026-08-01T00:00:00Z",
+        expires_at="2026-08-01T00:00:00.001Z",
+    )
+
+    result = await gateway.execute(
+        "cluster-a",
+        call,
+        cluster_wide_mutation_grant=grant,
+    )
+
+    assert result.error_code == "mutation_outcome_unknown"
+    assert result.retryable is False

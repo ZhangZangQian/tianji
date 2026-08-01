@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
+from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal, cast
+from uuid import uuid4
 
 from pydantic import ConfigDict, Field
 
@@ -16,12 +19,15 @@ from tianji_ops_agent.domain.models import SnapshotModel, ToolCall, ToolResult, 
 from tianji_ops_agent.executor.client import ExecutorDisconnected, ExecutorTransport
 from tianji_ops_agent.executor.protocol import (
     PROTOCOL_VERSION,
+    ClusterWideMutationGrant,
     ExecuteRequest,
     ExecuteResult,
     ExecutorAuthorization,
     ExecutorHeartbeat,
     ExecutorHello,
 )
+
+type ReplayKey = tuple[str, str, str, str]
 
 
 class ExecutorAuthenticationError(ValueError):
@@ -50,6 +56,15 @@ class ClusterTokenBinding(SnapshotModel):
         )
 
 
+class ExecutorConnection(SnapshotModel):
+    """Opaque connection generation required for lifecycle events from a transport adapter."""
+
+    organization_id: str
+    cluster_id: str
+    executor_id: str
+    generation: str
+
+
 class ConnectionHealth(SnapshotModel):
     """Non-secret connection state used by health and scheduling decisions."""
 
@@ -65,15 +80,18 @@ class ConnectionHealth(SnapshotModel):
 @dataclass(frozen=True)
 class _Session:
     hello: ExecutorHello
+    connection: ExecutorConnection
     transport: ExecutorTransport
     token_sha256: str
     connected_at: datetime
 
 
 @dataclass(frozen=True)
-class _IdempotentResult:
+class _ReplayEntry:
     fingerprint: str
-    result: ToolResult
+    recorded_at: datetime
+    result: ToolResult | None
+    protects_mutation: bool
 
 
 class ClusterGateway:
@@ -86,20 +104,32 @@ class ClusterGateway:
         protocol_version: str = PROTOCOL_VERSION,
         request_timeout: timedelta = timedelta(seconds=30),
         read_only_tools: frozenset[str] = frozenset(),
+        replay_ttl: timedelta = timedelta(hours=24),
+        max_replay_entries: int = 10_000,
+        max_future_heartbeat_skew: timedelta = timedelta(seconds=30),
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         if request_timeout <= timedelta(0):
             raise ValueError("request timeout must be positive")
+        if replay_ttl <= timedelta(0):
+            raise ValueError("replay TTL must be positive")
+        if max_replay_entries <= 0:
+            raise ValueError("maximum replay entries must be positive")
+        if max_future_heartbeat_skew < timedelta(0):
+            raise ValueError("maximum future heartbeat skew cannot be negative")
         self._protocol_version = protocol_version
         self._request_timeout = request_timeout
         self._read_only_tools = read_only_tools
+        self._replay_ttl = replay_ttl
+        self._max_replay_entries = max_replay_entries
+        self._max_future_heartbeat_skew = max_future_heartbeat_skew
         self._clock = clock or (lambda: datetime.now(UTC))
-        self._bindings = _binding_map(token_bindings)
+        self._bindings = _binding_tuple(token_bindings)
         self._sessions: dict[str, _Session] = {}
         self._health: dict[str, ConnectionHealth] = {}
-        self._seen_non_idempotent: set[tuple[str, str, str]] = set()
-        self._in_flight_idempotent: dict[tuple[str, str, str], str] = {}
-        self._idempotent_results: dict[tuple[str, str, str], _IdempotentResult] = {}
+        self._in_flight_non_idempotent: set[ReplayKey] = set()
+        self._in_flight_idempotent: dict[ReplayKey, str] = {}
+        self._replay: OrderedDict[ReplayKey, _ReplayEntry] = OrderedDict()
 
     def connect(
         self,
@@ -107,20 +137,27 @@ class ClusterGateway:
         *,
         bearer_token: str,
         transport: ExecutorTransport,
-    ) -> None:
-        """Register an Executor-initiated connection after version and token binding checks."""
+    ) -> ExecutorConnection:
+        """Register an Executor connection and return its opaque lifecycle generation."""
         if hello.protocol_version != self._protocol_version:
             raise ExecutorProtocolError("executor protocol version mismatch")
         token_sha256 = _hash_token(bearer_token)
-        binding = self._bindings.get(token_sha256)
+        binding = _find_binding(self._bindings, token_sha256)
         if binding is None or not (
             hmac.compare_digest(binding.organization_id, hello.organization_id)
             and hmac.compare_digest(binding.cluster_id, hello.cluster_id)
         ):
             raise ExecutorAuthenticationError("executor token binding rejected")
         connected_at = self._now()
+        connection = ExecutorConnection(
+            organization_id=hello.organization_id,
+            cluster_id=hello.cluster_id,
+            executor_id=hello.executor_id,
+            generation=str(uuid4()),
+        )
         self._sessions[hello.cluster_id] = _Session(
             hello=hello,
+            connection=connection,
             transport=transport,
             token_sha256=token_sha256,
             connected_at=connected_at,
@@ -132,30 +169,31 @@ class ClusterGateway:
             connected=True,
             connected_at=connected_at,
         )
+        return connection
 
     def replace_token_bindings(self, bindings: Iterable[ClusterTokenBinding]) -> None:
         """Rotate accepted token hashes and close sessions whose binding was removed."""
-        replacement = _binding_map(bindings)
+        replacement = _binding_tuple(bindings)
         self._bindings = replacement
-        for cluster_id, session in tuple(self._sessions.items()):
-            binding = replacement.get(session.token_sha256)
+        for session in tuple(self._sessions.values()):
+            binding = _find_binding(replacement, session.token_sha256)
             if binding is None or (
                 binding.organization_id != session.hello.organization_id
                 or binding.cluster_id != session.hello.cluster_id
             ):
-                self.disconnect(cluster_id, executor_id=session.hello.executor_id)
+                self.disconnect(session.connection)
 
-    def disconnect(self, cluster_id: str, *, executor_id: str) -> None:
-        """Remove only the connection generation named by the disconnect event."""
-        session = self._sessions.get(cluster_id)
-        if session is None or session.hello.executor_id != executor_id:
+    def disconnect(self, connection: ExecutorConnection) -> None:
+        """Remove only the exact opaque connection generation named by the event."""
+        session = self._sessions.get(connection.cluster_id)
+        if session is None or session.connection != connection:
             return
-        del self._sessions[cluster_id]
-        prior = self._health.get(cluster_id)
-        self._health[cluster_id] = ConnectionHealth(
+        del self._sessions[connection.cluster_id]
+        prior = self._health.get(connection.cluster_id)
+        self._health[connection.cluster_id] = ConnectionHealth(
             organization_id=session.hello.organization_id,
-            cluster_id=cluster_id,
-            executor_id=executor_id,
+            cluster_id=connection.cluster_id,
+            executor_id=connection.executor_id,
             connected=False,
             connected_at=session.connected_at,
             last_heartbeat_at=prior.last_heartbeat_at if prior is not None else None,
@@ -163,7 +201,7 @@ class ClusterGateway:
         )
 
     def record_heartbeat(self, heartbeat: ExecutorHeartbeat) -> None:
-        """Update connection health without interpreting in-flight operation outcomes."""
+        """Update health for one exact connection generation without inferring call outcomes."""
         session = self._sessions.get(heartbeat.cluster_id)
         if session is None:
             raise ExecutorProtocolError("heartbeat has no active executor connection")
@@ -172,13 +210,18 @@ class ClusterGateway:
         if (
             heartbeat.organization_id != session.hello.organization_id
             or heartbeat.executor_id != session.hello.executor_id
+            or heartbeat.connection_generation is None
+            or not hmac.compare_digest(
+                heartbeat.connection_generation,
+                session.connection.generation,
+            )
         ):
             raise ExecutorProtocolError("heartbeat identity mismatch")
+        now = self._now()
+        if heartbeat.sent_at > now + self._max_future_heartbeat_skew:
+            raise ExecutorProtocolError("heartbeat exceeds allowed future clock skew")
         prior = self._health[heartbeat.cluster_id]
-        if (
-            prior.last_heartbeat_at is not None
-            and heartbeat.sent_at < prior.last_heartbeat_at
-        ):
+        if prior.last_heartbeat_at is not None and heartbeat.sent_at < prior.last_heartbeat_at:
             raise ExecutorProtocolError("heartbeat moved backwards")
         self._health[heartbeat.cluster_id] = prior.model_copy(
             update={
@@ -194,8 +237,14 @@ class ClusterGateway:
             return health
         return ConnectionHealth(organization_id="unknown", cluster_id=cluster_id)
 
-    async def execute(self, cluster_id: str, call: ToolCall) -> ToolResult:
-        """Dispatch one authorized ToolCall, rejecting unsafe replay and correlation failures."""
+    async def execute(
+        self,
+        cluster_id: str,
+        call: ToolCall,
+        *,
+        cluster_wide_mutation_grant: ClusterWideMutationGrant | None = None,
+    ) -> ToolResult:
+        """Dispatch one authorized ToolCall with bounded replay and conservative uncertainty."""
         session = self._sessions.get(cluster_id)
         if session is None:
             return _failure(
@@ -211,7 +260,18 @@ class ClusterGateway:
         operation_kind: Literal["read", "mutation"] = (
             "read" if call.name in self._read_only_tools else "mutation"
         )
-        idempotency_key = _idempotency_key(call, operation_kind)
+        grant_failure = _validate_cluster_wide_grant(
+            cluster_wide_mutation_grant,
+            call=call,
+            cluster_id=cluster_id,
+            operation_kind=operation_kind,
+            now=now,
+        )
+        if grant_failure is not None:
+            return grant_failure
+        deadline = now + self._request_timeout
+        if cluster_wide_mutation_grant is not None:
+            deadline = min(deadline, cluster_wide_mutation_grant.expires_at)
         request = ExecuteRequest(
             protocol_version=self._protocol_version,
             call_id=call.id,
@@ -219,8 +279,8 @@ class ClusterGateway:
             organization_id=call.scope.organization_id,
             tool=call.name,
             arguments=call.arguments,
-            deadline=now + self._request_timeout,
-            idempotency_key=idempotency_key,
+            deadline=deadline,
+            idempotency_key=_idempotency_key(call, operation_kind),
             operation_kind=operation_kind,
             authorized_scope=ExecutorAuthorization(
                 organization_id=call.scope.organization_id,
@@ -228,22 +288,36 @@ class ClusterGateway:
                 environment=call.scope.environment,
                 namespaces=call.scope.namespaces,
                 roles=tuple(call.actor.roles),
+                cluster_wide_mutation_grant=cluster_wide_mutation_grant,
             ),
         )
         fingerprint = _request_fingerprint(request)
-        duplicate = self._claim_request(request, fingerprint)
+        duplicate = self._claim_request(request, fingerprint, now=now)
         if duplicate is not None:
             return duplicate
 
+        result: ToolResult | None = None
         try:
-            envelope = await session.transport.send(request)
-        except (ExecutorDisconnected, TimeoutError, OSError):
-            if self._sessions.get(cluster_id) is session:
-                self.disconnect(cluster_id, executor_id=session.hello.executor_id)
-            result = _disconnect_result(request)
-        else:
+            local_timeout_seconds = (request.deadline - now).total_seconds()
+            async with asyncio.timeout(local_timeout_seconds):
+                envelope = await session.transport.send(request)
             result = self._accept_result(session, request, envelope)
-        self._finish_request(request, fingerprint, result)
+        except TimeoutError:
+            result = _interrupted_result(request, read_error_code="executor_timeout")
+        except asyncio.CancelledError:
+            result = _interrupted_result(request, read_error_code="executor_cancelled")
+        except (ExecutorDisconnected, OSError):
+            if self._sessions.get(cluster_id) is session:
+                self.disconnect(session.connection)
+            result = _disconnect_result(request)
+        except Exception:  # noqa: BLE001 - transport boundary must finalize replay state safely
+            if self._sessions.get(cluster_id) is session:
+                self.disconnect(session.connection)
+            result = _disconnect_result(request)
+        finally:
+            if result is None:
+                result = _interrupted_result(request, read_error_code="executor_interrupted")
+            self._finish_request(request, fingerprint, result)
         return result
 
     def _validate_scope(
@@ -269,34 +343,51 @@ class ClusterGateway:
             )
         return None
 
-    def _claim_request(self, request: ExecuteRequest, fingerprint: str) -> ToolResult | None:
+    def _claim_request(
+        self,
+        request: ExecuteRequest,
+        fingerprint: str,
+        *,
+        now: datetime,
+    ) -> ToolResult | None:
+        self._purge_replay(now)
+        key = _replay_key(request)
         if request.idempotency_key is None:
-            key = (cast(str, request.organization_id), request.cluster_id, request.call_id)
-            if key in self._seen_non_idempotent:
+            if key in self._in_flight_non_idempotent or key in self._replay:
                 return _failure(
                     "duplicate_non_idempotent_call",
                     retryable=False,
                     summary="Duplicate non-idempotent call was rejected.",
                 )
-            self._seen_non_idempotent.add(key)
+            self._in_flight_non_idempotent.add(key)
             return None
 
-        key = (cast(str, request.organization_id), request.cluster_id, request.idempotency_key)
-        completed = self._idempotent_results.get(key)
+        completed = self._replay.get(key)
         if completed is not None:
-            if completed.fingerprint != fingerprint:
+            if not hmac.compare_digest(completed.fingerprint, fingerprint):
                 return _failure(
                     "idempotency_key_conflict",
                     retryable=False,
                     summary="Idempotency key was reused for a different request.",
                 )
+            if completed.result is None:
+                return _failure(
+                    "idempotency_record_incomplete",
+                    retryable=False,
+                    summary="Idempotency record did not contain a reusable result.",
+                )
             return completed.result
         in_flight = self._in_flight_idempotent.get(key)
         if in_flight is not None:
+            conflict = not hmac.compare_digest(in_flight, fingerprint)
             return _failure(
-                "idempotent_call_in_flight" if in_flight == fingerprint else "idempotency_key_conflict",
-                retryable=False,
-                summary="Idempotent request is already in flight.",
+                "idempotency_key_conflict" if conflict else "idempotent_call_in_flight",
+                retryable=not conflict,
+                summary=(
+                    "Idempotency key was reused for a different request."
+                    if conflict
+                    else "Idempotent request is already in flight."
+                ),
             )
         self._in_flight_idempotent[key] = fingerprint
         return None
@@ -335,11 +426,52 @@ class ClusterGateway:
         fingerprint: str,
         result: ToolResult,
     ) -> None:
+        key = _replay_key(request)
         if request.idempotency_key is None:
+            self._in_flight_non_idempotent.discard(key)
+            self._store_replay(
+                key,
+                _ReplayEntry(
+                    fingerprint=fingerprint,
+                    recorded_at=self._now(),
+                    result=None,
+                    protects_mutation=True,
+                ),
+            )
             return
-        key = (cast(str, request.organization_id), request.cluster_id, request.idempotency_key)
         self._in_flight_idempotent.pop(key, None)
-        self._idempotent_results[key] = _IdempotentResult(fingerprint=fingerprint, result=result)
+        if request.operation_kind == "read" and result.retryable:
+            return
+        self._store_replay(
+            key,
+            _ReplayEntry(
+                fingerprint=fingerprint,
+                recorded_at=self._now(),
+                result=result,
+                protects_mutation=request.operation_kind == "mutation",
+            ),
+        )
+
+    def _store_replay(self, key: ReplayKey, entry: _ReplayEntry) -> None:
+        self._purge_replay(entry.recorded_at)
+        self._replay[key] = entry
+        while len(self._replay) > self._max_replay_entries:
+            evict_key = next(
+                (
+                    replay_key
+                    for replay_key, replay_entry in self._replay.items()
+                    if not replay_entry.protects_mutation
+                ),
+                next(iter(self._replay)),
+            )
+            del self._replay[evict_key]
+
+    def _purge_replay(self, now: datetime) -> None:
+        while self._replay:
+            first_key = next(iter(self._replay))
+            if now - self._replay[first_key].recorded_at < self._replay_ttl:
+                break
+            del self._replay[first_key]
 
     def _now(self) -> datetime:
         value = self._clock()
@@ -348,13 +480,27 @@ class ClusterGateway:
         return value.astimezone(UTC)
 
 
-def _binding_map(bindings: Iterable[ClusterTokenBinding]) -> dict[str, ClusterTokenBinding]:
-    result: dict[str, ClusterTokenBinding] = {}
+def _binding_tuple(bindings: Iterable[ClusterTokenBinding]) -> tuple[ClusterTokenBinding, ...]:
+    result: list[ClusterTokenBinding] = []
     for binding in bindings:
-        if binding.token_sha256 in result:
+        if any(
+            hmac.compare_digest(existing.token_sha256, binding.token_sha256)
+            for existing in result
+        ):
             raise ValueError("duplicate executor token hash")
-        result[binding.token_sha256] = binding
-    return result
+        result.append(binding)
+    return tuple(result)
+
+
+def _find_binding(
+    bindings: tuple[ClusterTokenBinding, ...],
+    token_sha256: str,
+) -> ClusterTokenBinding | None:
+    matched: ClusterTokenBinding | None = None
+    for binding in bindings:
+        if hmac.compare_digest(binding.token_sha256, token_sha256):
+            matched = binding
+    return matched
 
 
 def _hash_token(token: str) -> str:
@@ -375,6 +521,13 @@ def _idempotency_key(
     return None
 
 
+def _replay_key(request: ExecuteRequest) -> ReplayKey:
+    organization_id = cast(str, request.organization_id)
+    if request.idempotency_key is None:
+        return ("call", organization_id, request.cluster_id, request.call_id)
+    return ("idempotency", organization_id, request.cluster_id, request.idempotency_key)
+
+
 def _request_fingerprint(request: ExecuteRequest) -> str:
     payload = {
         "organization_id": request.organization_id,
@@ -392,18 +545,59 @@ def _request_fingerprint(request: ExecuteRequest) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _validate_cluster_wide_grant(
+    grant: ClusterWideMutationGrant | None,
+    *,
+    call: ToolCall,
+    cluster_id: str,
+    operation_kind: Literal["read", "mutation"],
+    now: datetime,
+) -> ToolResult | None:
+    if grant is None:
+        return None
+    valid = (
+        operation_kind == "mutation"
+        and grant.grant_version == "1"
+        and grant.organization_id == call.scope.organization_id
+        and grant.cluster_id == cluster_id
+        and grant.call_id == call.id
+        and grant.issued_at <= now < grant.expires_at
+    )
+    if valid:
+        return None
+    return _failure(
+        "invalid_cluster_wide_mutation_grant",
+        retryable=False,
+        summary="Cluster-wide mutation grant did not match the authorized call.",
+    )
+
+
+def _interrupted_result(request: ExecuteRequest, *, read_error_code: str) -> ToolResult:
+    if request.operation_kind == "mutation":
+        return _unknown_mutation_result()
+    return _failure(
+        read_error_code,
+        retryable=True,
+        summary="Executor read did not complete before the local request ended.",
+    )
+
+
 def _disconnect_result(request: ExecuteRequest) -> ToolResult:
     if request.operation_kind == "mutation":
-        return _failure(
-            "mutation_outcome_unknown",
-            retryable=False,
-            summary="Executor disconnected while mutation outcome was unknown.",
-            data={"outcome": "unknown"},
-        )
+        return _unknown_mutation_result()
     return _failure(
         "executor_unavailable",
         retryable=True,
         summary="Executor disconnected before a read result arrived.",
+    )
+
+
+def _unknown_mutation_result() -> ToolResult:
+    return _failure(
+        "mutation_outcome_unknown",
+        retryable=False,
+        summary="Executor operation ended while mutation outcome was unknown.",
+        data={"outcome": "unknown"},
     )
 
 
