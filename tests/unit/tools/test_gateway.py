@@ -33,6 +33,10 @@ class QueryInput(BaseModel):
     kind: str
 
 
+class CoercingQueryInput(BaseModel):
+    limit: int
+
+
 class ChangeInput(BaseModel):
     operation: str
     replicas: int | None = None
@@ -330,6 +334,56 @@ async def test_gateway_validates_before_authorization_and_policy() -> None:
     assert result.retryable is False
     assert calls == 0
     assert audit.events[-1].outcome == "validation_failed"
+    assert audit.events[-1].call.arguments == {}
+
+
+async def test_contextual_implementation_policy_and_audit_share_canonical_arguments() -> None:
+    """Would fail if policy/audit saw strings while the implementation saw coerced integers."""
+    audit = RecordingAuditSink()
+    received: list[ToolCall] = []
+    registry = ToolRegistry()
+
+    async def implementation(_: BaseModel, call: ToolCall) -> ToolResult:
+        received.append(call)
+        return ToolResult.succeeded(summary="ok")
+
+    registry.register(
+        _spec("coercing_query", CoercingQueryInput, "read", RiskLevel.READ),
+        contextual_implementation=implementation,
+    )
+    gateway = ToolGateway(registry, DefaultPolicyEngine(), audit)
+
+    result = await gateway.execute(_call("coercing_query", {"limit": "5"}))
+
+    assert isinstance(result, ToolResult)
+    assert received[0].arguments == {"limit": 5}
+    assert audit.events[-1].call == received[0]
+
+
+async def test_gateway_rejects_model_fields_ignored_by_permissive_pydantic_models() -> None:
+    """Would fail if an ignored extra could survive in audit or contextual ToolCall state."""
+    audit = RecordingAuditSink()
+    received: list[ToolCall] = []
+    registry = ToolRegistry()
+
+    async def implementation(_: BaseModel, call: ToolCall) -> ToolResult:
+        received.append(call)
+        return ToolResult.succeeded(summary="unexpected")
+
+    registry.register(
+        _spec("coercing_query", CoercingQueryInput, "read", RiskLevel.READ),
+        contextual_implementation=implementation,
+    )
+    gateway = ToolGateway(registry, DefaultPolicyEngine(), audit)
+    result = await gateway.execute(
+        _call("coercing_query", {"limit": 5, "ignored": "password=super-secret"})
+    )
+
+    assert isinstance(result, ToolResult)
+    assert result.error_code == "invalid_arguments"
+    assert received == []
+    assert audit.events[-1].call.arguments == {}
+    assert "super-secret" not in audit.events[-1].model_dump_json()
 
 
 async def test_gateway_rejects_actor_outside_scope_before_impact_or_policy() -> None:

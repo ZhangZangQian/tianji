@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping
 from enum import Enum
 from typing import Literal, Protocol, cast
@@ -17,6 +18,7 @@ from tianji_ops_agent.domain.models import (
     ToolResult,
 )
 from tianji_ops_agent.tools.registry import ToolRegistry, ToolSpec
+from tianji_ops_agent.tools.shell_security import validate_shell_payload
 
 _BUILTIN_NAMES = frozenset(
     {
@@ -89,7 +91,11 @@ class ShellClassification(str, Enum):
 
 class ShellRunInput(StrictToolInput):
     command: tuple[str, ...]
-    namespace: str | None = None
+    namespace: str = Field(
+        min_length=1,
+        max_length=63,
+        pattern=r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+    )
     classification: ShellClassification = ShellClassification.UNKNOWN
     script: str | None = None
     script_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
@@ -120,6 +126,11 @@ class ShellRunInput(StrictToolInput):
     def validate_script_pair(self) -> ShellRunInput:
         if (self.script is None) != (self.script_sha256 is None):
             raise ValueError("script content and checksum must be supplied together")
+        if self.script is not None and self.script_sha256 is not None:
+            actual = hashlib.sha256(self.script.encode("utf-8")).hexdigest()
+            if actual != self.script_sha256:
+                raise ValueError("script checksum does not match script content")
+        validate_shell_payload(self.command, self.script)
         return self
 
 
@@ -233,7 +244,7 @@ class BuiltInToolSet:
             return failure
         return await self._cluster_gateway.execute(
             cast(str, call.scope.cluster),
-            _validated_call(call, values),
+            call,
         )
 
     async def _telemetry_query(self, arguments: BaseModel, call: ToolCall) -> ToolResult:
@@ -264,25 +275,17 @@ class BuiltInToolSet:
             return failure
         return await self._cluster_gateway.execute(
             cast(str, call.scope.cluster),
-            _validated_call(call, values),
+            call,
         )
 
     async def _shell_run(self, arguments: BaseModel, call: ToolCall) -> ToolResult:
         values = _expect(arguments, ShellRunInput)
-        namespace = values.namespace or _single_namespace(call.scope)
-        if namespace is None:
-            return ToolResult.failed(
-                error_code="tool_namespace_scope_required",
-                retryable=False,
-                summary="Shell execution requires one explicit authorized namespace.",
-            )
-        failure = _cluster_scope_failure(call, namespace)
+        failure = _cluster_scope_failure(call, values.namespace)
         if failure is not None:
             return failure
-        normalized = values.model_copy(update={"namespace": namespace})
         return await self._cluster_gateway.execute(
             cast(str, call.scope.cluster),
-            _validated_call(call, normalized),
+            call,
         )
 
     def _shell_impact(
@@ -346,12 +349,6 @@ def _expect[T: BaseModel](arguments: BaseModel, expected: type[T]) -> T:
     return arguments
 
 
-def _validated_call(call: ToolCall, arguments: BaseModel) -> ToolCall:
-    return call.model_copy(
-        update={"arguments": arguments.model_dump(mode="json", exclude_unset=True)}
-    )
-
-
 def _cluster_scope_failure(call: ToolCall, namespace: str | None) -> ToolResult | None:
     if call.scope.cluster is None:
         return _missing_cluster()
@@ -362,10 +359,6 @@ def _cluster_scope_failure(call: ToolCall, namespace: str | None) -> ToolResult 
             summary="Requested namespace is outside the authorized tool scope.",
         )
     return None
-
-
-def _single_namespace(scope: Scope) -> str | None:
-    return scope.namespaces[0] if len(scope.namespaces) == 1 else None
 
 
 def _missing_cluster() -> ToolResult:

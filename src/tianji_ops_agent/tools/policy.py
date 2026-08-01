@@ -121,7 +121,7 @@ class DefaultImpactCalculator:
         operation = str(values.get("operation") or "unknown").lower()
         if operation in {"delete", "force", "replace"}:
             return RiskLevel.MEDIUM, f"caller requested {operation}"
-        if operation not in {"apply", "patch", "restart", "scale"}:
+        if operation not in {"apply", "patch", "restart", "rollout_restart", "scale"}:
             return RiskLevel.UNKNOWN, "change operation is unknown"
         if not spec.reversible or not spec.supports_dry_run:
             return RiskLevel.MEDIUM, "change lacks reversible dry-run safeguards"

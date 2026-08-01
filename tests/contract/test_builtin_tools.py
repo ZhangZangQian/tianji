@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, cast
 
+import pytest
 import yaml
 
+from tianji_ops_agent.adapters.cluster_gateway import ClusterGateway, ClusterTokenBinding
 from tianji_ops_agent.domain.models import (
     Actor,
     ApprovalRequest,
@@ -15,6 +20,9 @@ from tianji_ops_agent.domain.models import (
     ToolCall,
     ToolResult,
 )
+from tianji_ops_agent.executor.client import KubernetesRequestHandler
+from tianji_ops_agent.executor.protocol import ExecuteRequest, ExecuteResult, ExecutorHello
+from tianji_ops_agent.executor.sandbox import ShellExecutionOutput, ShellSandbox
 from tianji_ops_agent.tools.builtins import BuiltInToolSet, ShellClassification
 from tianji_ops_agent.tools.gateway import ToolGateway
 from tianji_ops_agent.tools.policy import DefaultPolicyEngine
@@ -74,6 +82,45 @@ class MemoryAuditSink:
 
     async def append(self, event: object) -> None:
         self.events.append(event)
+
+
+class ContractShellFacade:
+    def __init__(self) -> None:
+        self.jobs: list[object] = []
+        self.output_budgets: list[int] = []
+
+    async def create_config_map(self, namespace: str, config_map: object) -> None:
+        return None
+
+    async def create_job(self, namespace: str, job: object) -> None:
+        self.jobs.append(job)
+
+    async def wait_for_job(
+        self,
+        namespace: str,
+        name: str,
+        *,
+        timeout_seconds: int,
+        max_output_bytes: int,
+    ) -> ShellExecutionOutput:
+        self.output_budgets.append(max_output_bytes)
+        return ShellExecutionOutput(exit_code=0, stdout="one pod", stderr="")
+
+    async def delete_config_map(self, namespace: str, name: str) -> None:
+        return None
+
+    async def delete_job(self, namespace: str, name: str) -> None:
+        return None
+
+
+class HandlerTransport:
+    def __init__(self, handler: KubernetesRequestHandler) -> None:
+        self.handler = handler
+        self.requests: list[ExecuteRequest] = []
+
+    async def send(self, request: ExecuteRequest) -> ExecuteResult:
+        self.requests.append(request)
+        return await self.handler.handle(request)
 
 
 def _tool_set(
@@ -170,7 +217,11 @@ async def test_builtin_registration_routes_thinly_to_the_correct_dependencies() 
         ),
         _call(
             "shell_run",
-            {"command": ["kubectl", "get", "pods"], "classification": "read_only"},
+            {
+                "namespace": "payments",
+                "command": ["kubectl", "get", "pods"],
+                "classification": "read_only",
+            },
         ),
     )
     for call in calls:
@@ -208,7 +259,11 @@ async def test_shell_trusted_mutation_cannot_be_lowered_by_model_classification(
     result = await gateway.execute(
         _call(
             "shell_run",
-            {"command": ["kubectl", "delete", "pod", "api"], "classification": "read_only"},
+            {
+                "namespace": "payments",
+                "command": ["kubectl", "delete", "pod", "api"],
+                "classification": "read_only",
+            },
         )
     )
 
@@ -225,7 +280,14 @@ async def test_unclassified_shell_is_denied_before_cluster_dispatch() -> None:
     gateway = ToolGateway(registry, DefaultPolicyEngine(), MemoryAuditSink())
 
     result = await gateway.execute(
-        _call("shell_run", {"command": ["custom-tool", "inspect"], "classification": "read_only"})
+        _call(
+            "shell_run",
+            {
+                "namespace": "payments",
+                "command": ["custom-tool", "inspect"],
+                "classification": "read_only",
+            },
+        )
     )
 
     assert isinstance(result, PolicyDenied)
@@ -241,7 +303,11 @@ async def test_trusted_read_only_shell_can_route_through_tool_and_cluster_gatewa
     gateway = ToolGateway(registry, DefaultPolicyEngine(), MemoryAuditSink())
     call = _call(
         "shell_run",
-        {"command": ["kubectl", "get", "pods"], "classification": "read_only"},
+        {
+            "namespace": "payments",
+            "command": ["kubectl", "get", "pods"],
+            "classification": "read_only",
+        },
     )
 
     result = await gateway.execute(call)
@@ -252,14 +318,185 @@ async def test_trusted_read_only_shell_can_route_through_tool_and_cluster_gatewa
     cluster_id, routed = cluster.calls[0]
     assert cluster_id == "cluster-a"
     assert routed.id == call.id
-    assert routed.arguments == {
-        "command": ("kubectl", "get", "pods"),
-        "namespace": "payments",
-        "classification": "read_only",
-    }
+    assert routed.arguments["command"] == ("kubectl", "get", "pods")
+    assert routed.arguments["namespace"] == "payments"
+    assert routed.arguments["classification"] == "read_only"
 
 
-async def test_shell_requires_explicit_namespace_when_scope_has_multiple_choices() -> None:
+async def test_real_cluster_gateway_round_trips_canonical_shell_argv_to_executor() -> None:
+    """Would fail if frozen ToolCall tuples were not thawed for the JSON wire protocol."""
+    now = datetime(2026, 8, 1, tzinfo=UTC)
+    shell_facade = ContractShellFacade()
+    handler = KubernetesRequestHandler(
+        cast(Any, object()),
+        shell_sandbox=ShellSandbox(
+            shell_facade,
+            image="registry.example/ops-shell@sha256:" + "a" * 64,
+            max_output_bytes=128,
+        ),
+        clock=lambda: now,
+    )
+    transport = HandlerTransport(handler)
+    cluster_gateway = ClusterGateway(
+        token_bindings=(ClusterTokenBinding.from_token("org-1", "cluster-a", "token-a"),),
+        clock=lambda: now,
+    )
+    cluster_gateway.connect(
+        ExecutorHello(
+            protocol_version="1",
+            organization_id="org-1",
+            cluster_id="cluster-a",
+            executor_id="executor-1",
+            started_at=now,
+        ),
+        bearer_token="token-a",
+        transport=transport,
+    )
+    builtins, catalog, _, prometheus, loki, changes = _tool_set()
+    builtins = BuiltInToolSet(
+        capability_catalog=catalog,
+        cluster_gateway=cluster_gateway,
+        prometheus=prometheus,
+        loki=loki,
+        change_evidence=changes,
+        shell_classifier=FakeClassifier(ShellClassification.READ_ONLY),
+    )
+    registry = ToolRegistry()
+    builtins.register(registry)
+    gateway = ToolGateway(registry, DefaultPolicyEngine(), MemoryAuditSink())
+
+    result = await gateway.execute(
+        _call(
+            "shell_run",
+            {
+                "namespace": "payments",
+                "command": ["kubectl", "get", "pods"],
+                "classification": "read_only",
+            },
+        )
+    )
+
+    assert isinstance(result, ToolResult)
+    assert result.status == "success"
+    assert transport.requests[0].arguments["command"] == ("kubectl", "get", "pods")
+    assert shell_facade.jobs[0].spec.template.spec.containers[0].command == [
+        "kubectl",
+        "get",
+        "pods",
+    ]
+    assert shell_facade.output_budgets == [128]
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {
+            "namespace": "payments",
+            "command": ["curl", "-u", "operator:super-secret", "https://example"],
+            "classification": "read_only",
+        },
+        {
+            "namespace": "payments",
+            "command": [
+                "curl",
+                "-H",
+                "Authorization: Bearer super-secret",
+                "https://example",
+            ],
+            "classification": "read_only",
+        },
+        {
+            "namespace": "payments",
+            "command": ["env", "TOKEN=super-secret", "kubectl", "get", "pods"],
+            "classification": "read_only",
+        },
+        {
+            "namespace": "payments",
+            "command": ["env", "PASSWORD=super-secret", "kubectl", "get", "pods"],
+            "classification": "read_only",
+        },
+        {
+            "namespace": "payments",
+            "command": ["kubectl", "--kubeconfig=/tmp/admin.conf", "get", "pods"],
+            "classification": "read_only",
+        },
+        {
+            "namespace": "payments",
+            "command": ["sh", "/tianji/script/script"],
+            "classification": "read_only",
+            "script": "#!/bin/sh\nAuthorization: Bearer super-secret\n",
+            "script_sha256": hashlib.sha256(
+                b"#!/bin/sh\nAuthorization: Bearer super-secret\n"
+            ).hexdigest(),
+        },
+        {
+            "namespace": "payments",
+            "command": ["sh", "/tianji/script/script"],
+            "classification": "read_only",
+            "script": "apiVersion: v1\nclusters:\n- cluster:\n    server: https://example\n",
+            "script_sha256": hashlib.sha256(
+                b"apiVersion: v1\nclusters:\n- cluster:\n    server: https://example\n"
+            ).hexdigest(),
+        },
+    ],
+)
+async def test_shell_credentials_are_rejected_before_audit_or_cluster_transport(
+    arguments: dict[str, object],
+) -> None:
+    """Would fail if credential material survived validation into audit or transport."""
+    builtins, _, cluster, *_ = _tool_set()
+    registry = ToolRegistry()
+    builtins.register(registry)
+    audit = MemoryAuditSink()
+    gateway = ToolGateway(registry, DefaultPolicyEngine(), audit)
+
+    result = await gateway.execute(_call("shell_run", arguments))
+
+    assert isinstance(result, ToolResult)
+    assert result.error_code == "invalid_arguments"
+    assert cluster.calls == []
+    assert len(audit.events) == 1
+    assert audit.events[0].call.arguments == {}  # type: ignore[attr-defined]
+    serialized = audit.events[0].model_dump_json()  # type: ignore[attr-defined]
+    assert "super-secret" not in serialized
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {
+            "namespace": "payments",
+            "command": ["sh", "/tianji/script/script"],
+            "classification": "read_only",
+            "script": "x" * 32_769,
+            "script_sha256": hashlib.sha256(b"x" * 32_769).hexdigest(),
+        },
+        {
+            "namespace": "payments",
+            "command": ["sh", "/tianji/script/script"],
+            "classification": "read_only",
+            "script": "echo safe",
+            "script_sha256": "0" * 64,
+        },
+    ],
+)
+async def test_agent_visible_shell_schema_rejects_oversized_or_changed_scripts(
+    arguments: dict[str, object],
+) -> None:
+    """Would fail if invalid scripts crossed ToolGateway and reached the Executor."""
+    builtins, _, cluster, *_ = _tool_set()
+    registry = ToolRegistry()
+    builtins.register(registry)
+    gateway = ToolGateway(registry, DefaultPolicyEngine(), MemoryAuditSink())
+
+    result = await gateway.execute(_call("shell_run", arguments))
+
+    assert isinstance(result, ToolResult)
+    assert result.error_code == "invalid_arguments"
+    assert cluster.calls == []
+
+
+async def test_shell_requires_explicit_namespace_even_when_scope_has_choices() -> None:
     """Would fail if the Executor guessed a target namespace for a shell process."""
     builtins, _, cluster, *_ = _tool_set(classifier=ShellClassification.READ_ONLY)
     registry = ToolRegistry()
@@ -293,7 +530,7 @@ async def test_shell_requires_explicit_namespace_when_scope_has_multiple_choices
     result = await gateway.execute(call)
 
     assert isinstance(result, ToolResult)
-    assert result.error_code == "tool_namespace_scope_required"
+    assert result.error_code == "invalid_arguments"
     assert cluster.calls == []
 
 
@@ -379,7 +616,11 @@ def test_shell_impact_analyzer_uses_only_trusted_classifier_output() -> None:
     assert registered.impact_analyzer is not None
     call = _call(
         "shell_run",
-        {"command": ["kubectl", "delete", "pod", "api"], "classification": "read_only"},
+        {
+            "namespace": "payments",
+            "command": ["kubectl", "delete", "pod", "api"],
+            "classification": "read_only",
+        },
     )
     validated = registered.spec.input_model.model_validate(call.arguments)
 

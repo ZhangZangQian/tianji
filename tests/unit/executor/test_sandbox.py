@@ -29,6 +29,7 @@ class FakeShellKubernetesFacade:
         self.wait_started = asyncio.Event()
         self.wait_release: asyncio.Event | None = None
         self.delete_release: asyncio.Event | None = None
+        self.wait_output_budgets: list[int] = []
 
     async def create_config_map(self, namespace: str, config_map: object) -> None:
         self.config_maps.append(config_map)
@@ -44,7 +45,9 @@ class FakeShellKubernetesFacade:
         name: str,
         *,
         timeout_seconds: int,
+        max_output_bytes: int,
     ) -> ShellExecutionOutput:
+        self.wait_output_budgets.append(max_output_bytes)
         self.wait_started.set()
         if self.wait_release is not None:
             await self.wait_release.wait()
@@ -206,6 +209,35 @@ def test_script_requires_size_bound_and_matching_sha256(shell_sandbox: ShellSand
         )
 
 
+@pytest.mark.parametrize(
+    ("command", "script"),
+    [
+        (("curl", "-u", "operator:super-secret", "https://example"), None),
+        (("curl", "-H", "Authorization: Bearer super-secret", "https://example"), None),
+        (("env", "TOKEN=super-secret", "kubectl", "get", "pods"), None),
+        (("kubectl", "--kubeconfig=/tmp/admin.conf", "get", "pods"), None),
+        (("sh", "/tianji/script/script"), "#!/bin/sh\npassword=super-secret\necho ok\n"),
+        (
+            ("sh", "/tianji/script/script"),
+            "apiVersion: v1\nclusters:\n- cluster:\n    server: https://example\n",
+        ),
+    ],
+)
+def test_shell_request_rejects_credential_bearing_argv_and_scripts(
+    command: tuple[str, ...],
+    script: str | None,
+) -> None:
+    """Would fail if credentials could reach Executor transport or Kubernetes objects."""
+    values: dict[str, object] = {"command": command}
+    if script is not None:
+        values.update(script=script, script_sha256=hashlib.sha256(script.encode()).hexdigest())
+
+    with pytest.raises(ValidationError, match="prohibited") as error:
+        _request(**values)
+
+    assert "super-secret" not in str(error.value)
+
+
 async def test_run_bounds_and_redacts_output_and_always_deletes_script_config_map(
     shell_sandbox: ShellSandbox,
     facade: FakeShellKubernetesFacade,
@@ -231,6 +263,22 @@ async def test_run_bounds_and_redacts_output_and_always_deletes_script_config_ma
     assert set(result.warnings) == {"redacted", "truncated"}
     assert facade.deleted_config_maps == [("payments", "tianji-shell-call-1-script")]
     assert facade.deleted_jobs == []
+    assert facade.wait_output_budgets == [96]
+
+
+async def test_run_normalizes_configured_script_size_failure_without_creating_objects(
+    shell_sandbox: ShellSandbox,
+    facade: FakeShellKubernetesFacade,
+) -> None:
+    """Would fail if per-Executor script limits escaped as an uncaught construction error."""
+    script = "x" * 65
+    request = _request(script=script, script_sha256=hashlib.sha256(script.encode()).hexdigest())
+
+    result = await shell_sandbox.run(request)
+
+    assert result.error_code == "invalid_shell_request"
+    assert facade.jobs == []
+    assert facade.config_maps == []
 
 
 async def test_run_cleans_up_after_job_creation_failure_without_leaking_exception(

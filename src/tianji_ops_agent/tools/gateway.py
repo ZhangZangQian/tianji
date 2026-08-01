@@ -20,7 +20,6 @@ from tianji_ops_agent.domain.models import (
     Scope,
     ToolCall,
     ToolResult,
-    freeze_json_mapping,
     thaw_json_value,
 )
 from tianji_ops_agent.tools.policy import (
@@ -95,17 +94,25 @@ class ToolGateway:
         validated = self._validate(registered.spec, call)
         if isinstance(validated, ToolResult):
             await self._audit(
-                call,
+                _without_arguments(call),
                 outcome="validation_failed",
                 result=validated,
             )
             return validated
 
-        if not self._authorizer.authorize(call.actor, call.scope, registered.spec):
-            organization_mismatch = call.actor.organization_id != call.scope.organization_id
+        canonical_call = _canonical_call(call, validated)
+
+        if not self._authorizer.authorize(
+            canonical_call.actor,
+            canonical_call.scope,
+            registered.spec,
+        ):
+            organization_mismatch = (
+                canonical_call.actor.organization_id != canonical_call.scope.organization_id
+            )
             denied = PolicyDenied(
-                call_id=call.id,
-                tool_name=call.name,
+                call_id=canonical_call.id,
+                tool_name=canonical_call.name,
                 rule_id=(
                     "authorization.organization_scope"
                     if organization_mismatch
@@ -119,17 +126,17 @@ class ToolGateway:
                 risk=RiskLevel.HIGH,
             )
             await self._audit(
-                call,
+                canonical_call,
                 outcome="authorization_denied",
                 result=denied,
             )
             return denied
 
-        arguments = freeze_json_mapping(validated.model_dump(mode="json"))
-        trusted_impact = self._trusted_impact(registered, call, arguments)
+        arguments = canonical_call.arguments
+        trusted_impact = self._trusted_impact(registered, canonical_call, arguments)
         impact = self._impact_calculator.calculate(
             registered.spec,
-            call,
+            canonical_call,
             arguments,
             trusted_impact=trusted_impact,
         )
@@ -137,18 +144,18 @@ class ToolGateway:
         decision = self._policy_engine.decide(
             PolicyContext(
                 spec=registered.spec,
-                call=call,
+                call=canonical_call,
                 arguments=policy_arguments,
                 impact=impact,
             )
         )
-        blocked = await self._blocked_result(call, decision)
+        blocked = await self._blocked_result(canonical_call, decision)
         if blocked is not None:
             return blocked
 
-        result, attempts = await self._invoke(registered, validated, call)
+        result, attempts = await self._invoke(registered, validated, canonical_call)
         await self._audit(
-            call,
+            canonical_call,
             outcome="completed",
             result=result,
             decision=decision,
@@ -157,6 +164,18 @@ class ToolGateway:
         return result
 
     def _validate(self, spec: ToolSpec, call: ToolCall) -> BaseModel | ToolResult:
+        accepted_fields = set(spec.input_model.model_fields)
+        accepted_fields.update(
+            field.alias
+            for field in spec.input_model.model_fields.values()
+            if isinstance(field.alias, str)
+        )
+        if set(call.arguments).difference(accepted_fields):
+            return ToolResult.failed(
+                error_code="invalid_arguments",
+                retryable=False,
+                summary="Tool arguments did not match the registered schema.",
+            )
         try:
             return spec.input_model.model_validate(call.arguments)
         except ValidationError:
@@ -174,7 +193,7 @@ class ToolGateway:
             reason="tool is not registered",
             risk=RiskLevel.HIGH,
         )
-        await self._audit(call, outcome="unknown_tool", result=denied)
+        await self._audit(_without_arguments(call), outcome="unknown_tool", result=denied)
         return denied
 
     async def _blocked_result(
@@ -308,3 +327,29 @@ def _namespace_claims_allow(roles: frozenset[str], namespaces: tuple[str, ...]) 
     if any(not item.strip() for item in namespaces):
         return False
     return all(_claim_allows(roles, "namespace", item) for item in namespaces)
+
+
+def _canonical_call(call: ToolCall, arguments: BaseModel) -> ToolCall:
+    return ToolCall.model_validate(
+        {
+            "id": call.id,
+            "name": call.name,
+            "arguments": arguments.model_dump(mode="json"),
+            "actor": call.actor,
+            "scope": call.scope,
+            "source": call.source,
+            "policy_profile": call.policy_profile,
+        }
+    )
+
+
+def _without_arguments(call: ToolCall) -> ToolCall:
+    return ToolCall(
+        id=call.id,
+        name=call.name,
+        arguments={},
+        actor=call.actor,
+        scope=call.scope,
+        source=call.source,
+        policy_profile=call.policy_profile,
+    )

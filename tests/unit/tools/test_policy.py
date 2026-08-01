@@ -141,6 +141,20 @@ def test_unclassified_change_is_denied_instead_of_defaulting_low_risk() -> None:
     assert decision.risk is RiskLevel.UNKNOWN
 
 
+@pytest.mark.parametrize("operation", ["rollout_restart", "restart"])
+def test_restart_operations_use_canonical_change_policy(operation: str) -> None:
+    """Would fail if the built-in rollout name became unknown risk before policy routing."""
+    development = DefaultPolicyEngine().decide(
+        _policy_context("resource_change", {"operation": operation}, "dev")
+    )
+    production = DefaultPolicyEngine().decide(
+        _policy_context("resource_change", {"operation": operation}, "prod")
+    )
+
+    assert development.action.value == "allow"
+    assert production.action.value == "approval"
+
+
 def test_caller_shell_classification_cannot_lower_trusted_risk() -> None:
     context = _policy_context("shell_run", {"classification": "read_only"}, "dev")
     trusted = ImpactAssessment(risk=RiskLevel.HIGH, target_count=1)

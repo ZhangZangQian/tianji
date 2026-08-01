@@ -7,7 +7,7 @@ import hashlib
 import hmac
 import json
 from collections import OrderedDict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal, cast
@@ -273,13 +273,14 @@ class ClusterGateway:
         deadline = now + self._request_timeout
         if cluster_wide_mutation_grant is not None:
             deadline = min(deadline, cluster_wide_mutation_grant.expires_at)
+        wire_arguments = cast(Mapping[str, object], thaw_json_value(call.arguments))
         request = ExecuteRequest(
             protocol_version=self._protocol_version,
             call_id=call.id,
             cluster_id=cluster_id,
             organization_id=call.scope.organization_id,
             tool=call.name,
-            arguments=call.arguments,
+            arguments=wire_arguments,
             deadline=deadline,
             idempotency_key=_idempotency_key(call, operation_kind),
             operation_kind=operation_kind,

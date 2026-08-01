@@ -15,12 +15,16 @@ from tianji_ops_agent.domain.models import SnapshotModel, ToolResult
 from tianji_ops_agent.evidence.bounds import bound_text
 from tianji_ops_agent.evidence.redaction import Redactor
 from tianji_ops_agent.executor.protocol import ExecutorAuthorization
+from tianji_ops_agent.tools.shell_security import (
+    MAX_SHELL_SCRIPT_BYTES,
+    validate_shell_payload,
+)
 
 _IMAGE_DIGEST = re.compile(r"^[^\s@]+@sha256:[0-9a-f]{64}$")
 _DNS_LABEL_UNSAFE = re.compile(r"[^a-z0-9-]+")
 _MAX_ARGV_ITEMS = 128
 _MAX_ARG_BYTES = 4_096
-_DEFAULT_MAX_SCRIPT_BYTES = 32 * 1024
+_DEFAULT_MAX_SCRIPT_BYTES = MAX_SHELL_SCRIPT_BYTES
 _DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024
 _DEFAULT_JOB_TTL_SECONDS = 300
 _DEFAULT_CPU_LIMIT = "500m"
@@ -83,12 +87,14 @@ class ShellRunRequest(SnapshotModel):
         if self.script is None:
             if self.script_sha256 is not None:
                 raise ValueError("script checksum requires script content")
+            validate_shell_payload(self.command, None)
             return self
         if self.script_sha256 is None:
             raise ValueError("script checksum is required")
         actual = hashlib.sha256(self.script.encode("utf-8")).hexdigest()
         if actual != self.script_sha256:
             raise ValueError("script checksum does not match script content")
+        validate_shell_payload(self.command, self.script)
         return self
 
 
@@ -109,7 +115,10 @@ class ShellKubernetesFacade(Protocol):
         name: str,
         *,
         timeout_seconds: int,
-    ) -> ShellExecutionOutput: ...
+        max_output_bytes: int,
+    ) -> ShellExecutionOutput:
+        """Capture stdout plus stderr within one combined source-side byte budget."""
+        ...
 
     async def delete_config_map(self, namespace: str, name: str) -> None: ...
 
@@ -296,9 +305,16 @@ class ShellSandbox:
                 summary="Shell namespace is outside the authorized scope.",
             )
 
-        job = self.build_job(request)
         job_name = self._job_name(request)
-        config_map = self.build_config_map(request) if request.script is not None else None
+        try:
+            job = self.build_job(request)
+            config_map = self.build_config_map(request) if request.script is not None else None
+        except (TypeError, ValueError):
+            return ToolResult.failed(
+                error_code="invalid_shell_request",
+                retryable=False,
+                summary="Shell request violates the configured sandbox limits.",
+            )
         config_map_attempted = False
         job_attempted = False
         cancelled = False
@@ -315,6 +331,7 @@ class ShellSandbox:
                     request.namespace,
                     job_name,
                     timeout_seconds=request.timeout_seconds,
+                    max_output_bytes=self._max_output_bytes,
                 )
             result = self._result(output)
         except asyncio.CancelledError:
