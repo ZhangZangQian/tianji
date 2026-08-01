@@ -47,6 +47,7 @@ class OperationSnapshot(DomainModel):
     tool_name: str
     status: OperationStatus
     outcome: OperationOutcome | None = None
+    evidence_references: tuple[str, ...] = ()
 
 
 class RunSnapshot(DomainModel):
@@ -106,3 +107,4 @@ class VerificationStarted(DomainEvent):
 
 class OperationClosed(DomainEvent):
     outcome: OperationOutcome
+    evidence_references: tuple[str, ...] = ()

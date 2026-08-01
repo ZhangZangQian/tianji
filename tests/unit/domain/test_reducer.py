@@ -9,6 +9,9 @@ from tianji_ops_agent.domain.states import (
     OperationClosed,
     OperationStatus,
     OperationToolCalled,
+    RunCancelled,
+    RunCreated,
+    RunFailed,
     RunResumed,
     RunSnapshot,
     RunStatus,
@@ -48,12 +51,16 @@ def test_operation_progresses_to_closed_with_outcome() -> None:
     state = reduce_run(state, OperationToolCalled(tool_name="change_apply"))
     state = reduce_run(state, MutationStarted())
     state = reduce_run(state, VerificationStarted())
-    state = reduce_run(state, OperationClosed(outcome="verified"))
+    state = reduce_run(
+        state,
+        OperationClosed(outcome="verified", evidence_references=("evidence://after-change",)),
+    )
 
     assert state.operation is not None
     assert state.operation.status is OperationStatus.CLOSED
     assert state.operation.outcome is not None
     assert state.operation.outcome.value == "verified"
+    assert state.operation.evidence_references == ("evidence://after-change",)
 
 
 def test_terminal_run_cannot_restart() -> None:
@@ -69,7 +76,10 @@ def test_closed_operation_cannot_execute_again() -> None:
     state = reduce_run(state, OperationToolCalled(tool_name="change_apply"))
     state = reduce_run(state, MutationStarted())
     state = reduce_run(state, VerificationStarted())
-    state = reduce_run(state, OperationClosed(outcome="verified"))
+    state = reduce_run(
+        state,
+        OperationClosed(outcome="verified", evidence_references=("evidence://after-change",)),
+    )
 
     with pytest.raises(InvalidTransition):
         reduce_run(state, MutationStarted())
@@ -82,3 +92,64 @@ def test_terminal_run_cannot_close_an_operation() -> None:
 
     with pytest.raises(InvalidTransition):
         reduce_run(state, OperationClosed(outcome="investigated"))
+
+
+def test_run_created_keeps_a_new_run_queued() -> None:
+    state = reduce_run(RunSnapshot.new("run-8"), RunCreated())
+
+    assert state.status is RunStatus.QUEUED
+
+
+def test_run_created_rejects_a_running_run() -> None:
+    state = reduce_run(RunSnapshot.new("run-9"), ModelStarted())
+
+    with pytest.raises(InvalidTransition):
+        reduce_run(state, RunCreated())
+
+
+def test_run_failed_marks_an_active_run_failed() -> None:
+    state = reduce_run(RunSnapshot.new("run-10"), ModelStarted())
+    failed = reduce_run(state, RunFailed())
+
+    assert failed.status is RunStatus.FAILED
+
+
+def test_run_failed_rejects_a_terminal_run() -> None:
+    state = reduce_run(RunSnapshot.new("run-11"), ModelStarted())
+    state = reduce_run(state, ModelFinished(outcome="responded"))
+
+    with pytest.raises(InvalidTransition):
+        reduce_run(state, RunFailed())
+
+
+def test_run_cancelled_marks_an_active_run_cancelled() -> None:
+    state = reduce_run(RunSnapshot.new("run-12"), ModelStarted())
+    cancelled = reduce_run(state, RunCancelled())
+
+    assert cancelled.status is RunStatus.CANCELLED
+
+
+def test_run_cancelled_rejects_a_terminal_run() -> None:
+    state = reduce_run(RunSnapshot.new("run-13"), ModelStarted())
+    state = reduce_run(state, ModelFinished(outcome="responded"))
+
+    with pytest.raises(InvalidTransition):
+        reduce_run(state, RunCancelled())
+
+
+def test_verified_close_requires_a_verifying_operation() -> None:
+    state = reduce_run(RunSnapshot.new("run-14"), ModelStarted())
+    state = reduce_run(state, OperationToolCalled(tool_name="telemetry_query"))
+
+    with pytest.raises(InvalidTransition):
+        reduce_run(state, OperationClosed(outcome="verified"))
+
+
+def test_verified_close_requires_evidence_references() -> None:
+    state = reduce_run(RunSnapshot.new("run-15"), ModelStarted())
+    state = reduce_run(state, OperationToolCalled(tool_name="change_apply"))
+    state = reduce_run(state, MutationStarted())
+    state = reduce_run(state, VerificationStarted())
+
+    with pytest.raises(InvalidTransition):
+        reduce_run(state, OperationClosed(outcome="verified"))

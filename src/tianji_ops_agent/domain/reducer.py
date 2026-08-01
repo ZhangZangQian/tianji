@@ -5,6 +5,7 @@ from tianji_ops_agent.domain.states import (
     ModelStarted,
     MutationStarted,
     OperationClosed,
+    OperationOutcome,
     OperationSnapshot,
     OperationStatus,
     OperationToolCalled,
@@ -94,10 +95,23 @@ def reduce_run(state: RunSnapshot, event: DomainEvent) -> RunSnapshot:
         )
         operation_snapshot = state.operation
         assert operation_snapshot is not None
+        _require(
+            event.outcome is not OperationOutcome.VERIFIED
+            or (
+                operation_snapshot.status is OperationStatus.VERIFYING
+                and bool(event.evidence_references)
+            ),
+            state,
+            event,
+        )
         return state.model_copy(
             update={
                 "operation": operation_snapshot.model_copy(
-                    update={"status": OperationStatus.CLOSED, "outcome": event.outcome}
+                    update={
+                        "status": OperationStatus.CLOSED,
+                        "outcome": event.outcome,
+                        "evidence_references": event.evidence_references,
+                    }
                 )
             }
         )
