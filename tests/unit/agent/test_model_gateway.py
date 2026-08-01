@@ -128,3 +128,33 @@ def test_load_model_profiles_deep_freezes_generation_settings(tmp_path: Path) ->
         adapter["new_setting"] = "blocked"
     with pytest.raises(AttributeError):
         labels.append("blocked")
+
+
+def test_load_model_profiles_accepts_safe_generation_key_substrings(tmp_path: Path) -> None:
+    """Would fail if safe adapter option names were rejected as credentials."""
+    path = tmp_path / "profiles.json"
+    path.write_text(
+        json.dumps(
+            {
+                "profiles": [
+                    {
+                        "id": "safe-substrings",
+                        "provider": "openai",
+                        "model": "gpt-5",
+                        "generation": {
+                            "tokenizer": "enabled",
+                            "secretary": "enabled",
+                            "passwordless": "enabled",
+                        },
+                        "credential_env_var": "OPENAI_API_KEY",
+                    }
+                ]
+            }
+        )
+    )
+
+    generation = load_model_profiles(path)["safe-substrings"].generation
+
+    assert generation["tokenizer"] == "enabled"
+    assert generation["secretary"] == "enabled"
+    assert generation["passwordless"] == "enabled"

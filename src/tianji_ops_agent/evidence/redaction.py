@@ -114,10 +114,9 @@ def _json_path(parent: str, key: str) -> str:
 def sensitive_key_kind(key: str) -> str | None:
     normalized = _KEY_SEGMENT.sub("_", _CAMEL_CASE_BOUNDARY.sub("_", key).lower()).strip("_")
     parts = set(normalized.split("_"))
-    compact = normalized.replace("_", "")
-    if "apikey" in compact:
+    if "apikey" in parts or {"api", "key"}.issubset(parts):
         return "api_key"
     for kind in _SENSITIVE_KEY_KINDS:
-        if kind in parts or kind in compact:
+        if kind in parts:
             return kind
     return None

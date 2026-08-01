@@ -45,3 +45,17 @@ def test_redaction_redacts_camel_case_sensitive_keys() -> None:
     assert "sensitive-value" not in result.text
     assert result.findings[0].kind == "api_key"
     assert result.findings[0].path == "$.apiKey"
+
+
+def test_redaction_keeps_safe_words_that_only_contain_sensitive_substrings() -> None:
+    """Would fail if benign names such as tokenizer were redacted as credentials."""
+    value = {
+        "tokenizer": "enabled",
+        "secretary": "enabled",
+        "passwordless": "enabled",
+    }
+
+    result = Redactor().redact(value)
+
+    assert result.findings == ()
+    assert "enabled" in result.text
