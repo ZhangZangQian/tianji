@@ -2,11 +2,13 @@ import base64
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from pydantic import ValidationError
 
-from tianji_ops_agent.domain.models import thaw_json_value
+from tianji_ops_agent.domain.models import EvidenceRef, thaw_json_value
 from tianji_ops_agent.evidence.redaction import Redactor
 from tianji_ops_agent.evidence.store import (
     EvidenceStore,
@@ -189,6 +191,34 @@ def test_store_bounds_locator_and_nested_query_metadata() -> None:
     assert _container_item_count(thawed_query) <= 12
     assert "metadata-secret" not in repr(evidence)
     assert "password" not in evidence.locator
+
+
+def test_evidence_reference_rejects_oversized_immutable_envelope_strings() -> None:
+    """Would fail if a valid EvidenceRef could make every bounded ToolResult impossible to fit."""
+    base = {
+        "source": "prometheus",
+        "captured_at": datetime.now(UTC),
+        "content_sha256": "0" * 64,
+    }
+
+    with pytest.raises(ValidationError):
+        EvidenceRef(
+            uri="evidence://prometheus/id",
+            redaction_version="v" * 65,
+            **base,
+        )
+    with pytest.raises(ValidationError):
+        EvidenceRef(
+            uri="evidence://" + ("u" * 129),
+            redaction_version="v1",
+            **base,
+        )
+    with pytest.raises(ValueError, match="redaction version"):
+        EvidenceStore(
+            InMemoryEvidenceRepository(),
+            Redactor(),
+            redaction_version="界" * 22,
+        )
 
 
 def _max_container_depth(value: object, depth: int = 0) -> int:

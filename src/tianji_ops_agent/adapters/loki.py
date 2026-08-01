@@ -10,6 +10,7 @@ from tianji_ops_agent.adapters._http import http_failure
 from tianji_ops_agent.adapters._safe_results import (
     MIN_TOOL_RESULT_BYTES,
     bound_strings,
+    result_too_large_failure,
     tool_result_json_size,
 )
 from tianji_ops_agent.domain.models import EvidenceRef, ToolResult
@@ -220,7 +221,10 @@ def _bounded_loki_result(
         if tool_result_json_size(result) <= max_bytes:
             return result
         if not _prune_loki_streams(streams):
-            raise ValueError("maximum Loki result size cannot fit the result envelope")
+            return result_too_large_failure(
+                error_code="loki_result_too_large",
+                max_bytes=max_bytes,
+            )
         byte_truncated = True
 
 

@@ -1,6 +1,7 @@
 import json
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+from typing import Literal
 
 import httpx
 import pytest
@@ -8,13 +9,55 @@ import pytest
 from tianji_ops_agent.adapters.change_evidence import ChangeEvidenceAdapter
 from tianji_ops_agent.adapters.loki import LokiAdapter
 from tianji_ops_agent.adapters.prometheus import PrometheusAdapter
-from tianji_ops_agent.domain.models import ToolResult, thaw_json_value
+from tianji_ops_agent.domain.models import EvidenceRef, ToolResult, thaw_json_value
 from tianji_ops_agent.evidence.redaction import Redactor
-from tianji_ops_agent.evidence.store import EvidenceStore, InMemoryEvidenceRepository
+from tianji_ops_agent.evidence.store import (
+    EvidenceStore,
+    InMemoryEvidenceRepository,
+    RedactedEvidence,
+)
 
 
 def _store() -> EvidenceStore:
     return EvidenceStore(InMemoryEvidenceRepository(), Redactor(), max_excerpt_bytes=512)
+
+
+class OversizedEnvelopeEvidenceStore(EvidenceStore):
+    """Dependency-boundary double that bypasses domain validation like a corrupt repository."""
+
+    def __init__(self) -> None:
+        super().__init__(InMemoryEvidenceRepository(), Redactor())
+        self._last_ref: EvidenceRef | None = None
+
+    def put(
+        self,
+        *,
+        source: Literal["kubernetes", "prometheus", "loki", "change"],
+        content: object,
+        locator: str,
+        query: Mapping[str, object] | None = None,
+        captured_at: datetime | None = None,
+    ) -> EvidenceRef:
+        del content, locator, query
+        self._last_ref = EvidenceRef.model_construct(
+            uri=f"evidence://{source}/oversized",
+            source=source,
+            captured_at=captured_at or datetime.now(UTC),
+            content_sha256="0" * 64,
+            redaction_version="v" * 10_000,
+        )
+        return self._last_ref
+
+    def read_redacted(self, evidence: EvidenceRef | str) -> RedactedEvidence:
+        del evidence
+        assert self._last_ref is not None
+        return RedactedEvidence(
+            ref=self._last_ref,
+            locator="evidence://oversized",
+            query={},
+            excerpt="",
+            truncated=False,
+        )
 
 
 async def test_prometheus_adapter_returns_bounded_redacted_result_with_evidence_ref() -> None:
@@ -520,7 +563,7 @@ async def test_change_evidence_bounds_nested_items_cardinality_depth_and_bytes()
         max_nested_items=16,
         max_mapping_items=5,
         max_depth=3,
-        max_result_bytes=512,
+        max_result_bytes=640,
     )
 
     result = await adapter.search(
@@ -532,11 +575,103 @@ async def test_change_evidence_bounds_nested_items_cardinality_depth_and_bytes()
 
     data = thaw_json_value(result.data)
     assert isinstance(data, dict)
-    assert len(json.dumps(data, separators=(",", ":")).encode("utf-8")) <= 512
+    assert len(result.model_dump_json().encode("utf-8")) <= 640
     assert _max_container_depth(data) <= 5
     assert _max_mapping_size(data) <= 10
     assert _container_item_count(data) <= 32
     assert result.warnings == ("truncated",)
+
+
+async def test_prometheus_returns_bounded_failure_when_immutable_envelope_cannot_fit() -> None:
+    """Would fail if data pruning ended by raising ValueError for an oversized EvidenceRef."""
+
+    def handle(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "status": "success",
+                "data": {
+                    "resultType": "matrix",
+                    "result": [{"metric": {}, "values": [["1", "1"]]}],
+                },
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        adapter = PrometheusAdapter(
+            client=client,
+            base_url="https://prometheus.example",
+            auth_headers={},
+            timeout=2.0,
+            evidence_store=OversizedEnvelopeEvidenceStore(),
+            max_result_bytes=640,
+        )
+        result = await adapter.query(expression="up", start="0", end="1")
+
+    assert result.status == "failed"
+    assert result.error_code == "prometheus_result_too_large"
+    assert result.retryable is False
+    assert len(result.model_dump_json().encode("utf-8")) <= 640
+
+
+async def test_loki_returns_bounded_failure_when_immutable_envelope_cannot_fit() -> None:
+    """Would fail if Loki leaked a fitter exception after all streams were removed."""
+
+    def handle(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "status": "success",
+                "data": {
+                    "resultType": "streams",
+                    "result": [{"stream": {}, "values": [["1", "line"]]}],
+                },
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        adapter = LokiAdapter(
+            client=client,
+            base_url="https://loki.example",
+            auth_headers={},
+            timeout=2.0,
+            evidence_store=OversizedEnvelopeEvidenceStore(),
+            max_result_bytes=640,
+        )
+        result = await adapter.query(expression="{job=\"api\"}", start="0", end="1")
+
+    assert result.status == "failed"
+    assert result.error_code == "loki_result_too_large"
+    assert result.retryable is False
+    assert len(result.model_dump_json().encode("utf-8")) <= 640
+
+
+async def test_change_returns_bounded_failure_when_immutable_envelope_cannot_fit() -> None:
+    """Would fail if ChangeEvidence leaked a fitter exception after all items were removed."""
+    adapter = ChangeEvidenceAdapter(
+        fixtures=[
+            {
+                "id": "deploy-1",
+                "cluster": "cluster-a",
+                "workload": "payments/api",
+                "occurred_at": "2026-08-01T00:04:00Z",
+            }
+        ],
+        evidence_store=OversizedEnvelopeEvidenceStore(),
+        max_result_bytes=640,
+    )
+
+    result = await adapter.search(
+        cluster="cluster-a",
+        workload="payments/api",
+        start="2026-08-01T00:00:00Z",
+        end="2026-08-01T00:10:00Z",
+    )
+
+    assert result.status == "failed"
+    assert result.error_code == "change_evidence_result_too_large"
+    assert result.retryable is False
+    assert len(result.model_dump_json().encode("utf-8")) <= 640
 
 
 def _max_container_depth(value: object, depth: int = 0) -> int:

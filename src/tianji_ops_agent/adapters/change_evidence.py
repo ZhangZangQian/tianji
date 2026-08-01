@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 
 from tianji_ops_agent.adapters._safe_results import (
     MIN_TOOL_RESULT_BYTES,
+    result_too_large_failure,
     tool_result_json_size,
 )
 from tianji_ops_agent.domain.models import EvidenceRef, ToolResult
@@ -212,6 +213,9 @@ def _bounded_change_result(
         if tool_result_json_size(result) <= max_bytes:
             return result
         if not changes:
-            raise ValueError("maximum change evidence size cannot fit the result envelope")
+            return result_too_large_failure(
+                error_code="change_evidence_result_too_large",
+                max_bytes=max_bytes,
+            )
         changes.pop()
         byte_truncated = True

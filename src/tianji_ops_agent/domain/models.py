@@ -15,6 +15,8 @@ from pydantic import (
 )
 
 _JSON_OBJECT_ADAPTER = TypeAdapter(dict[str, JsonValue])
+MAX_EVIDENCE_URI_BYTES = 128
+MAX_REDACTION_VERSION_BYTES = 64
 
 
 class DomainModel(BaseModel):
@@ -118,6 +120,24 @@ class EvidenceRef(SnapshotModel):
     captured_at: datetime
     content_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     redaction_version: str = Field(min_length=1)
+
+    @field_validator("uri", mode="after")
+    @classmethod
+    def bound_uri(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > MAX_EVIDENCE_URI_BYTES:
+            raise ValueError("evidence URI is too large")
+        return value
+
+    @field_validator("redaction_version", mode="after")
+    @classmethod
+    def bound_redaction_version(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("redaction version must not be blank")
+        if value != value.strip():
+            raise ValueError("redaction version must not contain surrounding whitespace")
+        if len(value.encode("utf-8")) > MAX_REDACTION_VERSION_BYTES:
+            raise ValueError("redaction version is too large")
+        return value
 
 
 class ToolResult(SnapshotModel):

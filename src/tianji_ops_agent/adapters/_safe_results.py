@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from tianji_ops_agent.domain.models import ToolResult
 from tianji_ops_agent.evidence.bounds import bound_key, bound_text
 
-MIN_TOOL_RESULT_BYTES = 512
+MIN_TOOL_RESULT_BYTES = 640
 
 
 def bound_strings(value: object, *, max_bytes: int) -> tuple[object, bool]:
@@ -39,3 +39,15 @@ def bound_strings(value: object, *, max_bytes: int) -> tuple[object, bool]:
 def tool_result_json_size(result: ToolResult) -> int:
     """Measure the exact Pydantic JSON representation sent across the Agent boundary."""
     return len(result.model_dump_json().encode("utf-8"))
+
+
+def result_too_large_failure(*, error_code: str, max_bytes: int) -> ToolResult:
+    """Return the bounded terminal failure used when a success envelope cannot fit."""
+    result = ToolResult.failed(
+        error_code=error_code,
+        retryable=False,
+        summary="Tool result exceeded the configured size limit.",
+    )
+    if tool_result_json_size(result) > max_bytes:
+        raise ValueError("configured result limit cannot fit failure envelope")
+    return result
