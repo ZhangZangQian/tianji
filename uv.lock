@@ -1457,6 +1457,7 @@ name = "tianji-ops-agent"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "cryptography" },
     { name = "deepagents" },
     { name = "fastapi" },
     { name = "httpx" },
@@ -1482,6 +1483,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography" },
     { name = "deepagents" },
     { name = "fastapi" },
     { name = "httpx" },
