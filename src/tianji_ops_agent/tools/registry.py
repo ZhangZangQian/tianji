@@ -1,0 +1,51 @@
+"""Framework-neutral tool metadata and implementation registry."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+from tianji_ops_agent.domain.models import RiskLevel, ToolResult
+
+
+class ToolSpec(BaseModel):
+    """Security-relevant metadata declared for every registered tool."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    input_model: type[BaseModel]
+    capability: Literal["read", "change", "shell"]
+    default_risk: RiskLevel
+    reversible: bool
+    supports_dry_run: bool
+
+
+ToolImplementation = Callable[[BaseModel], Awaitable[ToolResult | object]]
+
+
+@dataclass(frozen=True)
+class RegisteredTool:
+    spec: ToolSpec
+    implementation: ToolImplementation
+
+
+class ToolRegistry:
+    """Register unique tool names with their metadata and implementation."""
+
+    def __init__(self) -> None:
+        self._tools: dict[str, RegisteredTool] = {}
+
+    def register(self, spec: ToolSpec, implementation: ToolImplementation) -> None:
+        if spec.name in self._tools:
+            raise ValueError(f"duplicate tool name: {spec.name}")
+        self._tools[spec.name] = RegisteredTool(spec=spec, implementation=implementation)
+
+    def lookup(self, name: str) -> RegisteredTool | None:
+        return self._tools.get(name)
+
+    def specs(self) -> tuple[ToolSpec, ...]:
+        return tuple(tool.spec for tool in self._tools.values())
