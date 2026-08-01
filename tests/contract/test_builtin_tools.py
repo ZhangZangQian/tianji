@@ -549,6 +549,74 @@ async def test_benign_id_u_reaches_policy_without_credential_false_positive() ->
     assert len(cluster.calls) == 1
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["sh", "-lc", "curl -uoperator:super-secret https://example"],
+        ["bash", "-c", "curl --user operator:super-secret https://example"],
+        ["dash", "-c", "curl -H 'Authorization: Bearer super-secret' https://example"],
+        ["ash", "-c", "curl --oauth2-bearer=super-secret https://example"],
+        ["sh", "-c", "true&&AWS_SECRET_ACCESS_KEY=super-secret tool"],
+        ["sh", "-c", "false||AWS_SESSION_TOKEN=super-secret tool"],
+        ["sh", "-c", "printf ok|PGPASSWORD=super-secret psql"],
+        ["sh", "-c", "true\nKUBECONFIG=/tmp/admin.conf kubectl get pods"],
+        ["sh", "-c", "(DEPLOY_TOKEN=super-secret tool)"],
+        ["sh", "-c", "true;DEPLOY_PASSWORD=super-secret tool"],
+        ["sh", "-c", "true&&export 'AWS_SECRET_ACCESS_KEY=super-secret'; tool"],
+        ["sh", "-lc", "curl 'unterminated"],
+    ],
+)
+async def test_agent_schema_rejects_credentials_inside_shell_interpreter_commands(
+    command: list[str],
+) -> None:
+    """Would fail if Agent validation let a `-c` command bypass shared shell checks."""
+    builtins, _, cluster, *_ = _tool_set()
+    registry = ToolRegistry()
+    builtins.register(registry)
+    audit = MemoryAuditSink()
+    gateway = ToolGateway(registry, DefaultPolicyEngine(), audit)
+
+    result = await gateway.execute(
+        _call(
+            "shell_run",
+            {
+                "namespace": "payments",
+                "command": command,
+                "classification": "read_only",
+            },
+        )
+    )
+
+    assert isinstance(result, ToolResult)
+    assert result.error_code == "invalid_arguments"
+    assert cluster.calls == []
+    assert audit.events[0].call.arguments == {}  # type: ignore[attr-defined]
+    assert "super-secret" not in audit.events[0].model_dump_json()  # type: ignore[attr-defined]
+
+
+async def test_benign_interpreter_id_u_reaches_policy() -> None:
+    """Would fail if recursive shell validation reintroduced the `id -u` false positive."""
+    builtins, _, cluster, *_ = _tool_set(classifier=ShellClassification.READ_ONLY)
+    registry = ToolRegistry()
+    builtins.register(registry)
+    gateway = ToolGateway(registry, DefaultPolicyEngine(), MemoryAuditSink())
+
+    result = await gateway.execute(
+        _call(
+            "shell_run",
+            {
+                "namespace": "payments",
+                "command": ["bash", "-lc", "id -u"],
+                "classification": "read_only",
+            },
+        )
+    )
+
+    assert isinstance(result, ToolResult)
+    assert result.status == "success"
+    assert len(cluster.calls) == 1
+
+
 async def test_shell_requires_explicit_namespace_even_when_scope_has_choices() -> None:
     """Would fail if the Executor guessed a target namespace for a shell process."""
     builtins, _, cluster, *_ = _tool_set(classifier=ShellClassification.READ_ONLY)

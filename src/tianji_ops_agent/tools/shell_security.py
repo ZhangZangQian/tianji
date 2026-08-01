@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 from collections.abc import Sequence
 from pathlib import PurePath
 
@@ -33,13 +34,17 @@ _CURL_SENSITIVE_FLAGS = frozenset(
     }
 )
 _COMPACT_SENSITIVE_ENV_KEYS = frozenset({"KUBECONFIG", "PGPASSWORD"})
-_SCRIPT_ASSIGNMENT = re.compile(r"(?im)(?:^|[\s;])(?:export\s+)?(?P<key>[A-Za-z_][A-Za-z0-9_]*)=")
+_SHELL_INTERPRETERS = frozenset({"ash", "bash", "dash", "sh", "zsh"})
+_SCRIPT_ASSIGNMENT = re.compile(
+    r"(?im)(?:^|[\s;&|()])(?:export\s+)?[\"']?"
+    r"(?P<key>[A-Za-z_][A-Za-z0-9_]*)(?:[\"']?\s*)="
+)
 _KUBECONFIG_CONTENT = re.compile(r"(?is)\bapiVersion\s*:\s*v1\b.*\bclusters\s*:")
 _SERVICE_ACCOUNT_PATH = "/var/run/secrets/kubernetes.io/serviceaccount"
 _SCRIPT_CREDENTIAL_FLAG = re.compile(
-    r"(?i)(?:\bcurl\s+[^\n]*?(?:\s-(?:H|u)(?:\s|=|\S)|"
-    r"\s--(?:header|user|oauth2-bearer|proxy-header|proxy-user)(?:\s|=)))|"
-    r"(?:\b(?:curl|kubectl)\s+[^\n]*?(?:\s--(?:authorization|kubeconfig|token|password|"
+    r"(?i)(?:\bcurl[^\n]*?(?:[ \t]+-(?:H|u)(?:[ \t]|=|\S)|"
+    r"[ \t]+--(?:header|user|oauth2-bearer|proxy-header|proxy-user)(?:[ \t]|=)))|"
+    r"(?:\b(?:curl|kubectl)[^\n]*?(?:[ \t]+--(?:authorization|kubeconfig|token|password|"
     r"client-key|client-certificate|certificate-authority)(?:\s|=)))"
 )
 
@@ -58,7 +63,8 @@ def validate_shell_payload(
 
 
 def _argv_contains_credentials(command: Sequence[str]) -> bool:
-    executable = _effective_executable(command)
+    executable_index = _effective_executable_index(command)
+    executable = _executable_name(command, executable_index)
     for argument in command:
         lowered = argument.lower()
         if _SERVICE_ACCOUNT_PATH in argument:
@@ -75,10 +81,17 @@ def _argv_contains_credentials(command: Sequence[str]) -> bool:
             return True
         if Redactor().redact(argument).findings:
             return True
-    return False
+    try:
+        interpreter_command = _interpreter_command(command, executable_index)
+    except ValueError:
+        return True
+    return interpreter_command is not None and _script_contains_credentials(
+        interpreter_command,
+        validate_syntax=True,
+    )
 
 
-def _script_contains_credentials(script: str | None) -> bool:
+def _script_contains_credentials(script: str | None, *, validate_syntax: bool = False) -> bool:
     if script is None:
         return False
     return (
@@ -90,15 +103,16 @@ def _script_contains_credentials(script: str | None) -> bool:
             for match in _SCRIPT_ASSIGNMENT.finditer(script)
         )
         or _SCRIPT_CREDENTIAL_FLAG.search(script) is not None
+        or (validate_syntax and _shell_text_is_malformed(script))
     )
 
 
-def _effective_executable(command: Sequence[str]) -> str:
+def _effective_executable_index(command: Sequence[str]) -> int | None:
     if not command:
-        return ""
+        return None
     executable = PurePath(command[0]).name.lower()
     if executable != "env":
-        return executable
+        return 0
     index = 1
     while index < len(command):
         argument = command[index]
@@ -119,8 +133,45 @@ def _effective_executable(command: Sequence[str]) -> str:
             continue
         break
     if index >= len(command):
+        return None
+    return index
+
+
+def _executable_name(command: Sequence[str], index: int | None) -> str:
+    if index is None:
         return ""
     return PurePath(command[index]).name.lower()
+
+
+def _interpreter_command(command: Sequence[str], executable_index: int | None) -> str | None:
+    if _executable_name(command, executable_index) not in _SHELL_INTERPRETERS:
+        return None
+    if executable_index is None:
+        return None
+    for index in range(executable_index + 1, len(command)):
+        option = command[index]
+        if option == "--":
+            return None
+        if not option.startswith("-") or option == "-":
+            return None
+        if "c" not in option[1:]:
+            continue
+        command_index = index + 1
+        if command_index >= len(command):
+            raise ValueError("shell interpreter command option requires command text")
+        return command[command_index]
+    return None
+
+
+def _shell_text_is_malformed(script: str) -> bool:
+    try:
+        lexer = shlex.shlex(script, posix=True, punctuation_chars="();<>|&")
+        lexer.commenters = "#"
+        lexer.whitespace_split = True
+        list(lexer)
+    except ValueError:
+        return True
+    return False
 
 
 def _curl_argument_contains_credentials(argument: str) -> bool:

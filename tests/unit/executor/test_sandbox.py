@@ -272,6 +272,49 @@ def test_shell_request_allows_benign_id_numeric_flag() -> None:
     assert request.command == ("id", "-u")
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("sh", "-lc", "curl -uoperator:super-secret https://example"),
+        ("bash", "-c", "curl --user operator:super-secret https://example"),
+        ("dash", "-c", "curl -H 'Authorization: Bearer super-secret' https://example"),
+        ("ash", "-c", "curl --oauth2-bearer=super-secret https://example"),
+        ("zsh", "-fc", "curl --proxy-user operator:super-secret https://example"),
+        ("sh", "-c", "true&&AWS_SECRET_ACCESS_KEY=super-secret tool"),
+        ("sh", "-c", "false||AWS_SESSION_TOKEN=super-secret tool"),
+        ("sh", "-c", "printf ok|PGPASSWORD=super-secret psql"),
+        ("sh", "-c", "true\nKUBECONFIG=/tmp/admin.conf kubectl get pods"),
+        ("sh", "-c", "(DEPLOY_TOKEN=super-secret tool)"),
+        ("sh", "-c", "true;DEPLOY_PASSWORD=super-secret tool"),
+        ("sh", "-c", "true&&export 'AWS_SECRET_ACCESS_KEY=super-secret'; tool"),
+        ("sh", "-c", r"true&&DEPLOY_SECRET=super\-secret tool"),
+        ("sh", "-lc", "curl 'unterminated"),
+    ],
+)
+def test_shell_request_recursively_rejects_credentials_in_interpreter_commands(
+    command: tuple[str, ...],
+) -> None:
+    """Would fail if shell control syntax hid credentials inside a `-c` command string."""
+    with pytest.raises(ValidationError, match="prohibited") as error:
+        _request(command=command)
+
+    assert "super-secret" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("bash", "-lc", "id -u"),
+        ("sh", "-c", "printf '%s\\n' tokenizer=enabled"),
+    ],
+)
+def test_shell_request_allows_benign_interpreter_diagnostics(command: tuple[str, ...]) -> None:
+    """Would fail if recursive validation treated safe flags or substrings as credentials."""
+    request = _request(command=command)
+
+    assert request.command == command
+
+
 async def test_run_bounds_and_redacts_output_and_always_deletes_script_config_map(
     shell_sandbox: ShellSandbox,
     facade: FakeShellKubernetesFacade,
