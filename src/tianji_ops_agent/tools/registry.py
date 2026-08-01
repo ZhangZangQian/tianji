@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from tianji_ops_agent.domain.models import RiskLevel, ToolResult
+from tianji_ops_agent.domain.models import ImpactAssessment, RiskLevel, ToolCall, ToolResult
 
 
 class ToolSpec(BaseModel):
@@ -25,12 +25,14 @@ class ToolSpec(BaseModel):
 
 
 ToolImplementation = Callable[[BaseModel], Awaitable[ToolResult | object]]
+ImpactAnalyzer = Callable[[ToolSpec, ToolCall, Mapping[str, object]], ImpactAssessment]
 
 
 @dataclass(frozen=True)
 class RegisteredTool:
     spec: ToolSpec
     implementation: ToolImplementation
+    impact_analyzer: ImpactAnalyzer | None
 
 
 class ToolRegistry:
@@ -39,10 +41,20 @@ class ToolRegistry:
     def __init__(self) -> None:
         self._tools: dict[str, RegisteredTool] = {}
 
-    def register(self, spec: ToolSpec, implementation: ToolImplementation) -> None:
+    def register(
+        self,
+        spec: ToolSpec,
+        implementation: ToolImplementation,
+        *,
+        impact_analyzer: ImpactAnalyzer | None = None,
+    ) -> None:
         if spec.name in self._tools:
             raise ValueError(f"duplicate tool name: {spec.name}")
-        self._tools[spec.name] = RegisteredTool(spec=spec, implementation=implementation)
+        self._tools[spec.name] = RegisteredTool(
+            spec=spec,
+            implementation=implementation,
+            impact_analyzer=impact_analyzer,
+        )
 
     def lookup(self, name: str) -> RegisteredTool | None:
         return self._tools.get(name)

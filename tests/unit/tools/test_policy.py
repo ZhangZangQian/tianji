@@ -5,6 +5,7 @@ from tianji_ops_agent.domain.models import Actor, RiskLevel, Scope, ToolCall
 from tianji_ops_agent.tools.policy import (
     DefaultImpactCalculator,
     DefaultPolicyEngine,
+    ImpactAssessment,
     PolicyContext,
 )
 from tianji_ops_agent.tools.registry import ToolSpec
@@ -50,8 +51,23 @@ def _policy_context(
         supports_dry_run=capability == "change",
     )
     validated = ToolInput.model_validate(arguments)
-    impact = DefaultImpactCalculator().calculate(spec, call, validated)
-    return PolicyContext(spec=spec, call=call, arguments=validated, impact=impact)
+    trusted_impact = {
+        "resource_query": ImpactAssessment(risk=RiskLevel.READ),
+        "resource_change": ImpactAssessment(risk=RiskLevel.LOW, target_count=1),
+        "shell_run": None,
+    }[tool_name]
+    impact = DefaultImpactCalculator().calculate(
+        spec,
+        call,
+        validated.model_dump(mode="json"),
+        trusted_impact=trusted_impact,
+    )
+    return PolicyContext(
+        spec=spec,
+        call=call,
+        arguments=validated.model_dump(mode="json"),
+        impact=impact,
+    )
 
 
 @pytest.mark.parametrize(
@@ -103,9 +119,14 @@ def test_large_read_only_query_remains_automatically_allowed() -> None:
 
 
 def test_classified_mutating_shell_requires_approval() -> None:
-    decision = DefaultPolicyEngine().decide(
-        _policy_context("shell_run", {"classification": "mutation"}, "dev")
+    context = _policy_context("shell_run", {"classification": "mutation"}, "dev")
+    impact = DefaultImpactCalculator().calculate(
+        context.spec,
+        context.call,
+        context.arguments,
+        trusted_impact=ImpactAssessment(risk=RiskLevel.READ, target_count=1),
     )
+    decision = DefaultPolicyEngine().decide(context.model_copy(update={"impact": impact}))
 
     assert decision.action.value == "approval"
     assert decision.risk is RiskLevel.MEDIUM
@@ -118,3 +139,65 @@ def test_unclassified_change_is_denied_instead_of_defaulting_low_risk() -> None:
 
     assert decision.action.value == "deny"
     assert decision.risk is RiskLevel.UNKNOWN
+
+
+def test_caller_shell_classification_cannot_lower_trusted_risk() -> None:
+    context = _policy_context("shell_run", {"classification": "read_only"}, "dev")
+    trusted = ImpactAssessment(risk=RiskLevel.HIGH, target_count=1)
+    impact = DefaultImpactCalculator().calculate(
+        context.spec,
+        context.call,
+        context.arguments,
+        trusted_impact=trusted,
+    )
+
+    assert impact.risk is RiskLevel.HIGH
+
+
+def test_caller_claims_can_raise_but_never_lower_target_impact() -> None:
+    low_claim = _policy_context(
+        "resource_change",
+        {"operation": "scale", "replicas": 4, "target_count": 1},
+        "dev",
+    )
+    actual_high = ImpactAssessment(risk=RiskLevel.HIGH, target_count=100)
+    low_claim_impact = DefaultImpactCalculator().calculate(
+        low_claim.spec,
+        low_claim.call,
+        low_claim.arguments,
+        trusted_impact=actual_high,
+    )
+
+    high_claim = _policy_context(
+        "resource_change",
+        {"operation": "scale", "replicas": 4, "target_count": 100},
+        "dev",
+    )
+    actual_low = ImpactAssessment(risk=RiskLevel.LOW, target_count=1)
+    high_claim_impact = DefaultImpactCalculator().calculate(
+        high_claim.spec,
+        high_claim.call,
+        high_claim.arguments,
+        trusted_impact=actual_low,
+    )
+
+    assert low_claim_impact.risk is RiskLevel.HIGH
+    assert low_claim_impact.target_count == 100
+    assert high_claim_impact.risk is RiskLevel.HIGH
+    assert high_claim_impact.target_count == 1
+
+
+def test_side_effect_capability_without_trusted_analyzer_fails_closed() -> None:
+    context = _policy_context(
+        "resource_change",
+        {"operation": "scale", "replicas": 4},
+        "dev",
+    )
+    impact = DefaultImpactCalculator().calculate(
+        context.spec,
+        context.call,
+        context.arguments,
+        trusted_impact=None,
+    )
+
+    assert impact.risk is RiskLevel.UNKNOWN

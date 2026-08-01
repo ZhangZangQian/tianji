@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
-from uuid import uuid4
+from typing import Annotated, Literal
 
-from langchain_core.tools import BaseTool, StructuredTool
+from langchain_core.tools import BaseTool, InjectedToolCallId, StructuredTool
+from pydantic import BaseModel, create_model
 
 from tianji_ops_agent.domain.models import Actor, Scope, ToolCall
 from tianji_ops_agent.tools.gateway import ToolGateway
@@ -38,10 +38,13 @@ def _build_tool_adapter(
     spec: ToolSpec,
     context: ToolAdapterContext,
 ) -> StructuredTool:
-    async def invoke(**arguments: object) -> dict[str, object]:
+    async def invoke(
+        tool_call_id: Annotated[str, InjectedToolCallId],
+        **arguments: object,
+    ) -> dict[str, object]:
         result = await gateway.execute(
             ToolCall(
-                id=str(uuid4()),
+                id=tool_call_id,
                 name=spec.name,
                 arguments=arguments,
                 actor=context.actor,
@@ -56,6 +59,14 @@ def _build_tool_adapter(
         coroutine=invoke,
         name=spec.name,
         description=f"Execute governed operations tool '{spec.name}'.",
-        args_schema=spec.input_model,
+        args_schema=_injected_input_model(spec),
         infer_schema=False,
+    )
+
+
+def _injected_input_model(spec: ToolSpec) -> type[BaseModel]:
+    return create_model(
+        f"{spec.input_model.__name__}WithToolCallId",
+        __base__=spec.input_model,
+        tool_call_id=(Annotated[str, InjectedToolCallId], ...),
     )

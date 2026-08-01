@@ -1,5 +1,7 @@
-from collections.abc import Awaitable, Callable
+import json
+from collections.abc import Awaitable, Callable, Mapping
 
+import pytest
 from pydantic import BaseModel
 
 from tianji_ops_agent.agent.tool_adapters import ToolAdapterContext, build_tool_adapters
@@ -7,6 +9,8 @@ from tianji_ops_agent.domain.models import (
     Actor,
     ApprovalRequest,
     AuditEvent,
+    PolicyAction,
+    PolicyDecision,
     PolicyDenied,
     RiskLevel,
     Scope,
@@ -49,7 +53,19 @@ class RecordingAuditSink:
 
 
 def _actor(organization_id: str = "org-1") -> Actor:
-    return Actor(id="operator-1", organization_id=organization_id, roles=frozenset({"operator"}))
+    return Actor(
+        id="operator-1",
+        organization_id=organization_id,
+        roles=frozenset(
+            {
+                "operator",
+                "environment:dev",
+                "environment:prod",
+                "cluster:cluster-a",
+                "namespace:payments",
+            }
+        ),
+    )
 
 
 def _call(
@@ -64,7 +80,12 @@ def _call(
         name=name,
         arguments=arguments,
         actor=actor or _actor(),
-        scope=Scope(organization_id="org-1", environment=environment, cluster="cluster-a"),
+        scope=Scope(
+            organization_id="org-1",
+            environment=environment,
+            cluster="cluster-a",
+            namespaces=("payments",),
+        ),
     )
 
 
@@ -87,9 +108,16 @@ def _spec(
 def _registry(
     spec: ToolSpec,
     implementation: Callable[[BaseModel], Awaitable[ToolResult]],
+    *,
+    trusted_impact: ImpactAssessment | None = None,
 ) -> ToolRegistry:
     registry = ToolRegistry()
-    registry.register(spec, implementation)
+    if trusted_impact is None and spec.capability == "change":
+        trusted_impact = ImpactAssessment(risk=spec.default_risk, target_count=1)
+    analyzer = None
+    if trusted_impact is not None:
+        analyzer = lambda _spec, _call, _arguments: trusted_impact
+    registry.register(spec, implementation, impact_analyzer=analyzer)
     return registry
 
 
@@ -231,7 +259,11 @@ async def test_gateway_never_retries_unknown_shell_result() -> None:
 
     spec = _spec("shell_run", ShellInput, "shell", RiskLevel.UNKNOWN)
     gateway = ToolGateway(
-        _registry(spec, shell_implementation),
+        _registry(
+            spec,
+            shell_implementation,
+            trusted_impact=ImpactAssessment(risk=RiskLevel.READ, target_count=1),
+        ),
         DefaultPolicyEngine(),
         audit,
         retry_budget=2,
@@ -293,6 +325,72 @@ async def test_gateway_rejects_actor_outside_scope_before_impact_or_policy() -> 
     assert calls == 0
 
 
+async def test_gateway_default_rbac_denies_roleless_same_org_mutation() -> None:
+    calls = 0
+
+    async def mutation_implementation(_: BaseModel) -> ToolResult:
+        nonlocal calls
+        calls += 1
+        return ToolResult.succeeded(summary="unexpected")
+
+    roleless = Actor(id="user-1", organization_id="org-1")
+    spec = _spec("resource_change", ChangeInput, "change", RiskLevel.LOW)
+    gateway = ToolGateway(
+        _registry(spec, mutation_implementation),
+        DefaultPolicyEngine(),
+        RecordingAuditSink(),
+    )
+
+    result = await gateway.execute(
+        _call(
+            "resource_change",
+            {"operation": "scale", "replicas": 4},
+            actor=roleless,
+            environment="dev",
+        )
+    )
+
+    assert isinstance(result, PolicyDenied)
+    assert result.rule_id == "authorization.rbac_scope"
+    assert calls == 0
+
+
+async def test_gateway_default_rbac_denies_namespace_outside_actor_scope() -> None:
+    calls = 0
+
+    async def mutation_implementation(_: BaseModel) -> ToolResult:
+        nonlocal calls
+        calls += 1
+        return ToolResult.succeeded(summary="unexpected")
+
+    spec = _spec("resource_change", ChangeInput, "change", RiskLevel.LOW)
+    gateway = ToolGateway(
+        _registry(spec, mutation_implementation),
+        DefaultPolicyEngine(),
+        RecordingAuditSink(),
+    )
+    call = _call(
+        "resource_change",
+        {"operation": "scale", "replicas": 4},
+        environment="dev",
+    ).model_copy(
+        update={
+            "scope": Scope(
+                organization_id="org-1",
+                environment="dev",
+                cluster="cluster-a",
+                namespaces=("platform",),
+            )
+        }
+    )
+
+    result = await gateway.execute(call)
+
+    assert isinstance(result, PolicyDenied)
+    assert result.rule_id == "authorization.rbac_scope"
+    assert calls == 0
+
+
 async def test_gateway_executes_the_governance_stages_in_order() -> None:
     trace: list[str] = []
 
@@ -308,12 +406,14 @@ async def test_gateway_executes_the_governance_stages_in_order() -> None:
             trace.append("validate")
 
     class RecordingAuthorizer(OrganizationAuthorizer):
-        def authorize(self, actor, scope):  # type: ignore[no-untyped-def]
+        def authorize(self, actor, scope, spec):  # type: ignore[no-untyped-def]
             trace.append("authorize")
-            return super().authorize(actor, scope)
+            return super().authorize(actor, scope, spec)
 
     class RecordingImpactCalculator(DefaultImpactCalculator):
-        def calculate(self, spec, call, arguments):  # type: ignore[no-untyped-def]
+        def calculate(  # type: ignore[no-untyped-def]
+            self, spec, call, arguments, *, trusted_impact
+        ):
             trace.append("impact")
             return ImpactAssessment(risk=RiskLevel.READ, target_count=1)
 
@@ -349,14 +449,91 @@ async def test_langchain_tool_adapter_is_thin_and_returns_gateway_result() -> No
 
     spec = _spec("resource_query", QueryInput, "read", RiskLevel.READ)
     registry = _registry(spec, query_implementation)
-    gateway = ToolGateway(registry, DefaultPolicyEngine(), RecordingAuditSink())
+    audit = RecordingAuditSink()
+    gateway = ToolGateway(registry, DefaultPolicyEngine(), audit)
     context = ToolAdapterContext(
         actor=_actor(),
-        scope=Scope(organization_id="org-1", environment="prod", cluster="cluster-a"),
+        scope=Scope(
+            organization_id="org-1",
+            environment="prod",
+            cluster="cluster-a",
+            namespaces=("payments",),
+        ),
     )
 
     tools = build_tool_adapters(gateway, registry.specs(), context)
-    result = await tools[0].ainvoke({"kind": "Pod"})
+    result = await tools[0].ainvoke(
+        {
+            "type": "tool_call",
+            "id": "langchain-call-7",
+            "name": "resource_query",
+            "args": {"kind": "Pod"},
+        }
+    )
 
-    assert result["status"] == "success"
-    assert result["summary"] == "one pod"
+    assert result.tool_call_id == "langchain-call-7"
+    assert audit.events[-1].call.id == "langchain-call-7"
+    content = json.loads(result.content)
+    assert content["status"] == "success"
+    assert content["summary"] == "one pod"
+
+
+def test_tool_approval_and_audit_snapshots_are_deeply_immutable() -> None:
+    raw_arguments = {"patch": {"spec": {"replicas": 4}}, "targets": ["api"]}
+    raw_data = {"snapshot": {"replicas": 4}}
+    call = ToolCall(
+        id="call-immutable",
+        name="resource_change",
+        arguments=raw_arguments,
+        actor=_actor(),
+        scope=Scope(
+            organization_id="org-1",
+            environment="dev",
+            cluster="cluster-a",
+            namespaces=("payments",),
+        ),
+    )
+    decision = PolicyDecision(
+        action=PolicyAction.APPROVAL,
+        risk=RiskLevel.MEDIUM,
+        rule_id="test.approval",
+        reason="approval required",
+    )
+    approval = ApprovalRequest(id="approval:call-immutable", call=call, decision=decision)
+    result = ToolResult.succeeded(summary="preview", data=raw_data)
+    audit = AuditEvent(
+        call=call,
+        outcome="waiting_approval",
+        decision=decision,
+        result=approval,
+    )
+
+    raw_arguments["patch"]["spec"]["replicas"] = 99
+    raw_arguments["targets"].append("worker")
+    raw_data["snapshot"]["replicas"] = 99
+
+    patch = call.arguments["patch"]
+    assert isinstance(patch, Mapping)
+    spec = patch["spec"]
+    assert isinstance(spec, Mapping)
+    assert spec["replicas"] == 4
+    assert call.arguments["targets"] == ("api",)
+    assert approval.call.arguments == call.arguments
+    assert audit.call.arguments == call.arguments
+    assert result.data["snapshot"]["replicas"] == 4
+
+    with pytest.raises(TypeError):
+        call.arguments["patch"] = {}
+    with pytest.raises(TypeError):
+        spec["replicas"] = 10
+
+    assert ToolCall.model_validate_json(call.model_dump_json()) == call
+    assert ApprovalRequest.model_validate_json(approval.model_dump_json()) == approval
+    assert AuditEvent.model_validate_json(audit.model_dump_json()) == audit
+
+    copied = call.model_copy(
+        update={"arguments": {"patch": {"spec": {"replicas": 8}}}},
+        deep=True,
+    )
+    with pytest.raises(TypeError):
+        copied.arguments["patch"] = {}

@@ -1,14 +1,43 @@
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Literal, Self
+from types import MappingProxyType
+from typing import Literal, Self, cast
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    TypeAdapter,
+    field_serializer,
+    field_validator,
+)
+
+_JSON_OBJECT_ADAPTER = TypeAdapter(dict[str, JsonValue])
 
 
 class DomainModel(BaseModel):
     """Base type for immutable domain values."""
 
     model_config = ConfigDict(frozen=True)
+
+
+class SnapshotModel(DomainModel):
+    """Frozen domain value whose validated copies cannot bypass nested freezing."""
+
+    def model_copy(
+        self,
+        *,
+        update: Mapping[str, object] | None = None,
+        deep: bool = False,
+    ) -> Self:
+        if update is None and not deep:
+            return super().model_copy()
+        values = {name: getattr(self, name) for name in type(self).model_fields}
+        if update is not None:
+            values.update(update)
+        return type(self).model_validate(values)
 
 
 class Actor(DomainModel):
@@ -42,35 +71,62 @@ class PolicyAction(str, Enum):
     DENY = "deny"
 
 
-class ToolCall(DomainModel):
+class ToolCall(SnapshotModel):
     """One structured request entering the governed tool boundary."""
 
     id: str
     name: str
-    arguments: dict[str, object]
+    arguments: Mapping[str, object]
     actor: Actor
     scope: Scope
     source: Literal["interactive", "automation", "skill"] = "interactive"
     policy_profile: str = "default"
 
+    @field_validator("arguments", mode="after")
+    @classmethod
+    def freeze_arguments(cls, value: Mapping[str, object]) -> Mapping[str, object]:
+        return freeze_json_mapping(value)
 
-class ToolResult(DomainModel):
+    @field_serializer("arguments")
+    def serialize_arguments(self, value: Mapping[str, object]) -> dict[str, object]:
+        return cast(dict[str, object], thaw_json_value(value))
+
+
+class ToolResult(SnapshotModel):
     """Provider-independent result returned by every tool implementation."""
 
     status: Literal["success", "partial", "denied", "waiting_approval", "failed"]
     summary: str
-    data: dict[str, object] = Field(default_factory=dict)
+    data: Mapping[str, object] = Field(default_factory=dict)
     evidence_refs: tuple[object, ...] = ()
     warnings: tuple[str, ...] = ()
     retryable: bool = False
     error_code: str | None = None
+
+    @field_validator("data", mode="after")
+    @classmethod
+    def freeze_data(cls, value: Mapping[str, object]) -> Mapping[str, object]:
+        return freeze_json_mapping(value)
+
+    @field_validator("evidence_refs", mode="after")
+    @classmethod
+    def freeze_evidence_refs(cls, value: tuple[object, ...]) -> tuple[object, ...]:
+        return tuple(_deep_freeze(item) for item in value)
+
+    @field_serializer("data")
+    def serialize_data(self, value: Mapping[str, object]) -> dict[str, object]:
+        return cast(dict[str, object], thaw_json_value(value))
+
+    @field_serializer("evidence_refs")
+    def serialize_evidence_refs(self, value: tuple[object, ...]) -> tuple[object, ...]:
+        return tuple(thaw_json_value(item) for item in value)
 
     @classmethod
     def succeeded(
         cls,
         *,
         summary: str,
-        data: dict[str, object] | None = None,
+        data: Mapping[str, object] | None = None,
         evidence_refs: tuple[object, ...] = (),
         warnings: tuple[str, ...] = (),
     ) -> Self:
@@ -89,7 +145,7 @@ class ToolResult(DomainModel):
         error_code: str,
         retryable: bool,
         summary: str = "Tool execution failed.",
-        data: dict[str, object] | None = None,
+        data: Mapping[str, object] | None = None,
         warnings: tuple[str, ...] = (),
     ) -> Self:
         return cls(
@@ -102,7 +158,7 @@ class ToolResult(DomainModel):
         )
 
 
-class PolicyDecision(DomainModel):
+class PolicyDecision(SnapshotModel):
     """Explainable result of one deterministic policy evaluation."""
 
     action: PolicyAction
@@ -111,7 +167,15 @@ class PolicyDecision(DomainModel):
     reason: str
 
 
-class ApprovalRequest(DomainModel):
+class ImpactAssessment(SnapshotModel):
+    """Trusted dynamic impact facts calculated before policy evaluation."""
+
+    risk: RiskLevel
+    target_count: int | None = None
+    reasons: tuple[str, ...] = ()
+
+
+class ApprovalRequest(SnapshotModel):
     """Immutable approval snapshot returned instead of invoking a tool."""
 
     id: str
@@ -119,7 +183,7 @@ class ApprovalRequest(DomainModel):
     decision: PolicyDecision
 
 
-class PolicyDenied(DomainModel):
+class PolicyDenied(SnapshotModel):
     """Structured denial that the Agent can safely explain."""
 
     call_id: str
@@ -139,7 +203,7 @@ AuditOutcome = Literal[
 ]
 
 
-class AuditEvent(DomainModel):
+class AuditEvent(SnapshotModel):
     """Append-only record of one terminal gateway outcome."""
 
     call: ToolCall
@@ -148,3 +212,24 @@ class AuditEvent(DomainModel):
     result: ToolResult | ApprovalRequest | PolicyDenied
     attempts: int = 0
     recorded_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+def freeze_json_mapping(value: Mapping[str, object]) -> Mapping[str, object]:
+    validated = _JSON_OBJECT_ADAPTER.validate_python(value)
+    return MappingProxyType({key: _deep_freeze(item) for key, item in validated.items()})
+
+
+def _deep_freeze(value: object) -> object:
+    if isinstance(value, Mapping):
+        return MappingProxyType({str(key): _deep_freeze(item) for key, item in value.items()})
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return tuple(_deep_freeze(item) for item in value)
+    return value
+
+
+def thaw_json_value(value: object) -> object:
+    if isinstance(value, Mapping):
+        return {str(key): thaw_json_value(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [thaw_json_value(item) for item in value]
+    return value

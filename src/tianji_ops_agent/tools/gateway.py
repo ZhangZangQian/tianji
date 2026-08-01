@@ -12,6 +12,7 @@ from tianji_ops_agent.domain.models import (
     ApprovalRequest,
     AuditEvent,
     AuditOutcome,
+    ImpactAssessment,
     PolicyAction,
     PolicyDecision,
     PolicyDenied,
@@ -19,6 +20,7 @@ from tianji_ops_agent.domain.models import (
     Scope,
     ToolCall,
     ToolResult,
+    freeze_json_mapping,
 )
 from tianji_ops_agent.tools.policy import (
     DefaultImpactCalculator,
@@ -36,14 +38,29 @@ class AuditSink(Protocol):
 
 
 class Authorizer(Protocol):
-    def authorize(self, actor: Actor, scope: Scope) -> bool: ...
+    def authorize(self, actor: Actor, scope: Scope, spec: ToolSpec) -> bool: ...
 
 
 class OrganizationAuthorizer:
-    """Enforce the immutable organization boundary before policy evaluation."""
+    """Fail-closed role and target-scope authorization for the default profile."""
 
-    def authorize(self, actor: Actor, scope: Scope) -> bool:
-        return actor.organization_id == scope.organization_id
+    def authorize(self, actor: Actor, scope: Scope, spec: ToolSpec) -> bool:
+        if actor.organization_id != scope.organization_id:
+            return False
+        if "admin" in actor.roles:
+            return True
+        required_role = "viewer" if spec.capability == "read" else "operator"
+        if required_role not in actor.roles and "operator" not in actor.roles:
+            return False
+        if spec.capability != "read" and (
+            scope.environment is None or scope.cluster is None or not scope.namespaces
+        ):
+            return False
+        return (
+            _claim_allows(actor.roles, "environment", scope.environment)
+            and _claim_allows(actor.roles, "cluster", scope.cluster)
+            and all(_claim_allows(actor.roles, "namespace", item) for item in scope.namespaces)
+        )
 
 
 class ToolGateway:
@@ -74,21 +91,30 @@ class ToolGateway:
         if registered is None:
             return await self._unknown_tool(call)
 
-        arguments = self._validate(registered.spec, call)
-        if isinstance(arguments, ToolResult):
+        validated = self._validate(registered.spec, call)
+        if isinstance(validated, ToolResult):
             await self._audit(
                 call,
                 outcome="validation_failed",
-                result=arguments,
+                result=validated,
             )
-            return arguments
+            return validated
 
-        if not self._authorizer.authorize(call.actor, call.scope):
+        if not self._authorizer.authorize(call.actor, call.scope, registered.spec):
+            organization_mismatch = call.actor.organization_id != call.scope.organization_id
             denied = PolicyDenied(
                 call_id=call.id,
                 tool_name=call.name,
-                rule_id="authorization.organization_scope",
-                reason="actor is not authorized for the target organization",
+                rule_id=(
+                    "authorization.organization_scope"
+                    if organization_mismatch
+                    else "authorization.rbac_scope"
+                ),
+                reason=(
+                    "actor is not authorized for the target organization"
+                    if organization_mismatch
+                    else "actor roles do not authorize the target scope and capability"
+                ),
                 risk=RiskLevel.HIGH,
             )
             await self._audit(
@@ -98,7 +124,14 @@ class ToolGateway:
             )
             return denied
 
-        impact = self._impact_calculator.calculate(registered.spec, call, arguments)
+        arguments = freeze_json_mapping(validated.model_dump(mode="json"))
+        trusted_impact = self._trusted_impact(registered, call, arguments)
+        impact = self._impact_calculator.calculate(
+            registered.spec,
+            call,
+            arguments,
+            trusted_impact=trusted_impact,
+        )
         decision = self._policy_engine.decide(
             PolicyContext(
                 spec=registered.spec,
@@ -111,7 +144,7 @@ class ToolGateway:
         if blocked is not None:
             return blocked
 
-        result, attempts = await self._invoke(registered, arguments)
+        result, attempts = await self._invoke(registered, validated)
         await self._audit(
             call,
             outcome="completed",
@@ -211,6 +244,19 @@ class ToolGateway:
             summary="Tool returned an unrecognized result.",
         )
 
+    def _trusted_impact(
+        self,
+        registered: RegisteredTool,
+        call: ToolCall,
+        arguments: Mapping[str, object],
+    ) -> ImpactAssessment | None:
+        if registered.impact_analyzer is None:
+            return None
+        try:
+            return registered.impact_analyzer(registered.spec, call, arguments)
+        except Exception:  # noqa: BLE001 - analyzer failure must fail closed in policy
+            return None
+
     def _can_retry(self, spec: ToolSpec, result: ToolResult, attempts: int) -> bool:
         return (
             spec.capability == "read"
@@ -237,3 +283,9 @@ class ToolGateway:
             attempts=attempts,
         )
         await self._audit_sink.append(event)
+
+
+def _claim_allows(roles: frozenset[str], claim: str, value: str | None) -> bool:
+    if value is None:
+        return True
+    return f"{claim}:*" in roles or f"{claim}:{value}" in roles
