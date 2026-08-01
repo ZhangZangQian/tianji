@@ -86,7 +86,7 @@ class FragmentedToolCallChatModel(CapturingChatModel):
                         "name": None,
                         "args": '"Pod"}',
                         "id": None,
-                        "index": 0,
+                        "index": None,
                         "type": "tool_call_chunk",
                     }
                 ],
