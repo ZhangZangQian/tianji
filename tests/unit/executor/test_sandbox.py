@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import shlex
+import shutil
+import subprocess
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
@@ -312,6 +315,56 @@ def test_shell_request_allows_benign_id_numeric_flag() -> None:
             "-c",
             "curl -uoperator:super-secret https://example",
         ),
+        (
+            "env",
+            "-uTOKENIZER",
+            "/bin/bash",
+            "--norc",
+            "-c",
+            "curl -uoperator:super-secret https://example",
+        ),
+        (
+            "env",
+            "-u",
+            "TOKENIZER",
+            "/bin/bash",
+            "--norc",
+            "-c",
+            "curl -uoperator:super-secret https://example",
+        ),
+        (
+            "env",
+            "--unset",
+            "TOKENIZER",
+            "/bin/bash",
+            "--norc",
+            "-c",
+            "curl -uoperator:super-secret https://example",
+        ),
+        (
+            "env",
+            "--unset=TOKENIZER",
+            "/bin/bash",
+            "--norc",
+            "-c",
+            "curl -uoperator:super-secret https://example",
+        ),
+        (
+            "env",
+            "-C/tmp",
+            "/bin/bash",
+            "--norc",
+            "-c",
+            "curl -uoperator:super-secret https://example",
+        ),
+        (
+            "env",
+            "--chdir=/tmp",
+            "/bin/bash",
+            "--norc",
+            "-c",
+            "curl -uoperator:super-secret https://example",
+        ),
         ("sh", "-c", "true&&AWS_SECRET_ACCESS_KEY=super-secret tool"),
         ("sh", "-c", "false||AWS_SESSION_TOKEN=super-secret tool"),
         ("sh", "-c", "printf ok|PGPASSWORD=super-secret psql"),
@@ -341,6 +394,9 @@ def test_shell_request_recursively_rejects_credentials_in_interpreter_commands(
         ("bash", "--", "-c", "curl -uVALUE https://example"),
         ("bash", "-c", "id -u", "--norc", "-c", "curl -uVALUE https://example"),
         ("env", "TOKENIZER=enabled", "/bin/bash", "--norc", "-c", "id -u"),
+        ("env", "-i", "-uTOKENIZER", "/bin/bash", "--norc", "-c", "id -u"),
+        ("env", "--unset=TOKENIZER", "/bin/bash", "--norc", "-c", "id -u"),
+        ("env", "-C/tmp", "/bin/bash", "--norc", "-c", "id -u"),
         ("sh", "-c", "printf '%s\\n' tokenizer=enabled"),
     ],
 )
@@ -365,6 +421,71 @@ def test_shell_request_fails_closed_for_ambiguous_interpreter_options(
     """Would fail if an unknown or malformed option could shift command-mode parsing."""
     with pytest.raises(ValidationError, match="prohibited"):
         _request(command=command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("env", "-S", "/bin/bash --norc -c 'id -u'"),
+        ("env", "--split-string", "/bin/bash --norc -c 'id -u'"),
+        ("env", "--split-string=/bin/bash --norc -c 'id -u'"),
+        ("env", "--unknown-option", "/bin/bash", "-c", "id -u"),
+        ("env", "-u", "-c", "/bin/bash", "-c", "id -u"),
+    ],
+)
+def test_shell_request_fails_closed_for_split_or_ambiguous_env_options(
+    command: tuple[str, ...],
+) -> None:
+    """Would fail if env could rewrite or shift the effective executable argv."""
+    with pytest.raises(ValidationError, match="prohibited"):
+        _request(command=command)
+
+
+@pytest.mark.parametrize(
+    ("option_arguments", "split_string", "requires_gnu_long_options"),
+    [
+        (("-uROUND5_PROBE",), False, False),
+        (("-u", "ROUND5_PROBE"), False, False),
+        (("--unset", "ROUND5_PROBE"), False, True),
+        (("--unset=ROUND5_PROBE",), False, True),
+        (("-S",), True, False),
+        (("--split-string",), True, True),
+    ],
+)
+def test_host_env_option_forms_reach_actual_bash_command_mode(
+    option_arguments: tuple[str, ...],
+    split_string: bool,
+    requires_gnu_long_options: bool,
+) -> None:
+    """Probe the real env-to-bash argv semantics that the validator models."""
+    env_executable = shutil.which("env")
+    bash_executable = shutil.which("bash")
+    if env_executable is None or bash_executable is None:
+        pytest.skip("host does not provide env and bash executables")
+    marker = "round5-env-probe"
+    if split_string:
+        command_text = f"{shlex.quote(bash_executable)} --norc -c {shlex.quote(f'printf {marker}')}"
+        command = [env_executable, *option_arguments, command_text]
+    else:
+        command = [
+            env_executable,
+            *option_arguments,
+            bash_executable,
+            "--norc",
+            "-c",
+            f"printf {marker}",
+        ]
+    completed = subprocess.run(
+        command,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if requires_gnu_long_options and completed.returncode != 0:
+        pytest.skip("host env does not support GNU long options")
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout == marker
 
 
 async def test_run_bounds_and_redacts_output_and_always_deletes_script_config_map(

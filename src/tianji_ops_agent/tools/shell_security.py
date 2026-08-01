@@ -34,6 +34,8 @@ _CURL_SENSITIVE_FLAGS = frozenset(
     }
 )
 _COMPACT_SENSITIVE_ENV_KEYS = frozenset({"KUBECONFIG", "PGPASSWORD"})
+_ENVIRONMENT_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+_ENV_NO_OPERAND_OPTIONS = frozenset({"-0", "--debug", "--ignore-environment", "--null", "-i", "-v"})
 _SHELL_INTERPRETERS = frozenset({"ash", "bash", "dash", "sh", "zsh"})
 _BASH_LONG_OPTIONS = frozenset(
     {
@@ -108,7 +110,10 @@ def validate_shell_payload(
 
 
 def _argv_contains_credentials(command: Sequence[str]) -> bool:
-    executable_index = _effective_executable_index(command)
+    try:
+        executable_index = _effective_executable_index(command)
+    except ValueError:
+        return True
     executable = _executable_name(command, executable_index)
     for argument in command:
         lowered = argument.lower()
@@ -158,28 +163,86 @@ def _effective_executable_index(command: Sequence[str]) -> int | None:
     executable = PurePath(command[0]).name.lower()
     if executable != "env":
         return 0
+    return _env_executable_index(command)
+
+
+def _env_executable_index(command: Sequence[str]) -> int | None:
     index = 1
     while index < len(command):
         argument = command[index]
         if argument == "--":
-            index += 1
-            break
-        if "=" in argument and not argument.startswith("="):
-            index += 1
-            continue
-        if argument in {"-i", "--ignore-environment", "-0", "--null"}:
+            return _index_after_env_assignments(command, index + 1)
+        if argument in {"-S", "--split-string"} or argument.startswith(("-S", "--split-string=")):
+            raise ValueError("env split-string options are prohibited")
+        if argument in _ENV_NO_OPERAND_OPTIONS:
             index += 1
             continue
-        if argument in {"-u", "--unset", "-C", "--chdir"}:
-            index += 2
+        if argument in {"-u", "--unset"}:
+            index = _index_after_env_option_operand(command, index, environment_key=True)
             continue
-        if argument.startswith(("--unset=", "--chdir=")):
+        if argument.startswith("-u") and argument != "-u":
+            _validate_env_environment_key(argument[2:])
             index += 1
             continue
-        break
+        if argument.startswith("--unset="):
+            _validate_env_environment_key(argument.partition("=")[2])
+            index += 1
+            continue
+        if argument in {"-C", "--chdir"}:
+            index = _index_after_env_option_operand(command, index, environment_key=False)
+            continue
+        if argument.startswith("-C") and argument != "-C":
+            _validate_env_attached_path(argument[2:])
+            index += 1
+            continue
+        if argument.startswith("--chdir="):
+            _validate_env_attached_path(argument.partition("=")[2])
+            index += 1
+            continue
+        if _is_env_assignment(argument):
+            return _index_after_env_assignments(command, index)
+        if argument.startswith(("-", "+")):
+            raise ValueError("env uses an unsupported or ambiguous option")
+        return index
+    return None
+
+
+def _index_after_env_assignments(command: Sequence[str], start_index: int) -> int | None:
+    index = start_index
+    while index < len(command) and _is_env_assignment(command[index]):
+        index += 1
     if index >= len(command):
         return None
     return index
+
+
+def _index_after_env_option_operand(
+    command: Sequence[str],
+    option_index: int,
+    *,
+    environment_key: bool,
+) -> int:
+    operand_index = option_index + 1
+    if operand_index >= len(command) or command[operand_index].startswith(("-", "+")):
+        raise ValueError("env option requires an unambiguous operand")
+    if environment_key:
+        _validate_env_environment_key(command[operand_index])
+    return operand_index + 1
+
+
+def _validate_env_environment_key(value: str) -> None:
+    if _ENVIRONMENT_KEY.fullmatch(value) is None:
+        raise ValueError("env unset option requires a canonical environment key")
+
+
+def _validate_env_attached_path(value: str) -> None:
+    if not value:
+        raise ValueError("env chdir option requires a path")
+
+
+def _is_env_assignment(argument: str) -> bool:
+    key, separator, _ = argument.partition("=")
+    return bool(separator) and _ENVIRONMENT_KEY.fullmatch(key) is not None
 
 
 def _executable_name(command: Sequence[str], index: int | None) -> str:

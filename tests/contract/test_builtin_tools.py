@@ -577,6 +577,40 @@ async def test_benign_id_u_reaches_policy_without_credential_false_positive() ->
             "-c",
             "curl -uoperator:super-secret https://example",
         ],
+        [
+            "env",
+            "-uTOKENIZER",
+            "/bin/bash",
+            "--norc",
+            "-c",
+            "curl -uoperator:super-secret https://example",
+        ],
+        [
+            "env",
+            "-u",
+            "TOKENIZER",
+            "/bin/bash",
+            "--norc",
+            "-c",
+            "curl -uoperator:super-secret https://example",
+        ],
+        [
+            "env",
+            "--unset",
+            "TOKENIZER",
+            "/bin/bash",
+            "--norc",
+            "-c",
+            "curl -uoperator:super-secret https://example",
+        ],
+        [
+            "env",
+            "--unset=TOKENIZER",
+            "/bin/bash",
+            "--norc",
+            "-c",
+            "curl -uoperator:super-secret https://example",
+        ],
         ["sh", "-c", "true&&AWS_SECRET_ACCESS_KEY=super-secret tool"],
         ["sh", "-c", "false||AWS_SESSION_TOKEN=super-secret tool"],
         ["sh", "-c", "printf ok|PGPASSWORD=super-secret psql"],
@@ -650,6 +684,41 @@ async def test_agent_schema_fails_closed_for_ambiguous_interpreter_options(
     command: list[str],
 ) -> None:
     """Would fail if ambiguous shell options could desynchronize Agent parsing."""
+    builtins, _, cluster, *_ = _tool_set()
+    registry = ToolRegistry()
+    builtins.register(registry)
+    gateway = ToolGateway(registry, DefaultPolicyEngine(), MemoryAuditSink())
+
+    result = await gateway.execute(
+        _call(
+            "shell_run",
+            {
+                "namespace": "payments",
+                "command": command,
+                "classification": "read_only",
+            },
+        )
+    )
+
+    assert isinstance(result, ToolResult)
+    assert result.error_code == "invalid_arguments"
+    assert cluster.calls == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["env", "-S", "/bin/bash --norc -c 'id -u'"],
+        ["env", "--split-string", "/bin/bash --norc -c 'id -u'"],
+        ["env", "--split-string=/bin/bash --norc -c 'id -u'"],
+        ["env", "--unknown-option", "/bin/bash", "-c", "id -u"],
+        ["env", "-u", "-c", "/bin/bash", "-c", "id -u"],
+    ],
+)
+async def test_agent_schema_fails_closed_for_split_or_ambiguous_env_options(
+    command: list[str],
+) -> None:
+    """Would fail if env option parsing could hide or shift a nested shell command."""
     builtins, _, cluster, *_ = _tool_set()
     registry = ToolRegistry()
     builtins.register(registry)
