@@ -312,8 +312,8 @@ async def test_read_timeout_is_retryable_not_cached_and_can_redispatch_after_rec
     assert len(replacement.requests) == 1
 
 
-async def test_cancelled_mutation_finishes_unknown_and_does_not_leave_inflight_state() -> None:
-    """Would fail if caller cancellation escaped without conservatively finalizing replay state."""
+async def test_cancelled_mutation_propagates_and_records_unknown_replay_state() -> None:
+    """Would fail if cancellation were swallowed or mutation replay state remained unsafe."""
     gateway = _gateway(FakeClock(datetime(2026, 8, 1, tzinfo=UTC)))
     transport = BlockingTransport()
     gateway.connect(_hello(), bearer_token="token-a", transport=transport)
@@ -322,12 +322,34 @@ async def test_cancelled_mutation_finishes_unknown_and_does_not_leave_inflight_s
     await transport.started.wait()
 
     task.cancel()
-    cancelled = await task
+    with pytest.raises(asyncio.CancelledError):
+        await task
     duplicate = await gateway.execute("cluster-a", call)
 
-    assert cancelled.error_code == "mutation_outcome_unknown"
-    assert cancelled.retryable is False
-    assert duplicate == cancelled
+    assert task.cancelled() is True
+    assert duplicate.error_code == "mutation_outcome_unknown"
+    assert duplicate.retryable is False
+
+
+async def test_cancelled_read_propagates_and_can_redispatch_afterward() -> None:
+    """Would fail if read cancellation poisoned replay state or was converted into a result."""
+    gateway = _gateway(FakeClock(datetime(2026, 8, 1, tzinfo=UTC)))
+    blocked = BlockingTransport()
+    gateway.connect(_hello(), bearer_token="token-a", transport=blocked)
+    call = _call(name="resource_query")
+    task = asyncio.create_task(gateway.execute("cluster-a", call))
+    await blocked.started.wait()
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    replacement = RecordingTransport()
+    gateway.connect(_hello(), bearer_token="token-a", transport=replacement)
+    retried = await gateway.execute("cluster-a", call)
+
+    assert task.cancelled() is True
+    assert retried.status == "success"
+    assert len(replacement.requests) == 1
 
 
 async def test_result_with_mismatched_call_id_or_protocol_is_rejected() -> None:
@@ -578,6 +600,56 @@ async def test_read_cache_pressure_does_not_evict_retained_mutation_replay_guard
 
     assert duplicate.error_code == "duplicate_non_idempotent_call"
     assert [request.call_id for request in transport.requests] == ["mutation-1", "read-1"]
+
+
+async def test_capacity_rejects_new_non_idempotent_mutation_without_evicting_guard() -> None:
+    """Would fail if a second mutation could displace an unexpired non-idempotent guard."""
+    clock = FakeClock(datetime(2026, 8, 1, tzinfo=UTC))
+    gateway = _gateway(clock, replay_ttl=timedelta(seconds=10), max_replay_entries=1)
+    transport = RecordingTransport()
+    gateway.connect(_hello(), bearer_token="token-a", transport=transport)
+    first = _call(call_id="mutation-1")
+    second = _call(call_id="mutation-2")
+
+    await gateway.execute("cluster-a", first)
+    capacity_failure = await gateway.execute("cluster-a", second)
+    first_duplicate = await gateway.execute("cluster-a", first)
+    clock.now += timedelta(seconds=11)
+    second_after_ttl = await gateway.execute("cluster-a", second)
+
+    assert capacity_failure.error_code == "mutation_replay_capacity_exhausted"
+    assert capacity_failure.retryable is True
+    assert first_duplicate.error_code == "duplicate_non_idempotent_call"
+    assert second_after_ttl.status == "success"
+    assert [request.call_id for request in transport.requests] == ["mutation-1", "mutation-2"]
+
+
+async def test_capacity_rejects_new_idempotent_mutation_without_evicting_cached_result() -> None:
+    """Would fail if a second idempotency key displaced an unexpired mutation result guard."""
+    clock = FakeClock(datetime(2026, 8, 1, tzinfo=UTC))
+    gateway = _gateway(clock, replay_ttl=timedelta(seconds=10), max_replay_entries=1)
+    transport = RecordingTransport()
+    gateway.connect(_hello(), bearer_token="token-a", transport=transport)
+    first = _call(
+        call_id="mutation-1",
+        arguments={"idempotency_key": "key-1"},
+    )
+    second = _call(
+        call_id="mutation-2",
+        arguments={"idempotency_key": "key-2"},
+    )
+
+    first_result = await gateway.execute("cluster-a", first)
+    capacity_failure = await gateway.execute("cluster-a", second)
+    first_duplicate = await gateway.execute("cluster-a", first)
+    clock.now += timedelta(seconds=11)
+    second_after_ttl = await gateway.execute("cluster-a", second)
+
+    assert capacity_failure.error_code == "mutation_replay_capacity_exhausted"
+    assert capacity_failure.retryable is True
+    assert first_duplicate == first_result
+    assert second_after_ttl.status == "success"
+    assert [request.call_id for request in transport.requests] == ["mutation-1", "mutation-2"]
 
 
 async def test_cluster_wide_mutation_grant_is_bound_to_policy_scope_and_call() -> None:

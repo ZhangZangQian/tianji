@@ -129,6 +129,7 @@ class ClusterGateway:
         self._health: dict[str, ConnectionHealth] = {}
         self._in_flight_non_idempotent: set[ReplayKey] = set()
         self._in_flight_idempotent: dict[ReplayKey, str] = {}
+        self._in_flight_mutations: set[ReplayKey] = set()
         self._replay: OrderedDict[ReplayKey, _ReplayEntry] = OrderedDict()
 
     def connect(
@@ -306,6 +307,7 @@ class ClusterGateway:
             result = _interrupted_result(request, read_error_code="executor_timeout")
         except asyncio.CancelledError:
             result = _interrupted_result(request, read_error_code="executor_cancelled")
+            raise
         except (ExecutorDisconnected, OSError):
             if self._sessions.get(cluster_id) is session:
                 self.disconnect(session.connection)
@@ -359,6 +361,9 @@ class ClusterGateway:
                     retryable=False,
                     summary="Duplicate non-idempotent call was rejected.",
                 )
+            capacity_failure = self._reserve_mutation_capacity(request, key)
+            if capacity_failure is not None:
+                return capacity_failure
             self._in_flight_non_idempotent.add(key)
             return None
 
@@ -389,7 +394,29 @@ class ClusterGateway:
                     else "Idempotent request is already in flight."
                 ),
             )
+        capacity_failure = self._reserve_mutation_capacity(request, key)
+        if capacity_failure is not None:
+            return capacity_failure
         self._in_flight_idempotent[key] = fingerprint
+        return None
+
+    def _reserve_mutation_capacity(
+        self,
+        request: ExecuteRequest,
+        key: ReplayKey,
+    ) -> ToolResult | None:
+        if request.operation_kind != "mutation":
+            return None
+        protected_replay_entries = sum(
+            entry.protects_mutation for entry in self._replay.values()
+        )
+        if protected_replay_entries + len(self._in_flight_mutations) >= self._max_replay_entries:
+            return _failure(
+                "mutation_replay_capacity_exhausted",
+                retryable=True,
+                summary="Mutation replay protection capacity is temporarily exhausted.",
+            )
+        self._in_flight_mutations.add(key)
         return None
 
     def _accept_result(
@@ -427,6 +454,7 @@ class ClusterGateway:
         result: ToolResult,
     ) -> None:
         key = _replay_key(request)
+        self._in_flight_mutations.discard(key)
         if request.idempotency_key is None:
             self._in_flight_non_idempotent.discard(key)
             self._store_replay(
@@ -462,8 +490,10 @@ class ClusterGateway:
                     for replay_key, replay_entry in self._replay.items()
                     if not replay_entry.protects_mutation
                 ),
-                next(iter(self._replay)),
+                None,
             )
+            if evict_key is None:
+                raise RuntimeError("mutation replay capacity invariant was violated")
             del self._replay[evict_key]
 
     def _purge_replay(self, now: datetime) -> None:
