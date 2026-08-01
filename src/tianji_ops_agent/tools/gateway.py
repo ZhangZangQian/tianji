@@ -59,7 +59,7 @@ class OrganizationAuthorizer:
         return (
             _claim_allows(actor.roles, "environment", scope.environment)
             and _claim_allows(actor.roles, "cluster", scope.cluster)
-            and all(_claim_allows(actor.roles, "namespace", item) for item in scope.namespaces)
+            and _namespace_claims_allow(actor.roles, scope.namespaces)
         )
 
 
@@ -287,5 +287,11 @@ class ToolGateway:
 
 def _claim_allows(roles: frozenset[str], claim: str, value: str | None) -> bool:
     if value is None:
-        return True
+        return f"{claim}:*" in roles
     return f"{claim}:*" in roles or f"{claim}:{value}" in roles
+
+
+def _namespace_claims_allow(roles: frozenset[str], namespaces: tuple[str, ...]) -> bool:
+    if not namespaces:
+        return "namespace:*" in roles
+    return all(_claim_allows(roles, "namespace", item) for item in namespaces)

@@ -1,14 +1,16 @@
 import json
 from collections.abc import Awaitable, Callable, Mapping
+from datetime import UTC, datetime
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from tianji_ops_agent.agent.tool_adapters import ToolAdapterContext, build_tool_adapters
 from tianji_ops_agent.domain.models import (
     Actor,
     ApprovalRequest,
     AuditEvent,
+    EvidenceRef,
     PolicyAction,
     PolicyDecision,
     PolicyDenied,
@@ -391,6 +393,101 @@ async def test_gateway_default_rbac_denies_namespace_outside_actor_scope() -> No
     assert calls == 0
 
 
+async def test_gateway_default_rbac_denies_read_scope_dimension_omission() -> None:
+    calls = 0
+
+    async def query_implementation(_: BaseModel) -> ToolResult:
+        nonlocal calls
+        calls += 1
+        return ToolResult.succeeded(summary="unexpected")
+
+    spec = _spec("resource_query", QueryInput, "read", RiskLevel.READ)
+    gateway = ToolGateway(
+        _registry(spec, query_implementation),
+        DefaultPolicyEngine(),
+        RecordingAuditSink(),
+    )
+    incomplete_scopes = (
+        Scope(organization_id="org-1", cluster="cluster-a", namespaces=("payments",)),
+        Scope(organization_id="org-1", environment="prod", namespaces=("payments",)),
+        Scope(organization_id="org-1", environment="prod", cluster="cluster-a"),
+    )
+
+    for index, scope in enumerate(incomplete_scopes):
+        result = await gateway.execute(
+            ToolCall(
+                id=f"call-incomplete-{index}",
+                name="resource_query",
+                arguments={"kind": "Pod"},
+                actor=_actor(),
+                scope=scope,
+            )
+        )
+        assert isinstance(result, PolicyDenied)
+        assert result.rule_id == "authorization.rbac_scope"
+
+    assert calls == 0
+
+
+async def test_gateway_default_rbac_allows_explicit_read_scope_claims() -> None:
+    calls = 0
+
+    async def query_implementation(_: BaseModel) -> ToolResult:
+        nonlocal calls
+        calls += 1
+        return ToolResult.succeeded(summary="authorized")
+
+    spec = _spec("resource_query", QueryInput, "read", RiskLevel.READ)
+    gateway = ToolGateway(
+        _registry(spec, query_implementation),
+        DefaultPolicyEngine(),
+        RecordingAuditSink(),
+    )
+
+    result = await gateway.execute(_call("resource_query", {"kind": "Pod"}))
+
+    assert isinstance(result, ToolResult)
+    assert result.status == "success"
+    assert calls == 1
+
+
+async def test_gateway_default_rbac_allows_wildcards_to_authorize_read_omission() -> None:
+    calls = 0
+
+    async def query_implementation(_: BaseModel) -> ToolResult:
+        nonlocal calls
+        calls += 1
+        return ToolResult.succeeded(summary="authorized")
+
+    wildcard_actor = Actor(
+        id="viewer-1",
+        organization_id="org-1",
+        roles=frozenset(
+            {"viewer", "environment:*", "cluster:*", "namespace:*"}
+        ),
+    )
+    spec = _spec("resource_query", QueryInput, "read", RiskLevel.READ)
+    gateway = ToolGateway(
+        _registry(spec, query_implementation),
+        DefaultPolicyEngine(),
+        RecordingAuditSink(),
+    )
+
+    result = await gateway.execute(
+        ToolCall(
+            id="call-wildcard-read",
+            name="resource_query",
+            arguments={"kind": "Pod"},
+            actor=wildcard_actor,
+            scope=Scope(organization_id="org-1"),
+        )
+    )
+
+    assert isinstance(result, ToolResult)
+    assert result.status == "success"
+    assert calls == 1
+
+
 async def test_gateway_executes_the_governance_stages_in_order() -> None:
     trace: list[str] = []
 
@@ -537,3 +634,47 @@ def test_tool_approval_and_audit_snapshots_are_deeply_immutable() -> None:
     )
     with pytest.raises(TypeError):
         copied.arguments["patch"] = {}
+
+
+def test_evidence_references_are_typed_immutable_and_json_serializable() -> None:
+    captured_at = datetime(2026, 8, 1, tzinfo=UTC)
+    raw_reference = {
+        "uri": "evidence://prometheus/query-1",
+        "source": "prometheus",
+        "captured_at": captured_at,
+        "content_sha256": "a" * 64,
+        "redaction_version": "v1",
+    }
+    result = ToolResult.succeeded(
+        summary="query complete",
+        evidence_refs=(raw_reference,),
+    )
+    raw_reference["uri"] = "evidence://mutated"
+
+    reference = result.evidence_refs[0]
+    assert isinstance(reference, EvidenceRef)
+    assert reference.uri == "evidence://prometheus/query-1"
+    with pytest.raises(ValidationError, match="frozen"):
+        reference.uri = "evidence://mutated-again"
+
+    audit = AuditEvent(
+        call=_call("resource_query", {"kind": "Pod"}),
+        outcome="completed",
+        result=result,
+        attempts=1,
+    )
+    encoded = audit.model_dump_json()
+    restored = AuditEvent.model_validate_json(encoded)
+
+    assert "evidence://prometheus/query-1" in encoded
+    assert restored == audit
+    assert isinstance(restored.result, ToolResult)
+    assert isinstance(restored.result.evidence_refs[0], EvidenceRef)
+
+
+def test_tool_result_rejects_arbitrary_evidence_reference_objects() -> None:
+    with pytest.raises(ValidationError):
+        ToolResult.succeeded(
+            summary="invalid evidence",
+            evidence_refs=(object(),),
+        )

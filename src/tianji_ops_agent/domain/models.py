@@ -92,13 +92,23 @@ class ToolCall(SnapshotModel):
         return cast(dict[str, object], thaw_json_value(value))
 
 
+class EvidenceRef(SnapshotModel):
+    """Stable reference to evidence retained outside the model context."""
+
+    uri: str = Field(pattern=r"^evidence://.+")
+    source: Literal["kubernetes", "prometheus", "loki", "change"]
+    captured_at: datetime
+    content_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    redaction_version: str = Field(min_length=1)
+
+
 class ToolResult(SnapshotModel):
     """Provider-independent result returned by every tool implementation."""
 
     status: Literal["success", "partial", "denied", "waiting_approval", "failed"]
     summary: str
     data: Mapping[str, object] = Field(default_factory=dict)
-    evidence_refs: tuple[object, ...] = ()
+    evidence_refs: tuple[EvidenceRef, ...] = ()
     warnings: tuple[str, ...] = ()
     retryable: bool = False
     error_code: str | None = None
@@ -108,18 +118,9 @@ class ToolResult(SnapshotModel):
     def freeze_data(cls, value: Mapping[str, object]) -> Mapping[str, object]:
         return freeze_json_mapping(value)
 
-    @field_validator("evidence_refs", mode="after")
-    @classmethod
-    def freeze_evidence_refs(cls, value: tuple[object, ...]) -> tuple[object, ...]:
-        return tuple(_deep_freeze(item) for item in value)
-
     @field_serializer("data")
     def serialize_data(self, value: Mapping[str, object]) -> dict[str, object]:
         return cast(dict[str, object], thaw_json_value(value))
-
-    @field_serializer("evidence_refs")
-    def serialize_evidence_refs(self, value: tuple[object, ...]) -> tuple[object, ...]:
-        return tuple(thaw_json_value(item) for item in value)
 
     @classmethod
     def succeeded(
@@ -127,7 +128,7 @@ class ToolResult(SnapshotModel):
         *,
         summary: str,
         data: Mapping[str, object] | None = None,
-        evidence_refs: tuple[object, ...] = (),
+        evidence_refs: tuple[EvidenceRef, ...] = (),
         warnings: tuple[str, ...] = (),
     ) -> Self:
         return cls(
