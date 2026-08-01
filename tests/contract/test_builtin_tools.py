@@ -556,6 +556,27 @@ async def test_benign_id_u_reaches_policy_without_credential_false_positive() ->
         ["bash", "-c", "curl --user operator:super-secret https://example"],
         ["dash", "-c", "curl -H 'Authorization: Bearer super-secret' https://example"],
         ["ash", "-c", "curl --oauth2-bearer=super-secret https://example"],
+        ["bash", "--norc", "-c", "curl -uoperator:super-secret https://example"],
+        ["bash", "-O", "extglob", "-c", "curl -uoperator:super-secret https://example"],
+        ["bash", "+O", "extglob", "-c", "curl --user operator:super-secret https://example"],
+        ["bash", "-o", "pipefail", "-c", "curl -uoperator:super-secret https://example"],
+        [
+            "bash",
+            "--rcfile",
+            "/dev/null",
+            "-c",
+            "curl -uoperator:super-secret https://example",
+        ],
+        ["bash", "-xO", "extglob", "-c", "curl -uoperator:super-secret https://example"],
+        ["sh", "-O", "extglob", "-c", "curl -uoperator:super-secret https://example"],
+        [
+            "env",
+            "TOKENIZER=enabled",
+            "/bin/bash",
+            "--norc",
+            "-c",
+            "curl -uoperator:super-secret https://example",
+        ],
         ["sh", "-c", "true&&AWS_SECRET_ACCESS_KEY=super-secret tool"],
         ["sh", "-c", "false||AWS_SESSION_TOKEN=super-secret tool"],
         ["sh", "-c", "printf ok|PGPASSWORD=super-secret psql"],
@@ -606,7 +627,7 @@ async def test_benign_interpreter_id_u_reaches_policy() -> None:
             "shell_run",
             {
                 "namespace": "payments",
-                "command": ["bash", "-lc", "id -u"],
+                "command": ["bash", "--norc", "-O", "extglob", "-c", "id -u"],
                 "classification": "read_only",
             },
         )
@@ -615,6 +636,39 @@ async def test_benign_interpreter_id_u_reaches_policy() -> None:
     assert isinstance(result, ToolResult)
     assert result.status == "success"
     assert len(cluster.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["bash", "--unknown-option", "-c", "id -u"],
+        ["bash", "--rcfile", "-c", "id -u"],
+        ["bash", "-Oc", "id -u"],
+    ],
+)
+async def test_agent_schema_fails_closed_for_ambiguous_interpreter_options(
+    command: list[str],
+) -> None:
+    """Would fail if ambiguous shell options could desynchronize Agent parsing."""
+    builtins, _, cluster, *_ = _tool_set()
+    registry = ToolRegistry()
+    builtins.register(registry)
+    gateway = ToolGateway(registry, DefaultPolicyEngine(), MemoryAuditSink())
+
+    result = await gateway.execute(
+        _call(
+            "shell_run",
+            {
+                "namespace": "payments",
+                "command": command,
+                "classification": "read_only",
+            },
+        )
+    )
+
+    assert isinstance(result, ToolResult)
+    assert result.error_code == "invalid_arguments"
+    assert cluster.calls == []
 
 
 async def test_shell_requires_explicit_namespace_even_when_scope_has_choices() -> None:

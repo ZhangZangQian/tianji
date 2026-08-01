@@ -35,6 +35,51 @@ _CURL_SENSITIVE_FLAGS = frozenset(
 )
 _COMPACT_SENSITIVE_ENV_KEYS = frozenset({"KUBECONFIG", "PGPASSWORD"})
 _SHELL_INTERPRETERS = frozenset({"ash", "bash", "dash", "sh", "zsh"})
+_BASH_LONG_OPTIONS = frozenset(
+    {
+        "--debug",
+        "--debugger",
+        "--dump-po-strings",
+        "--dump-strings",
+        "--help",
+        "--login",
+        "--noediting",
+        "--noprofile",
+        "--norc",
+        "--posix",
+        "--protected",
+        "--restricted",
+        "--verbose",
+        "--version",
+        "--wordexp",
+    }
+)
+_BASH_LONG_OPTIONS_WITH_OPERANDS = frozenset({"--init-file", "--rcfile"})
+_INTERPRETER_LONG_OPTIONS = {
+    "ash": frozenset({"--login"}),
+    "bash": _BASH_LONG_OPTIONS,
+    "dash": frozenset(),
+    "sh": frozenset({"--login"}),
+    "zsh": frozenset(
+        {
+            "--emacs",
+            "--interactive",
+            "--login",
+            "--no-global-rcs",
+            "--no-rcs",
+            "--restricted",
+            "--verbose",
+            "--xtrace",
+        }
+    ),
+}
+_INTERPRETER_LONG_OPTIONS_WITH_OPERANDS = {
+    "ash": frozenset(),
+    "bash": _BASH_LONG_OPTIONS_WITH_OPERANDS,
+    "dash": frozenset(),
+    "sh": frozenset(),
+    "zsh": frozenset(),
+}
 _SCRIPT_ASSIGNMENT = re.compile(
     r"(?im)(?:^|[\s;&|()])(?:export\s+)?[\"']?"
     r"(?P<key>[A-Za-z_][A-Za-z0-9_]*)(?:[\"']?\s*)="
@@ -144,23 +189,60 @@ def _executable_name(command: Sequence[str], index: int | None) -> str:
 
 
 def _interpreter_command(command: Sequence[str], executable_index: int | None) -> str | None:
-    if _executable_name(command, executable_index) not in _SHELL_INTERPRETERS:
+    executable = _executable_name(command, executable_index)
+    if executable not in _SHELL_INTERPRETERS:
         return None
     if executable_index is None:
         return None
-    for index in range(executable_index + 1, len(command)):
+    index = executable_index + 1
+    while index < len(command):
         option = command[index]
         if option == "--":
             return None
-        if not option.startswith("-") or option == "-":
+        if option.startswith("--"):
+            if "=" in option:
+                raise ValueError("shell interpreter long option has an ambiguous operand")
+            if option in _INTERPRETER_LONG_OPTIONS_WITH_OPERANDS[executable]:
+                index = _index_after_option_operand(command, index)
+                continue
+            if option in _INTERPRETER_LONG_OPTIONS[executable]:
+                index += 1
+                continue
+            raise ValueError("shell interpreter uses an unsupported long option")
+        if not option.startswith(("-", "+")) or option in {"-", "+"}:
             return None
-        if "c" not in option[1:]:
+        option_characters = option[1:]
+        # `sh` may resolve to Bash, so treat Bash's `O` conservatively for every
+        # supported interpreter instead of trusting the argv basename.
+        operand_options = {"o", "O"}
+        operand_positions = [
+            position
+            for position, character in enumerate(option_characters)
+            if character in operand_options
+        ]
+        if operand_positions:
+            if (
+                len(operand_positions) != 1
+                or operand_positions[0] != len(option_characters) - 1
+                or "c" in option_characters
+            ):
+                raise ValueError("shell interpreter short option bundle is ambiguous")
+            index = _index_after_option_operand(command, index)
             continue
-        command_index = index + 1
-        if command_index >= len(command):
-            raise ValueError("shell interpreter command option requires command text")
-        return command[command_index]
+        if option.startswith("-") and "c" in option_characters:
+            command_index = index + 1
+            if command_index >= len(command):
+                raise ValueError("shell interpreter command option requires command text")
+            return command[command_index]
+        index += 1
     return None
+
+
+def _index_after_option_operand(command: Sequence[str], option_index: int) -> int:
+    operand_index = option_index + 1
+    if operand_index >= len(command) or command[operand_index].startswith(("-", "+")):
+        raise ValueError("shell interpreter option requires an unambiguous operand")
+    return operand_index + 1
 
 
 def _shell_text_is_malformed(script: str) -> bool:

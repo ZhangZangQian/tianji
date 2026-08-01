@@ -280,6 +280,38 @@ def test_shell_request_allows_benign_id_numeric_flag() -> None:
         ("dash", "-c", "curl -H 'Authorization: Bearer super-secret' https://example"),
         ("ash", "-c", "curl --oauth2-bearer=super-secret https://example"),
         ("zsh", "-fc", "curl --proxy-user operator:super-secret https://example"),
+        ("bash", "--norc", "-c", "curl -uoperator:super-secret https://example"),
+        ("bash", "-O", "extglob", "-c", "curl -uoperator:super-secret https://example"),
+        ("bash", "+O", "extglob", "-c", "curl --user operator:super-secret https://example"),
+        ("bash", "-o", "pipefail", "-c", "curl -uoperator:super-secret https://example"),
+        ("bash", "+o", "pipefail", "-c", "curl --user operator:super-secret https://example"),
+        (
+            "bash",
+            "--rcfile",
+            "/dev/null",
+            "-c",
+            "curl -uoperator:super-secret https://example",
+        ),
+        (
+            "bash",
+            "--init-file",
+            "/dev/null",
+            "-c",
+            "curl --user operator:super-secret https://example",
+        ),
+        ("bash", "-xO", "extglob", "-c", "curl -uoperator:super-secret https://example"),
+        ("bash", "-xo", "pipefail", "-c", "curl --user operator:super-secret https://example"),
+        ("/bin/bash", "--norc", "-c", "curl -uoperator:super-secret https://example"),
+        ("/bin/sh", "-O", "extglob", "-c", "curl -uoperator:super-secret https://example"),
+        (
+            "env",
+            "TOKENIZER=enabled",
+            "/bin/bash",
+            "-O",
+            "extglob",
+            "-c",
+            "curl -uoperator:super-secret https://example",
+        ),
         ("sh", "-c", "true&&AWS_SECRET_ACCESS_KEY=super-secret tool"),
         ("sh", "-c", "false||AWS_SESSION_TOKEN=super-secret tool"),
         ("sh", "-c", "printf ok|PGPASSWORD=super-secret psql"),
@@ -305,6 +337,10 @@ def test_shell_request_recursively_rejects_credentials_in_interpreter_commands(
     "command",
     [
         ("bash", "-lc", "id -u"),
+        ("bash", "--norc", "-O", "extglob", "-c", "id -u"),
+        ("bash", "--", "-c", "curl -uVALUE https://example"),
+        ("bash", "-c", "id -u", "--norc", "-c", "curl -uVALUE https://example"),
+        ("env", "TOKENIZER=enabled", "/bin/bash", "--norc", "-c", "id -u"),
         ("sh", "-c", "printf '%s\\n' tokenizer=enabled"),
     ],
 )
@@ -313,6 +349,22 @@ def test_shell_request_allows_benign_interpreter_diagnostics(command: tuple[str,
     request = _request(command=command)
 
     assert request.command == command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("bash", "--unknown-option", "-c", "id -u"),
+        ("bash", "--rcfile", "-c", "id -u"),
+        ("bash", "-Oc", "id -u"),
+    ],
+)
+def test_shell_request_fails_closed_for_ambiguous_interpreter_options(
+    command: tuple[str, ...],
+) -> None:
+    """Would fail if an unknown or malformed option could shift command-mode parsing."""
+    with pytest.raises(ValidationError, match="prohibited"):
+        _request(command=command)
 
 
 async def test_run_bounds_and_redacts_output_and_always_deletes_script_config_map(
