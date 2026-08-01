@@ -99,6 +99,7 @@ class KubernetesRequestHandler:
             "name": str(arguments.get("name") or ""),
             "patch": cast(Mapping[str, object], patch) if isinstance(patch, Mapping) else None,
             "replicas": _optional_integer(arguments.get("replicas")),
+            "restart_at": _optional_text(arguments.get("restart_at")),
             "expected_resource_version": _optional_text(arguments.get("expected_resource_version")),
             "allow_missing_resource_version": arguments.get("allow_missing_resource_version")
             is True,

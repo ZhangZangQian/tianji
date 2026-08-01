@@ -407,9 +407,7 @@ class ClusterGateway:
     ) -> ToolResult | None:
         if request.operation_kind != "mutation":
             return None
-        protected_replay_entries = sum(
-            entry.protects_mutation for entry in self._replay.values()
-        )
+        protected_replay_entries = sum(entry.protects_mutation for entry in self._replay.values())
         if protected_replay_entries + len(self._in_flight_mutations) >= self._max_replay_entries:
             return _failure(
                 "mutation_replay_capacity_exhausted",
@@ -514,8 +512,7 @@ def _binding_tuple(bindings: Iterable[ClusterTokenBinding]) -> tuple[ClusterToke
     result: list[ClusterTokenBinding] = []
     for binding in bindings:
         if any(
-            hmac.compare_digest(existing.token_sha256, binding.token_sha256)
-            for existing in result
+            hmac.compare_digest(existing.token_sha256, binding.token_sha256) for existing in result
         ):
             raise ValueError("duplicate executor token hash")
         result.append(binding)
@@ -545,7 +542,11 @@ def _idempotency_key(
 ) -> str | None:
     claimed = call.arguments.get("idempotency_key")
     if isinstance(claimed, str) and claimed.strip():
-        return claimed.strip()
+        base = claimed.strip()
+        phase = call.arguments.get("phase")
+        if call.name == "resource_change" and phase in {"preview", "apply"}:
+            return f"{base}:{phase}"
+        return base
     if operation_kind == "read":
         return call.id
     return None

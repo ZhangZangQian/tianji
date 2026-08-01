@@ -5,9 +5,16 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from tianji_ops_agent.adapters.cluster_gateway import ClusterGateway, ClusterTokenBinding
+from tianji_ops_agent.domain.models import Actor, Scope, ToolCall
 from tianji_ops_agent.executor.client import KubernetesRequestHandler
 from tianji_ops_agent.executor.kubernetes import KubernetesExecutor, ResourceDescriptor
-from tianji_ops_agent.executor.protocol import ExecuteRequest, ExecutorAuthorization
+from tianji_ops_agent.executor.protocol import (
+    ExecuteRequest,
+    ExecuteResult,
+    ExecutorAuthorization,
+    ExecutorHello,
+)
 
 
 class ContractFacade:
@@ -87,6 +94,16 @@ class ContractFacade:
         dry_run: bool,
     ) -> Mapping[str, object]:
         return {"status": "Success"}
+
+
+class HandlerTransport:
+    def __init__(self, handler: KubernetesRequestHandler) -> None:
+        self._handler = handler
+        self.requests: list[ExecuteRequest] = []
+
+    async def send(self, request: ExecuteRequest) -> ExecuteResult:
+        self.requests.append(request)
+        return await self._handler.handle(request)
 
 
 def _authorization() -> ExecutorAuthorization:
@@ -186,6 +203,76 @@ async def test_request_handler_dispatches_preview_then_apply_with_required_claim
     assert facade.patch_calls == 3
 
 
+async def test_gateway_preview_then_apply_uses_phase_aware_idempotency_and_replays_apply() -> None:
+    """Would fail if preview/apply shared one replay fingerprint or duplicate apply re-executed."""
+    now = datetime(2026, 8, 1, tzinfo=UTC)
+    facade = ContractFacade()
+    handler = KubernetesRequestHandler(
+        KubernetesExecutor(facade, clock=lambda: now),
+        clock=lambda: now,
+    )
+    transport = HandlerTransport(handler)
+    gateway = ClusterGateway(
+        token_bindings=(ClusterTokenBinding.from_token("org-1", "cluster-a", "token-a"),),
+        clock=lambda: now,
+    )
+    gateway.connect(
+        ExecutorHello(
+            protocol_version="1",
+            organization_id="org-1",
+            cluster_id="cluster-a",
+            executor_id="executor-1",
+            started_at=now,
+        ),
+        bearer_token="token-a",
+        transport=transport,
+    )
+    common = {
+        "operation": "scale",
+        "kind": "Deployment",
+        "namespace": "payments",
+        "name": "api",
+        "replicas": 4,
+        "expected_resource_version": "42",
+        "idempotency_key": "run-1:scale-api",
+    }
+    preview_call = _tool_call("call-preview", {"phase": "preview", **common})
+
+    preview = await gateway.execute("cluster-a", preview_call)
+    apply_call = _tool_call(
+        "call-apply",
+        {
+            "phase": "apply",
+            **common,
+            "dry_run_result_hash": preview.data["dry_run_result_hash"],
+        },
+    )
+    applied = await gateway.execute("cluster-a", apply_call)
+    duplicate = await gateway.execute("cluster-a", apply_call)
+    conflicting = await gateway.execute(
+        "cluster-a",
+        _tool_call(
+            "call-apply-conflict",
+            {
+                "phase": "apply",
+                **common,
+                "dry_run_result_hash": "0" * 64,
+            },
+        ),
+    )
+
+    assert preview.status == "success"
+    assert applied.status == "success"
+    assert duplicate == applied
+    assert conflicting.error_code == "idempotency_key_conflict"
+    assert conflicting.retryable is False
+    assert [request.idempotency_key for request in transport.requests] == [
+        "run-1:scale-api:preview",
+        "run-1:scale-api:apply",
+    ]
+    assert facade.patch_calls == 3
+
+
 async def test_request_handler_rejects_unknown_tool_and_expired_request() -> None:
     """Would fail if Executor dispatch accepted arbitrary tools or stale authorization."""
     now = datetime(2026, 8, 1, tzinfo=UTC)
@@ -250,3 +337,22 @@ def _called_name(node: ast.expr) -> str | None:
     if isinstance(node, ast.Attribute):
         return node.attr
     return None
+
+
+def _tool_call(call_id: str, arguments: dict[str, object]) -> ToolCall:
+    return ToolCall(
+        id=call_id,
+        name="resource_change",
+        arguments=arguments,
+        actor=Actor(
+            id="operator-1",
+            organization_id="org-1",
+            roles=frozenset({"operator"}),
+        ),
+        scope=Scope(
+            organization_id="org-1",
+            environment="staging",
+            cluster="cluster-a",
+            namespaces=("payments",),
+        ),
+    )

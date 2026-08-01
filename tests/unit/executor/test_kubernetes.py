@@ -5,8 +5,14 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from kubernetes_asyncio.dynamic.exceptions import (
+    ResourceNotFoundError,
+    ResourceNotUniqueError,
+)
+from kubernetes_asyncio.dynamic.resource import Resource, ResourceList
 
 from tianji_ops_agent.executor.kubernetes import (
+    InClusterKubernetesFacade,
     KubernetesApiError,
     KubernetesExecutor,
     ResourceDescriptor,
@@ -183,6 +189,30 @@ class FakeKubernetesFacade:
             raise self.error
 
 
+class FakeDiscoverer:
+    def __init__(self, resources: list[object]) -> None:
+        self._resources = resources
+        self.error: Exception | None = None
+
+    async def search(self) -> list[object]:
+        return self._resources
+
+    async def get(self, **kwargs: object) -> object:
+        if self.error is not None:
+            raise self.error
+        return self._resources[0]
+
+
+class FakeDynamicClient:
+    def __init__(self, resources: FakeDiscoverer) -> None:
+        self.resources = resources
+
+
+class FakeApiClient:
+    async def close(self) -> None:
+        return None
+
+
 @pytest.fixture
 def now() -> datetime:
     return datetime(2026, 8, 1, 0, 0, tzinfo=UTC)
@@ -242,6 +272,80 @@ async def test_discovery_get_list_events_and_diff_return_structured_results(
     assert diffed.data["changed_paths"] == ("apiVersion", "kind", "metadata", "spec.replicas")
 
 
+async def test_production_discovery_filters_resource_lists_and_preserves_group_identity() -> None:
+    """Would fail if synthetic list resources or short versions corrupted discovery."""
+    apps = Resource(
+        prefix="apis",
+        group="apps",
+        api_version="v1",
+        kind="Deployment",
+        namespaced=True,
+        name="deployments",
+    )
+    extensions = Resource(
+        prefix="apis",
+        group="extensions",
+        api_version="v1beta1",
+        kind="Deployment",
+        namespaced=True,
+        name="deployments",
+    )
+    synthetic = ResourceList(
+        client=object(),  # type: ignore[arg-type]
+        group="apps",
+        api_version="v1",
+        base_kind="Deployment",
+    )
+    discoverer = FakeDiscoverer([apps, synthetic, object(), apps, extensions])
+    facade = InClusterKubernetesFacade(
+        api_client=FakeApiClient(),  # type: ignore[arg-type]
+        dynamic_client=FakeDynamicClient(discoverer),  # type: ignore[arg-type]
+    )
+
+    resources = await facade.discover()
+
+    assert [(item.api_version, item.kind) for item in resources] == [
+        ("apps/v1", "Deployment"),
+        ("extensions/v1beta1", "Deployment"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("error", "error_code"),
+    [
+        (ResourceNotFoundError("missing"), "kubernetes_resource_not_found"),
+        (ResourceNotUniqueError("ambiguous"), "kubernetes_resource_ambiguous"),
+    ],
+)
+async def test_dynamic_resolution_errors_are_actionable(
+    error: Exception,
+    error_code: str,
+) -> None:
+    """Would fail if dynamic discovery ambiguity collapsed into a generic API error."""
+    resource = Resource(
+        prefix="apis",
+        group="apps",
+        api_version="v1",
+        kind="Deployment",
+        namespaced=True,
+        name="deployments",
+    )
+    discoverer = FakeDiscoverer([resource])
+    discoverer.error = error
+    facade = InClusterKubernetesFacade(
+        api_client=FakeApiClient(),  # type: ignore[arg-type]
+        dynamic_client=FakeDynamicClient(discoverer),  # type: ignore[arg-type]
+    )
+    executor = KubernetesExecutor(facade)
+
+    result = await executor.query(
+        operation="get", kind="Deployment", namespace="payments", name="api"
+    )
+
+    assert result.error_code == error_code
+    assert result.retryable is False
+
+
 async def test_namespaced_resource_requires_namespace(
     kubernetes_executor: KubernetesExecutor,
 ) -> None:
@@ -251,6 +355,24 @@ async def test_namespaced_resource_requires_namespace(
     assert result.status == "failed"
     assert result.error_code == "namespace_required"
     assert result.retryable is False
+
+
+@pytest.mark.parametrize("operation", ["list", "events"])
+async def test_query_rejects_excessive_limit_before_api_call(
+    operation: str,
+    kubernetes_executor: KubernetesExecutor,
+    facade: FakeKubernetesFacade,
+) -> None:
+    """Would fail if an attacker-controlled huge limit reached the Kubernetes API."""
+    result = await kubernetes_executor.query(
+        operation=operation,
+        kind="Deployment",
+        namespace="payments",
+        limit=1_000_000_000,
+    )
+
+    assert result.error_code == "invalid_input"
+    assert facade.calls == []
 
 
 async def test_change_rejects_stale_resource_version(
@@ -580,3 +702,97 @@ async def test_query_result_is_redacted_and_bounded(
     assert "cluster-secret" not in encoded
     assert "[REDACTED]" in encoded
     assert "truncated" in result.warnings
+
+
+async def test_large_preview_preserves_complete_dry_run_hash(
+    facade: FakeKubernetesFacade,
+    authorization: ExecutorAuthorization,
+    now: datetime,
+) -> None:
+    """Would fail if payload truncation could remove or shorten the approval binding hash."""
+    facade.dry_run_response = {
+        **facade.current,
+        "metadata": {
+            **facade.current["metadata"],
+            "annotations": {f"key-{index}": "x" * 500 for index in range(50)},
+        },
+    }
+    executor = KubernetesExecutor(
+        facade,
+        clock=lambda: now,
+        max_result_bytes=900,
+        max_string_bytes=128,
+    )
+
+    result = await executor.preview_change(
+        operation="patch",
+        kind="Deployment",
+        namespace="payments",
+        name="api",
+        patch={"spec": {"replicas": 4}},
+        expected_resource_version="42",
+        idempotency_key="run-1:large-preview",
+        deadline=now + timedelta(minutes=1),
+        authorized_scope=authorization,
+        cluster_id="cluster-a",
+        call_id="call-large-preview",
+    )
+
+    assert result.status == "success"
+    assert len(result.data["dry_run_result_hash"]) == 64
+    assert len(result.model_dump_json().encode("utf-8")) <= 900
+    assert "truncated" in result.warnings
+
+
+async def test_rollout_restart_uses_preview_bound_execution_time_not_deadline(
+    facade: FakeKubernetesFacade,
+    authorization: ExecutorAuthorization,
+    now: datetime,
+) -> None:
+    """Would fail if restart annotations recorded authorization expiry instead of execution time."""
+    executor = KubernetesExecutor(facade, clock=lambda: now)
+    deadline = now + timedelta(minutes=5)
+
+    preview = await executor.preview_change(
+        operation="rollout_restart",
+        kind="Deployment",
+        namespace="payments",
+        name="api",
+        expected_resource_version="42",
+        idempotency_key="run-1:restart",
+        deadline=deadline,
+        authorized_scope=authorization,
+        cluster_id="cluster-a",
+        call_id="call-restart-preview",
+        restart_at=deadline,
+    )
+    patch_call = facade.calls[-1][1]
+    restart_at = patch_call["patch"]["spec"]["template"]["metadata"]["annotations"][
+        "kubectl.kubernetes.io/restartedAt"
+    ]
+
+    assert restart_at == "2026-08-01T00:00:00Z"
+    assert restart_at != "2026-08-01T00:05:00Z"
+    assert preview.data["restart_at"] == restart_at
+
+    facade.calls.clear()
+    applied = await executor.apply_change(
+        operation="rollout_restart",
+        kind="Deployment",
+        namespace="payments",
+        name="api",
+        expected_resource_version="42",
+        idempotency_key="run-1:restart",
+        dry_run_result_hash=str(preview.data["dry_run_result_hash"]),
+        deadline=deadline,
+        authorized_scope=authorization,
+        cluster_id="cluster-a",
+        call_id="call-restart-apply",
+        restart_at=str(preview.data["restart_at"]),
+    )
+
+    assert applied.status == "success"
+    assert [call[1]["patch"] for call in facade.calls if call[0] == "patch"] == [
+        patch_call["patch"],
+        patch_call["patch"],
+    ]
