@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,7 +12,13 @@ from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
 from deepagents.backends.protocol import BackendProtocol
 from deepagents.middleware.filesystem import FilesystemPermission
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    BaseMessage,
+    HumanMessage,
+    ToolMessage,
+)
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
@@ -53,6 +60,13 @@ class TextInput:
     text: str
 
 
+@dataclass
+class _PendingToolCall:
+    call_id: str | None = None
+    tool_name: str | None = None
+    argument_parts: list[str] = field(default_factory=list)
+
+
 class AgentRuntime(Protocol):
     """Framework-neutral runtime interface consumed by session/API layers."""
 
@@ -62,6 +76,7 @@ class AgentRuntime(Protocol):
 ToolProvider = Callable[[RunContext], Sequence[BaseTool | Callable[..., object] | dict[str, Any]]]
 WorkspaceFactory = Callable[[RunContext], BackendProtocol | None]
 MiddlewareFactory = Callable[[RunContext, BudgetTracker], Sequence[RedactingModelMiddleware]]
+ModelTurnCostEstimator = Callable[[RunContext], float]
 
 
 class DeepAgentRuntime:
@@ -76,6 +91,7 @@ class DeepAgentRuntime:
         checkpointer: BaseCheckpointSaver[Any] | bool | None,
         workspace_factory: WorkspaceFactory | None = None,
         middleware_factory: MiddlewareFactory | None = None,
+        model_turn_cost_estimator: ModelTurnCostEstimator | None = None,
         redactor: Redactor | None = None,
     ) -> None:
         self._model_gateway = model_gateway
@@ -85,6 +101,7 @@ class DeepAgentRuntime:
         self._workspace_factory = workspace_factory or (lambda _: None)
         self._redactor = redactor or Redactor()
         self._middleware_factory = middleware_factory or self._default_middleware
+        self._model_turn_cost_estimator = model_turn_cost_estimator or (lambda _: 0.0)
 
     async def run(self, context: RunContext, input: TextInput) -> AsyncIterator[AgentEvent]:
         """Run one text input and yield only stable application events."""
@@ -108,6 +125,7 @@ class DeepAgentRuntime:
                 subagents=[],
             )
             proposed_calls: set[str] = set()
+            pending_tool_calls: dict[int, _PendingToolCall] = {}
             stream_input = {"messages": [HumanMessage(content=input.text)]}
             config = {"configurable": {"thread_id": context.run_id}}
             streaming_agent = cast(Any, agent)
@@ -117,7 +135,13 @@ class DeepAgentRuntime:
                 subgraphs=True,
                 config=config,
             ):
-                for event in self._translate_chunk(chunk, tracker, proposed_calls, evidence):
+                for event in self._translate_chunk(
+                    chunk,
+                    tracker,
+                    proposed_calls,
+                    pending_tool_calls,
+                    evidence,
+                ):
                     yield event
             tracker.check()
             yield RunFinished(
@@ -141,21 +165,33 @@ class DeepAgentRuntime:
     def _default_middleware(
         self, context: RunContext, tracker: BudgetTracker
     ) -> Sequence[RedactingModelMiddleware]:
-        del context
-        return (RedactingModelMiddleware(self._redactor, tracker),)
+        return (
+            RedactingModelMiddleware(
+                self._redactor,
+                tracker,
+                estimated_cost=self._model_turn_cost_estimator(context),
+            ),
+        )
 
     def _translate_chunk(
         self,
         chunk: object,
         tracker: BudgetTracker,
         proposed_calls: set[str],
+        pending_tool_calls: dict[int, _PendingToolCall],
         evidence: list[object],
     ) -> list[AgentEvent]:
         if not isinstance(chunk, tuple) or len(chunk) != 3:
             return []
         _, stream_mode, data = chunk
         if stream_mode == "messages":
-            return self._translate_message_data(data, tracker, proposed_calls, evidence)
+            return self._translate_message_data(
+                data,
+                tracker,
+                proposed_calls,
+                pending_tool_calls,
+                evidence,
+            )
         if stream_mode == "updates" and isinstance(data, Mapping) and "__interrupt__" in data:
             return [ApprovalNeeded(request=data["__interrupt__"])]
         return []
@@ -165,6 +201,7 @@ class DeepAgentRuntime:
         data: object,
         tracker: BudgetTracker,
         proposed_calls: set[str],
+        pending_tool_calls: dict[int, _PendingToolCall],
         evidence: list[object],
     ) -> list[AgentEvent]:
         if not isinstance(data, tuple) or len(data) != 2:
@@ -175,24 +212,19 @@ class DeepAgentRuntime:
             text = _message_text(message)
             if text:
                 events.append(MessageDelta(text=text))
-            for call in message.tool_calls:
-                call_id = str(call.get("id") or f"tool-call-{len(proposed_calls) + 1}")
-                if call_id in proposed_calls:
-                    continue
-                arguments = call.get("args", {})
-                normalized_arguments = (
-                    arguments if isinstance(arguments, dict) else {"value": arguments}
-                )
-                tool_name = str(call.get("name", "unknown"))
-                tracker.begin_tool_call(call_id, tool_name, normalized_arguments)
-                proposed_calls.add(call_id)
-                events.append(
-                    ToolCallProposed(
-                        call_id=call_id,
-                        tool_name=tool_name,
-                        arguments=normalized_arguments,
-                    )
-                )
+            if isinstance(message, AIMessageChunk):
+                self._accumulate_tool_call_chunks(message, pending_tool_calls)
+                if message.chunk_position == "last":
+                    if pending_tool_calls:
+                        events.extend(
+                            self._finish_pending_tool_calls(
+                                tracker, proposed_calls, pending_tool_calls
+                            )
+                        )
+                    elif message.tool_calls:
+                        events.extend(self._propose_tool_calls(message, tracker, proposed_calls))
+            else:
+                events.extend(self._propose_tool_calls(message, tracker, proposed_calls))
             return events
         if isinstance(message, ToolMessage):
             call_id = message.tool_call_id
@@ -209,6 +241,79 @@ class DeepAgentRuntime:
             ]
         return []
 
+    def _accumulate_tool_call_chunks(
+        self,
+        message: AIMessageChunk,
+        pending_tool_calls: dict[int, _PendingToolCall],
+    ) -> None:
+        for chunk in message.tool_call_chunks:
+            raw_index = chunk.get("index")
+            index = raw_index if isinstance(raw_index, int) else 0
+            pending = pending_tool_calls.setdefault(index, _PendingToolCall())
+            chunk_id = chunk.get("id")
+            chunk_name = chunk.get("name")
+            chunk_args = chunk.get("args")
+            if isinstance(chunk_id, str) and chunk_id:
+                pending.call_id = chunk_id
+            if isinstance(chunk_name, str) and chunk_name:
+                pending.tool_name = chunk_name
+            if isinstance(chunk_args, str):
+                pending.argument_parts.append(chunk_args)
+
+    def _finish_pending_tool_calls(
+        self,
+        tracker: BudgetTracker,
+        proposed_calls: set[str],
+        pending_tool_calls: dict[int, _PendingToolCall],
+    ) -> list[AgentEvent]:
+        completed_calls: list[dict[str, object]] = []
+        for index, pending in sorted(pending_tool_calls.items()):
+            arguments = _parse_tool_arguments("".join(pending.argument_parts))
+            completed_calls.append(
+                {
+                    "id": pending.call_id or f"tool-call-{index}",
+                    "name": pending.tool_name or "unknown",
+                    "args": arguments,
+                }
+            )
+        pending_tool_calls.clear()
+        return self._propose_calls(completed_calls, tracker, proposed_calls)
+
+    def _propose_tool_calls(
+        self,
+        message: AIMessage,
+        tracker: BudgetTracker,
+        proposed_calls: set[str],
+    ) -> list[AgentEvent]:
+        return self._propose_calls(list(message.tool_calls), tracker, proposed_calls)
+
+    def _propose_calls(
+        self,
+        calls: Sequence[Mapping[str, object]],
+        tracker: BudgetTracker,
+        proposed_calls: set[str],
+    ) -> list[AgentEvent]:
+        events: list[AgentEvent] = []
+        for call in calls:
+            call_id = str(call.get("id") or f"tool-call-{len(proposed_calls) + 1}")
+            if call_id in proposed_calls:
+                continue
+            arguments = call.get("args", {})
+            normalized_arguments = (
+                dict(arguments) if isinstance(arguments, Mapping) else {"value": arguments}
+            )
+            tool_name = str(call.get("name", "unknown"))
+            tracker.begin_tool_call(call_id, tool_name, normalized_arguments)
+            proposed_calls.add(call_id)
+            events.append(
+                ToolCallProposed(
+                    call_id=call_id,
+                    tool_name=tool_name,
+                    arguments=normalized_arguments,
+                )
+            )
+        return events
+
 
 def _message_text(message: BaseMessage) -> str:
     if isinstance(message.content, str):
@@ -222,6 +327,16 @@ def _message_text(message: BaseMessage) -> str:
             if isinstance(text, str):
                 text_parts.append(text)
     return "".join(text_parts)
+
+
+def _parse_tool_arguments(value: str) -> dict[str, object]:
+    try:
+        parsed = json.loads(value or "{}")
+    except json.JSONDecodeError as exc:
+        raise ValueError("incomplete tool-call arguments at end of model turn") from exc
+    if isinstance(parsed, dict):
+        return parsed
+    return {"value": parsed}
 
 
 def _skill_backend(skill_roots: Sequence[Path]) -> BackendProtocol:

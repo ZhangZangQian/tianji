@@ -18,9 +18,16 @@ class RedactingModelMiddleware(AgentMiddleware[Any, Any]):
 
     name = "tianji_redacting_model"
 
-    def __init__(self, redactor: Redactor, budget: BudgetTracker) -> None:
+    def __init__(
+        self,
+        redactor: Redactor,
+        budget: BudgetTracker,
+        *,
+        estimated_cost: float = 0.0,
+    ) -> None:
         self._redactor = redactor
         self._budget = budget
+        self._estimated_cost = estimated_cost
 
     async def awrap_model_call(
         self,
@@ -28,7 +35,7 @@ class RedactingModelMiddleware(AgentMiddleware[Any, Any]):
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any]:
         self._budget.check()
-        self._budget.record_model_turn()
+        self._budget.record_model_turn(estimated_cost=self._estimated_cost)
         redacted_messages: list[AnyMessage] = [
             self._redact_message(message) for message in request.messages
         ]

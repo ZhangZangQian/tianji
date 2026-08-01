@@ -93,6 +93,15 @@ class Redactor:
         return self._redact_value(value, item_path, findings)
 
     def _redact_string(self, value: str, path: str, findings: list[RedactionFinding]) -> str:
+        structured = _json_container(value)
+        if structured is not None:
+            redacted = self._redact_value(structured, path, findings)
+            return json.dumps(
+                redacted,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                sort_keys=True,
+            )
         redacted, connection_count = _URI_CREDENTIALS.subn(
             lambda match: f"{match.group('scheme')}{_REDACTED}@", value
         )
@@ -111,6 +120,19 @@ class Redactor:
             RedactionFinding(kind="inline_credential", path=path) for _ in range(inline_count)
         )
         return redacted
+
+
+def _json_container(value: str) -> Mapping[object, object] | list[object] | None:
+    stripped = value.strip()
+    if not stripped or stripped[0] not in "[{":
+        return None
+    try:
+        parsed = json.loads(stripped)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(parsed, Mapping | list):
+        return parsed
+    return None
 
 
 def _quoted_redaction(value: str) -> str:

@@ -4,8 +4,8 @@ from pathlib import Path
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage
-from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain_core.tools import tool
 from pydantic import Field
 
@@ -49,6 +49,52 @@ class CapturingChatModel(BaseChatModel):
         return "capturing-fake"
 
 
+class FragmentedToolCallChatModel(CapturingChatModel):
+    def _stream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> Iterator[ChatGenerationChunk]:
+        del stop, run_manager, kwargs
+        self.request_texts.append("\n".join(str(message.content) for message in messages))
+        if any(isinstance(message, ToolMessage) for message in messages):
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(content="Fragment handled", chunk_position="last")
+            )
+            return
+        yield ChatGenerationChunk(
+            message=AIMessageChunk(
+                content="",
+                tool_call_chunks=[
+                    {
+                        "name": "resource_query",
+                        "args": '{"kind":',
+                        "id": "call-fragmented",
+                        "index": 0,
+                        "type": "tool_call_chunk",
+                    }
+                ],
+            )
+        )
+        yield ChatGenerationChunk(
+            message=AIMessageChunk(
+                content="",
+                tool_call_chunks=[
+                    {
+                        "name": None,
+                        "args": '"Pod"}',
+                        "id": None,
+                        "index": 0,
+                        "type": "tool_call_chunk",
+                    }
+                ],
+                chunk_position="last",
+            )
+        )
+
+
 class FakeModelGateway(ModelGateway):
     def __init__(self, model: BaseChatModel) -> None:
         self._model = model
@@ -73,12 +119,14 @@ def _runtime(
     tmp_path: Path,
     *,
     tools: Sequence[Any] = (),
+    model_turn_cost_estimator: Any = None,
 ) -> DeepAgentRuntime:
     return DeepAgentRuntime(
         model_gateway=FakeModelGateway(model),
         skill_registry=SkillRegistry(tmp_path),
         tool_provider=lambda _: tools,
         checkpointer=None,
+        model_turn_cost_estimator=model_turn_cost_estimator,
     )
 
 
@@ -189,6 +237,84 @@ async def test_model_middleware_redacts_tool_result_before_the_next_provider_cal
     assert "[REDACTED]" in model.request_texts[-1]
 
 
+async def test_model_middleware_redacts_compound_tool_result_keys_without_false_positives(
+    tmp_path: Path,
+) -> None:
+    """Would fail if serialized compound credential keys bypassed Provider redaction."""
+
+    @tool
+    def collect_compound_evidence() -> dict[str, str]:
+        """Return diagnostic evidence with sensitive and safe compound keys."""
+        return {
+            "access_token": "access-value",
+            "client_secret": "client-value",
+            "db_password": "database-value",
+            "session_cookie": "session-value",
+            "tokenizer": "safe-tokenizer",
+            "secretary": "safe-secretary",
+            "passwordless": "safe-passwordless",
+        }
+
+    model = CapturingChatModel(
+        responses=iter(
+            (
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "collect_compound_evidence",
+                            "args": {},
+                            "id": "call-compound",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+                "Evidence reviewed",
+            )
+        )
+    )
+
+    _ = [
+        event
+        async for event in _runtime(model, tmp_path, tools=(collect_compound_evidence,)).run(
+            _run_context("run-compound"), TextInput(text="collect evidence")
+        )
+    ]
+
+    provider_request = model.request_texts[-1]
+    assert all(
+        secret not in provider_request
+        for secret in ("access-value", "client-value", "database-value", "session-value")
+    )
+    assert all(
+        safe in provider_request
+        for safe in ("safe-tokenizer", "safe-secretary", "safe-passwordless")
+    )
+
+
+async def test_fragmented_tool_arguments_emit_one_complete_proposal(tmp_path: Path) -> None:
+    """Would fail if partial AIMessageChunk arguments were reserved as complete calls."""
+
+    @tool
+    def resource_query(kind: str) -> str:
+        """Query one resource kind."""
+        return f"queried {kind}"
+
+    model = FragmentedToolCallChatModel(responses=iter(()))
+
+    events = [
+        event
+        async for event in _runtime(model, tmp_path, tools=(resource_query,)).run(
+            _run_context("run-fragmented"), TextInput(text="query pods")
+        )
+    ]
+
+    proposals = [event for event in events if event.type == "tool_call_proposed"]
+    assert len(proposals) == 1
+    assert proposals[0].arguments == {"kind": "Pod"}
+    assert [event.type for event in events].count("tool_call_completed") == 1
+
+
 async def test_budget_breach_finishes_inconclusively_with_usage_and_evidence(
     tmp_path: Path,
 ) -> None:
@@ -231,6 +357,31 @@ async def test_budget_breach_finishes_inconclusively_with_usage_and_evidence(
     assert finished.consumed_budget.model_turns == 1
     assert finished.consumed_budget.tool_calls == 1
     assert finished.evidence == ("pod is pending",)
+
+
+async def test_estimated_model_cost_stops_provider_call_at_runtime_boundary(
+    tmp_path: Path,
+) -> None:
+    """Would fail if the runtime ignored configured per-turn cost estimates."""
+    model = CapturingChatModel(responses=iter(("must not be called",)))
+    context = replace(
+        _run_context("run-cost-budget"),
+        budget=RunBudget(max_estimated_model_cost=0.1),
+    )
+
+    events = [
+        event
+        async for event in _runtime(
+            model,
+            tmp_path,
+            model_turn_cost_estimator=lambda _: 0.2,
+        ).run(context, TextInput(text="hello"))
+    ]
+
+    assert model.request_texts == []
+    assert [event.type for event in events] == ["run_started", "run_finished"]
+    assert events[-1].outcome == "inconclusive"
+    assert events[-1].consumed_budget.model_turns == 0
 
 
 def test_operation_prompt_requires_evidence_based_final_contract() -> None:

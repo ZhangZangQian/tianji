@@ -53,6 +53,21 @@ def test_load_rejects_skill_symlink_escaping_configured_root(tmp_path: Path) -> 
         SkillRegistry(configured_root).load(linked_skill)
 
 
+def test_load_rejects_nested_skill_symlink_escaping_configured_root(tmp_path: Path) -> None:
+    """Would fail if a nested reference symlink could expose files outside the Skill root."""
+    configured_root = tmp_path / "configured"
+    skill_path = configured_root / "pod-health"
+    _write_skill(skill_path)
+    references = skill_path / "references"
+    references.mkdir()
+    outside_reference = tmp_path / "private-runbook.md"
+    outside_reference.write_text("private", encoding="utf-8")
+    (references / "runbook.md").symlink_to(outside_reference)
+
+    with pytest.raises(ValueError, match="escapes configured Skill root"):
+        SkillRegistry(configured_root).load(skill_path)
+
+
 def test_load_rejects_missing_required_frontmatter(tmp_path: Path) -> None:
     """Would fail if an incomplete SKILL.md could enter model-visible discovery."""
     skill_path = tmp_path / "pod-health"

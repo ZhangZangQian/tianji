@@ -43,6 +43,7 @@ class SkillRegistry:
         resolved_skill_path = self._resolve_within_root(skill_path)
         if not resolved_skill_path.is_dir():
             raise ValueError(f"Skill path is not a directory: {skill_path}")
+        self._validate_skill_tree(skill_path)
 
         manifest_path = skill_path / "SKILL.md"
         resolved_manifest_path = self._resolve_within_root(manifest_path)
@@ -92,6 +93,20 @@ class SkillRegistry:
         if not resolved.is_relative_to(self._configured_root):
             raise ValueError(f"Skill path escapes configured Skill root: {path}")
         return resolved
+
+    def _validate_skill_tree(self, skill_path: Path) -> None:
+        pending = [skill_path]
+        visited_directories: set[Path] = set()
+        while pending:
+            entry = pending.pop()
+            resolved = self._resolve_within_root(entry)
+            if not resolved.is_dir() or resolved in visited_directories:
+                continue
+            visited_directories.add(resolved)
+            try:
+                pending.extend(entry.iterdir())
+            except OSError as exc:
+                raise ValueError(f"Skill path cannot be inspected: {entry}") from exc
 
 
 def _parse_frontmatter(document: str) -> dict[str, object]:
