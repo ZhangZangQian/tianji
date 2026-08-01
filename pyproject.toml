@@ -15,6 +15,7 @@ dependencies = [
     "kubernetes-asyncio",
     "psycopg-pool",
     "pydantic-settings",
+    "pyyaml",
     "pyjwt[crypto]",
     "structlog",
     "uvicorn",
@@ -26,6 +27,7 @@ dev = [
     "pytest",
     "pytest-asyncio",
     "ruff",
+    "types-pyyaml",
 ]
 
 [tool.pytest.ini_options]

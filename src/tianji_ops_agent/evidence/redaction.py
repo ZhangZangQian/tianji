@@ -11,6 +11,12 @@ _REDACTED = "[REDACTED]"
 _KEY_SEGMENT = re.compile(r"[^a-z0-9]+")
 _CAMEL_CASE_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _BEARER_TOKEN = re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
+_INLINE_CREDENTIAL = re.compile(
+    r"(?P<prefix>[\"']?\b(?:api[_-]?key|authorization|token|secret|password|cookie|credential)"
+    r"[\"']?\s*[:=]\s*)"
+    r"(?P<value>\"[^\"]*\"|'[^']*'|[^\s,;}]+)",
+    re.IGNORECASE,
+)
 _URI_CREDENTIALS = re.compile(
     r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)(?P<credentials>[^\s/@:]+:[^\s/@]+)@"
 )
@@ -51,9 +57,7 @@ class Redactor:
             findings=tuple(findings),
         )
 
-    def _redact_value(
-        self, value: object, path: str, findings: list[RedactionFinding]
-    ) -> object:
+    def _redact_value(self, value: object, path: str, findings: list[RedactionFinding]) -> object:
         if isinstance(value, Mapping):
             return {
                 str(key): self._redact_mapping_value(key, item, path, findings)
@@ -88,21 +92,31 @@ class Redactor:
             return _REDACTED
         return self._redact_value(value, item_path, findings)
 
-    def _redact_string(
-        self, value: str, path: str, findings: list[RedactionFinding]
-    ) -> str:
+    def _redact_string(self, value: str, path: str, findings: list[RedactionFinding]) -> str:
         redacted, connection_count = _URI_CREDENTIALS.subn(
             lambda match: f"{match.group('scheme')}{_REDACTED}@", value
         )
         findings.extend(
-            RedactionFinding(kind="connection_string", path=path)
-            for _ in range(connection_count)
+            RedactionFinding(kind="connection_string", path=path) for _ in range(connection_count)
         )
         redacted, bearer_count = _BEARER_TOKEN.subn(f"Bearer {_REDACTED}", redacted)
         findings.extend(
             RedactionFinding(kind="bearer_token", path=path) for _ in range(bearer_count)
         )
+        redacted, inline_count = _INLINE_CREDENTIAL.subn(
+            lambda match: f"{match.group('prefix')}{_quoted_redaction(match.group('value'))}",
+            redacted,
+        )
+        findings.extend(
+            RedactionFinding(kind="inline_credential", path=path) for _ in range(inline_count)
+        )
         return redacted
+
+
+def _quoted_redaction(value: str) -> str:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+        return f"{value[0]}{_REDACTED}{value[-1]}"
+    return _REDACTED
 
 
 def _json_path(parent: str, key: str) -> str:
