@@ -91,6 +91,34 @@ def _call(
     )
 
 
+def test_scope_rejects_blank_or_whitespace_dimensions() -> None:
+    invalid_scopes = (
+        {"environment": ""},
+        {"environment": "   "},
+        {"cluster": ""},
+        {"cluster": "\t"},
+        {"namespaces": ("",)},
+        {"namespaces": ("payments", "  ")},
+    )
+
+    for values in invalid_scopes:
+        with pytest.raises(ValidationError):
+            Scope(organization_id="org-1", **values)
+
+
+def test_scope_canonicalizes_valid_dimension_whitespace() -> None:
+    scope = Scope(
+        organization_id="org-1",
+        environment=" dev ",
+        cluster=" cluster-a ",
+        namespaces=(" payments ",),
+    )
+
+    assert scope.environment == "dev"
+    assert scope.cluster == "cluster-a"
+    assert scope.namespaces == ("payments",)
+
+
 def _spec(
     name: str,
     input_model: type[BaseModel],
@@ -479,6 +507,76 @@ async def test_gateway_default_rbac_allows_wildcards_to_authorize_read_omission(
             name="resource_query",
             arguments={"kind": "Pod"},
             actor=wildcard_actor,
+            scope=Scope(organization_id="org-1"),
+        )
+    )
+
+    assert isinstance(result, ToolResult)
+    assert result.status == "success"
+    assert calls == 1
+
+
+async def test_gateway_default_rbac_rejects_malformed_empty_value_claims() -> None:
+    calls = 0
+
+    async def query_implementation(_: BaseModel) -> ToolResult:
+        nonlocal calls
+        calls += 1
+        return ToolResult.succeeded(summary="unexpected")
+
+    malformed_actor = Actor(
+        id="viewer-malformed",
+        organization_id="org-1",
+        roles=frozenset({"viewer", "environment:", "cluster:", "namespace:"}),
+    )
+    spec = _spec("resource_query", QueryInput, "read", RiskLevel.READ)
+    gateway = ToolGateway(
+        _registry(spec, query_implementation),
+        DefaultPolicyEngine(),
+        RecordingAuditSink(),
+    )
+
+    result = await gateway.execute(
+        ToolCall(
+            id="call-malformed-claims",
+            name="resource_query",
+            arguments={"kind": "Pod"},
+            actor=malformed_actor,
+            scope=Scope(organization_id="org-1"),
+        )
+    )
+
+    assert isinstance(result, PolicyDenied)
+    assert result.rule_id == "authorization.rbac_scope"
+    assert calls == 0
+
+
+async def test_gateway_admin_scope_bypass_is_unchanged() -> None:
+    calls = 0
+
+    async def mutation_implementation(_: BaseModel) -> ToolResult:
+        nonlocal calls
+        calls += 1
+        return ToolResult.succeeded(summary="admin authorized")
+
+    admin = Actor(
+        id="admin-1",
+        organization_id="org-1",
+        roles=frozenset({"admin"}),
+    )
+    spec = _spec("resource_change", ChangeInput, "change", RiskLevel.LOW)
+    gateway = ToolGateway(
+        _registry(spec, mutation_implementation),
+        DefaultPolicyEngine(),
+        RecordingAuditSink(),
+    )
+
+    result = await gateway.execute(
+        ToolCall(
+            id="call-admin",
+            name="resource_change",
+            arguments={"operation": "scale", "replicas": 4},
+            actor=admin,
             scope=Scope(organization_id="org-1"),
         )
     )

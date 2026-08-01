@@ -288,10 +288,15 @@ class ToolGateway:
 def _claim_allows(roles: frozenset[str], claim: str, value: str | None) -> bool:
     if value is None:
         return f"{claim}:*" in roles
-    return f"{claim}:*" in roles or f"{claim}:{value}" in roles
+    normalized = value.strip()
+    if not normalized:
+        return False
+    return f"{claim}:*" in roles or f"{claim}:{normalized}" in roles
 
 
 def _namespace_claims_allow(roles: frozenset[str], namespaces: tuple[str, ...]) -> bool:
     if not namespaces:
         return "namespace:*" in roles
+    if any(not item.strip() for item in namespaces):
+        return False
     return all(_claim_allows(roles, "namespace", item) for item in namespaces)

@@ -52,6 +52,24 @@ class Scope(DomainModel):
     cluster: str | None = None
     namespaces: tuple[str, ...] = ()
 
+    @field_validator("environment", "cluster", mode="after")
+    @classmethod
+    def normalize_optional_dimension(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("scope dimensions must not be blank")
+        return normalized
+
+    @field_validator("namespaces", mode="after")
+    @classmethod
+    def normalize_namespaces(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        normalized = tuple(namespace.strip() for namespace in value)
+        if any(not namespace for namespace in normalized):
+            raise ValueError("scope namespaces must not be blank")
+        return normalized
+
 
 class RiskLevel(str, Enum):
     """Policy risk assigned after the target impact is known."""
