@@ -59,3 +59,23 @@ def test_redaction_keeps_safe_words_that_only_contain_sensitive_substrings() -> 
 
     assert result.findings == ()
     assert "enabled" in result.text
+
+
+def test_redactor_removes_bare_jwt_and_deterministic_provider_tokens() -> None:
+    """Would fail if common standalone tokens survived without a key or Bearer prefix."""
+    jwt = (
+        "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW06c2VydmljZWFjY291bnQifQ.signature0123456789abcdef"
+    )
+    github_token = "ghp_" + "A" * 36
+    aws_access_key = "AKIA" + "A" * 16
+
+    result = Redactor().redact(f"jwt={jwt} github={github_token} aws={aws_access_key}")
+
+    assert jwt not in result.text
+    assert github_token not in result.text
+    assert aws_access_key not in result.text
+    assert {finding.kind for finding in result.findings} == {
+        "jwt_token",
+        "github_token",
+        "aws_access_key",
+    }

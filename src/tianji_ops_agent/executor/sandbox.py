@@ -32,7 +32,6 @@ _DEFAULT_MEMORY_LIMIT = "256Mi"
 _DEFAULT_TIMEOUT_SECONDS = 60
 _MAX_TIMEOUT_SECONDS = 900
 _DEFAULT_CLEANUP_TIMEOUT_SECONDS = 10.0
-_SERVICE_ACCOUNT_NAME = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 
 
 class ShellExecutionOutput(SnapshotModel):
@@ -151,11 +150,8 @@ class ShellSandbox:
             raise ValueError("shell Job TTL must be positive")
         if not cpu_limit.strip() or not memory_limit.strip():
             raise ValueError("shell resource limits must not be blank")
-        if service_account_name is not None and (
-            len(service_account_name) > 253
-            or _SERVICE_ACCOUNT_NAME.fullmatch(service_account_name) is None
-        ):
-            raise ValueError("shell service account name must be a canonical DNS label")
+        if service_account_name is not None:
+            raise ValueError("generic shell sandbox must not mount a service account token")
         if cleanup_timeout_seconds <= 0:
             raise ValueError("shell cleanup timeout must be positive")
         self._facade = facade
@@ -165,7 +161,6 @@ class ShellSandbox:
         self._job_ttl_seconds = job_ttl_seconds
         self._cpu_limit = cpu_limit
         self._memory_limit = memory_limit
-        self._service_account_name = service_account_name
         self._cleanup_timeout_seconds = cleanup_timeout_seconds
         self._redactor = Redactor()
 
@@ -260,14 +255,14 @@ class ShellSandbox:
             volume_mounts=mounts,
         )
         pod_spec = kubernetes_client.V1PodSpec(
-            automount_service_account_token=self._service_account_name is not None,
+            automount_service_account_token=False,
             containers=[container],
             enable_service_links=False,
             host_ipc=False,
             host_network=False,
             host_pid=False,
             restart_policy="Never",
-            service_account_name=self._service_account_name,
+            service_account_name=None,
             security_context=kubernetes_client.V1PodSecurityContext(
                 run_as_group=65532,
                 run_as_non_root=True,

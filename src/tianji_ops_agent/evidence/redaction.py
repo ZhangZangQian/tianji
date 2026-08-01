@@ -20,6 +20,9 @@ _INLINE_CREDENTIAL = re.compile(
 _URI_CREDENTIALS = re.compile(
     r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)(?P<credentials>[^\s/@:]+:[^\s/@]+)@"
 )
+_JWT_TOKEN = re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}\b")
+_GITHUB_TOKEN = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{20,255})\b")
+_AWS_ACCESS_KEY = re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")
 _SENSITIVE_KEY_KINDS = (
     "authorization",
     "token",
@@ -118,6 +121,16 @@ class Redactor:
         )
         findings.extend(
             RedactionFinding(kind="inline_credential", path=path) for _ in range(inline_count)
+        )
+        redacted, jwt_count = _JWT_TOKEN.subn(_REDACTED, redacted)
+        findings.extend(RedactionFinding(kind="jwt_token", path=path) for _ in range(jwt_count))
+        redacted, github_count = _GITHUB_TOKEN.subn(_REDACTED, redacted)
+        findings.extend(
+            RedactionFinding(kind="github_token", path=path) for _ in range(github_count)
+        )
+        redacted, aws_count = _AWS_ACCESS_KEY.subn(_REDACTED, redacted)
+        findings.extend(
+            RedactionFinding(kind="aws_access_key", path=path) for _ in range(aws_count)
         )
         return redacted
 

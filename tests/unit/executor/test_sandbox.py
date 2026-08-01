@@ -140,22 +140,21 @@ def test_job_uses_only_the_administrator_configured_immutable_image(
         ShellSandbox(FakeShellKubernetesFacade(), image="registry.example/ops-shell:latest")
 
 
-def test_service_account_token_is_disabled_unless_admin_explicitly_configures_one(
+def test_generic_shell_never_mounts_a_service_account_token(
     facade: FakeShellKubernetesFacade,
 ) -> None:
-    """Would fail if sandbox Pods inherited broad Executor credentials by default."""
+    """Would fail if arbitrary shell code could inherit even an explicitly named token."""
     image = "registry.example/ops-shell@sha256:" + "a" * 64
     default_job = ShellSandbox(facade, image=image).build_job(_request())
-    api_job = ShellSandbox(
-        facade,
-        image=image,
-        service_account_name="tianji-shell-reader",
-    ).build_job(_request())
 
     assert default_job.spec.template.spec.automount_service_account_token is False
     assert default_job.spec.template.spec.service_account_name is None
-    assert api_job.spec.template.spec.automount_service_account_token is True
-    assert api_job.spec.template.spec.service_account_name == "tianji-shell-reader"
+    with pytest.raises(ValueError, match="must not mount"):
+        ShellSandbox(
+            facade,
+            image=image,
+            service_account_name="tianji-shell-reader",
+        )
 
 
 def test_job_names_include_call_hash_to_avoid_normalization_collisions(
@@ -238,6 +237,41 @@ def test_shell_request_rejects_credential_bearing_argv_and_scripts(
     assert "super-secret" not in str(error.value)
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("curl", "--oauth2-bearer", "super-secret", "https://example"),
+        ("env", "AWS_SECRET_ACCESS_KEY=super-secret", "kubectl", "get", "pods"),
+        ("env", "AWS_SESSION_TOKEN=super-secret", "kubectl", "get", "pods"),
+        ("env", "PGPASSWORD=super-secret", "psql"),
+        ("env", "KUBECONFIG=/tmp/admin.conf", "kubectl", "get", "pods"),
+        ("env", "DEPLOY_TOKEN=super-secret", "tool", "inspect"),
+        ("env", "DEPLOY_SECRET=super-secret", "tool", "inspect"),
+        ("env", "DEPLOY_PASSWORD=super-secret", "tool", "inspect"),
+        ("cat", "/var/run/secrets/kubernetes.io/serviceaccount/token"),
+        (
+            "cp",
+            "/var/run/secrets/kubernetes.io/serviceaccount/token",
+            "/tmp/token-copy",
+        ),
+        ("sh", "-lc", "cat /var/run/secrets/kubernetes.io/serviceaccount/token"),
+    ],
+)
+def test_shell_request_rejects_additional_auth_sources(command: tuple[str, ...]) -> None:
+    """Would fail if common cloud, database, OAuth, or in-cluster credentials were readable."""
+    with pytest.raises(ValidationError, match="prohibited") as error:
+        _request(command=command)
+
+    assert "super-secret" not in str(error.value)
+
+
+def test_shell_request_allows_benign_id_numeric_flag() -> None:
+    """Would fail if credential checks rejected executable-agnostic uses of `-u`."""
+    request = _request(command=("id", "-u"))
+
+    assert request.command == ("id", "-u")
+
+
 async def test_run_bounds_and_redacts_output_and_always_deletes_script_config_map(
     shell_sandbox: ShellSandbox,
     facade: FakeShellKubernetesFacade,
@@ -264,6 +298,30 @@ async def test_run_bounds_and_redacts_output_and_always_deletes_script_config_ma
     assert facade.deleted_config_maps == [("payments", "tianji-shell-call-1-script")]
     assert facade.deleted_jobs == []
     assert facade.wait_output_budgets == [96]
+
+
+async def test_run_redacts_bare_jwt_and_deterministic_access_tokens(
+    shell_sandbox: ShellSandbox,
+    facade: FakeShellKubernetesFacade,
+) -> None:
+    """Would fail if a service-account JWT or provider token reached ToolResult."""
+    jwt = (
+        "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW06c2VydmljZWFjY291bnQifQ.signature0123456789abcdef"
+    )
+    github_token = "ghp_" + "A" * 36
+    facade.output = ShellExecutionOutput(
+        exit_code=0,
+        stdout=f"token output: {jwt}",
+        stderr=f"provider output: {github_token}",
+    )
+
+    result = await shell_sandbox.run(_request(command=("id", "-u")))
+
+    serialized = result.model_dump_json()
+    assert result.status == "success"
+    assert jwt not in serialized
+    assert github_token not in serialized
+    assert "redacted" in result.warnings
 
 
 async def test_run_normalizes_configured_script_size_failure_without_creating_objects(

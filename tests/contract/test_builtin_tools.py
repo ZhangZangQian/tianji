@@ -422,6 +422,36 @@ async def test_real_cluster_gateway_round_trips_canonical_shell_argv_to_executor
         },
         {
             "namespace": "payments",
+            "command": ["curl", "--oauth2-bearer", "super-secret", "https://example"],
+            "classification": "read_only",
+        },
+        {
+            "namespace": "payments",
+            "command": ["env", "AWS_SECRET_ACCESS_KEY=super-secret", "tool"],
+            "classification": "read_only",
+        },
+        {
+            "namespace": "payments",
+            "command": ["env", "AWS_SESSION_TOKEN=super-secret", "tool"],
+            "classification": "read_only",
+        },
+        {
+            "namespace": "payments",
+            "command": ["env", "PGPASSWORD=super-secret", "psql"],
+            "classification": "read_only",
+        },
+        {
+            "namespace": "payments",
+            "command": ["env", "KUBECONFIG=/tmp/admin.conf", "kubectl", "get", "pods"],
+            "classification": "read_only",
+        },
+        {
+            "namespace": "payments",
+            "command": ["cat", "/var/run/secrets/kubernetes.io/serviceaccount/token"],
+            "classification": "read_only",
+        },
+        {
+            "namespace": "payments",
             "command": ["sh", "/tianji/script/script"],
             "classification": "read_only",
             "script": "#!/bin/sh\nAuthorization: Bearer super-secret\n",
@@ -494,6 +524,29 @@ async def test_agent_visible_shell_schema_rejects_oversized_or_changed_scripts(
     assert isinstance(result, ToolResult)
     assert result.error_code == "invalid_arguments"
     assert cluster.calls == []
+
+
+async def test_benign_id_u_reaches_policy_without_credential_false_positive() -> None:
+    """Would fail if generic `-u` handling blocked a standard read-only diagnostic."""
+    builtins, _, cluster, *_ = _tool_set(classifier=ShellClassification.READ_ONLY)
+    registry = ToolRegistry()
+    builtins.register(registry)
+    gateway = ToolGateway(registry, DefaultPolicyEngine(), MemoryAuditSink())
+
+    result = await gateway.execute(
+        _call(
+            "shell_run",
+            {
+                "namespace": "payments",
+                "command": ["id", "-u"],
+                "classification": "read_only",
+            },
+        )
+    )
+
+    assert isinstance(result, ToolResult)
+    assert result.status == "success"
+    assert len(cluster.calls) == 1
 
 
 async def test_shell_requires_explicit_namespace_even_when_scope_has_choices() -> None:
