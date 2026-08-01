@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Protocol
+from typing import Protocol, cast
 
 from pydantic import BaseModel, ValidationError
 
@@ -21,6 +21,7 @@ from tianji_ops_agent.domain.models import (
     ToolCall,
     ToolResult,
     freeze_json_mapping,
+    thaw_json_value,
 )
 from tianji_ops_agent.tools.policy import (
     DefaultImpactCalculator,
@@ -132,11 +133,12 @@ class ToolGateway:
             arguments,
             trusted_impact=trusted_impact,
         )
+        policy_arguments = cast(Mapping[str, object], thaw_json_value(arguments))
         decision = self._policy_engine.decide(
             PolicyContext(
                 spec=registered.spec,
                 call=call,
-                arguments=arguments,
+                arguments=policy_arguments,
                 impact=impact,
             )
         )
@@ -144,7 +146,7 @@ class ToolGateway:
         if blocked is not None:
             return blocked
 
-        result, attempts = await self._invoke(registered, validated)
+        result, attempts = await self._invoke(registered, validated, call)
         await self._audit(
             call,
             outcome="completed",
@@ -214,12 +216,18 @@ class ToolGateway:
         self,
         registered: RegisteredTool,
         arguments: BaseModel,
+        call: ToolCall,
     ) -> tuple[ToolResult, int]:
         attempts = 0
         while True:
             attempts += 1
             try:
-                raw_result = await registered.implementation(arguments)
+                if registered.contextual_implementation is not None:
+                    raw_result = await registered.contextual_implementation(arguments, call)
+                elif registered.implementation is not None:
+                    raw_result = await registered.implementation(arguments)
+                else:
+                    raise RuntimeError("registered tool has no implementation")
             except Exception:  # noqa: BLE001 - implementation boundary must normalize failures
                 result = ToolResult.failed(
                     error_code="execution_error",

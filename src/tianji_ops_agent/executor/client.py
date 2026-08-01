@@ -6,9 +6,12 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Protocol, cast
 
+from pydantic import ValidationError
+
 from tianji_ops_agent.domain.models import ToolResult, thaw_json_value
 from tianji_ops_agent.executor.kubernetes import KubernetesExecutor
 from tianji_ops_agent.executor.protocol import ExecuteRequest, ExecuteResult
+from tianji_ops_agent.executor.sandbox import ShellRunRequest, ShellSandbox
 
 
 class ExecutorDisconnected(ConnectionError):
@@ -28,9 +31,11 @@ class KubernetesRequestHandler:
         self,
         kubernetes: KubernetesExecutor,
         *,
+        shell_sandbox: ShellSandbox | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._kubernetes = kubernetes
+        self._shell_sandbox = shell_sandbox
         self._clock = clock or (lambda: datetime.now(UTC))
 
     async def handle(self, request: ExecuteRequest) -> ExecuteResult:
@@ -57,6 +62,8 @@ class KubernetesRequestHandler:
             return await self._kubernetes.query(operation="discover")
         if request.tool == "resource_change":
             return await self._change(request, arguments)
+        if request.tool == "shell_run":
+            return await self._shell(request, arguments, now=now)
         return ToolResult.failed(
             error_code="unsupported_executor_tool",
             retryable=False,
@@ -120,6 +127,51 @@ class KubernetesRequestHandler:
             retryable=False,
             summary="Kubernetes change phase must be preview or apply.",
         )
+
+    async def _shell(
+        self,
+        request: ExecuteRequest,
+        arguments: Mapping[str, object],
+        *,
+        now: datetime,
+    ) -> ToolResult:
+        if self._shell_sandbox is None:
+            return ToolResult.failed(
+                error_code="shell_sandbox_unavailable",
+                retryable=False,
+                summary="Restricted shell execution is not configured on this Executor.",
+            )
+        if request.authorized_scope is None:
+            return ToolResult.failed(
+                error_code="authorized_scope_required",
+                retryable=False,
+                summary="Shell execution requires authorized scope claims.",
+            )
+        namespace = _optional_text(arguments.get("namespace"))
+        if namespace is None and len(request.authorized_scope.namespaces) == 1:
+            namespace = request.authorized_scope.namespaces[0]
+        remaining_seconds = max(1, int((request.deadline - now).total_seconds()))
+        requested_timeout = _integer(arguments.get("timeout_seconds"), default=60)
+        try:
+            shell_request = ShellRunRequest.model_validate(
+                {
+                    "call_id": request.call_id,
+                    "cluster_id": request.cluster_id,
+                    "namespace": namespace or "",
+                    "command": arguments.get("command"),
+                    "script": arguments.get("script"),
+                    "script_sha256": arguments.get("script_sha256"),
+                    "timeout_seconds": min(requested_timeout, remaining_seconds, 900),
+                    "authorized_scope": request.authorized_scope,
+                }
+            )
+        except ValidationError:
+            return ToolResult.failed(
+                error_code="invalid_shell_request",
+                retryable=False,
+                summary="Shell request did not match the restricted Executor schema.",
+            )
+        return await self._shell_sandbox.run(shell_request)
 
     def _now(self) -> datetime:
         value = self._clock()

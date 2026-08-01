@@ -25,13 +25,18 @@ class ToolSpec(BaseModel):
 
 
 ToolImplementation = Callable[[BaseModel], Awaitable[ToolResult | object]]
+ContextualToolImplementation = Callable[
+    [BaseModel, ToolCall],
+    Awaitable[ToolResult | object],
+]
 ImpactAnalyzer = Callable[[ToolSpec, ToolCall, Mapping[str, object]], ImpactAssessment]
 
 
 @dataclass(frozen=True)
 class RegisteredTool:
     spec: ToolSpec
-    implementation: ToolImplementation
+    implementation: ToolImplementation | None
+    contextual_implementation: ContextualToolImplementation | None
     impact_analyzer: ImpactAnalyzer | None
 
 
@@ -44,15 +49,19 @@ class ToolRegistry:
     def register(
         self,
         spec: ToolSpec,
-        implementation: ToolImplementation,
+        implementation: ToolImplementation | None = None,
         *,
+        contextual_implementation: ContextualToolImplementation | None = None,
         impact_analyzer: ImpactAnalyzer | None = None,
     ) -> None:
         if spec.name in self._tools:
             raise ValueError(f"duplicate tool name: {spec.name}")
+        if (implementation is None) == (contextual_implementation is None):
+            raise ValueError("register exactly one tool implementation")
         self._tools[spec.name] = RegisteredTool(
             spec=spec,
             implementation=implementation,
+            contextual_implementation=contextual_implementation,
             impact_analyzer=impact_analyzer,
         )
 

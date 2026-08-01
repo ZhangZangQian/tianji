@@ -1,0 +1,394 @@
+"""The six stable, framework-neutral meta-tools exposed to the operations Agent."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from enum import Enum
+from typing import Literal, Protocol, cast
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from tianji_ops_agent.domain.models import (
+    Actor,
+    ImpactAssessment,
+    RiskLevel,
+    Scope,
+    ToolCall,
+    ToolResult,
+)
+from tianji_ops_agent.tools.registry import ToolRegistry, ToolSpec
+
+_BUILTIN_NAMES = frozenset(
+    {
+        "discover",
+        "resource_query",
+        "telemetry_query",
+        "change_query",
+        "resource_change",
+        "shell_run",
+    }
+)
+
+
+class StrictToolInput(BaseModel):
+    """Immutable Agent-visible input that rejects undeclared fields."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class DiscoverInput(StrictToolInput):
+    pass
+
+
+class ResourceQueryInput(StrictToolInput):
+    operation: Literal["discover", "get", "list", "events", "diff"] = "get"
+    kind: str | None = None
+    api_version: str | None = None
+    namespace: str | None = None
+    name: str | None = None
+    label_selector: str | None = None
+    field_selector: str | None = None
+    limit: int = Field(default=100, ge=1, le=1_000)
+    baseline: Mapping[str, object] | None = None
+
+
+class TelemetryQueryInput(StrictToolInput):
+    source: Literal["prometheus", "loki"]
+    expression: str = Field(min_length=1, max_length=16_384)
+    start: str = Field(min_length=1, max_length=128)
+    end: str = Field(min_length=1, max_length=128)
+
+
+class ChangeQueryInput(StrictToolInput):
+    workload: str = Field(min_length=1, max_length=253)
+    start: str = Field(min_length=1, max_length=128)
+    end: str = Field(min_length=1, max_length=128)
+
+
+class ResourceChangeInput(StrictToolInput):
+    phase: Literal["preview", "apply"] = "preview"
+    operation: Literal["patch", "scale", "rollout_restart", "delete"]
+    kind: str = Field(min_length=1, max_length=128)
+    api_version: str | None = None
+    namespace: str | None = None
+    name: str = Field(min_length=1, max_length=253)
+    patch: Mapping[str, object] | None = None
+    replicas: int | None = Field(default=None, ge=0)
+    restart_at: str | None = None
+    expected_resource_version: str | None = None
+    allow_missing_resource_version: bool = False
+    dry_run_result_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    idempotency_key: str | None = None
+
+
+class ShellClassification(str, Enum):
+    READ_ONLY = "read_only"
+    MUTATION = "mutation"
+    UNKNOWN = "unknown"
+
+
+class ShellRunInput(StrictToolInput):
+    command: tuple[str, ...]
+    namespace: str | None = None
+    classification: ShellClassification = ShellClassification.UNKNOWN
+    script: str | None = None
+    script_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    timeout_seconds: int = Field(default=60, ge=1, le=900)
+
+    @field_validator("command", mode="before")
+    @classmethod
+    def require_argument_vector(cls, value: object) -> object:
+        if isinstance(value, str) or not isinstance(value, list | tuple):
+            raise ValueError(  # noqa: TRY004 - Pydantic wraps ValueError as ValidationError
+                "shell command must be an argument vector"
+            )
+        return value
+
+    @field_validator("command", mode="after")
+    @classmethod
+    def validate_argument_vector(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if not value or len(value) > 128:
+            raise ValueError("shell command argument vector has an invalid size")
+        if any(
+            not member or "\x00" in member or len(member.encode("utf-8")) > 4_096
+            for member in value
+        ):
+            raise ValueError("shell command contains an invalid argument")
+        return value
+
+    @model_validator(mode="after")
+    def validate_script_pair(self) -> ShellRunInput:
+        if (self.script is None) != (self.script_sha256 is None):
+            raise ValueError("script content and checksum must be supplied together")
+        return self
+
+
+class CapabilityCatalog(Protocol):
+    async def discover(self, *, actor: Actor, scope: Scope) -> ToolResult: ...
+
+
+class ClusterToolGateway(Protocol):
+    async def execute(self, cluster_id: str, call: ToolCall) -> ToolResult: ...
+
+
+class TelemetryAdapter(Protocol):
+    async def query(self, *, expression: str, start: str, end: str) -> ToolResult: ...
+
+
+class ChangeEvidence(Protocol):
+    async def search(
+        self,
+        *,
+        cluster: str,
+        workload: str,
+        start: str,
+        end: str,
+    ) -> ToolResult: ...
+
+
+class ShellCommandClassifier(Protocol):
+    """Administrator-owned classifier; model claims are never trusted as its output."""
+
+    def classify(
+        self,
+        *,
+        command: tuple[str, ...],
+        script_sha256: str | None,
+    ) -> ShellClassification: ...
+
+
+class BuiltInToolSet:
+    """Register exactly six thin tools while retaining ToolGateway governance."""
+
+    def __init__(
+        self,
+        *,
+        capability_catalog: CapabilityCatalog,
+        cluster_gateway: ClusterToolGateway,
+        prometheus: TelemetryAdapter,
+        loki: TelemetryAdapter,
+        change_evidence: ChangeEvidence,
+        shell_classifier: ShellCommandClassifier,
+    ) -> None:
+        self._capability_catalog = capability_catalog
+        self._cluster_gateway = cluster_gateway
+        self._prometheus = prometheus
+        self._loki = loki
+        self._change_evidence = change_evidence
+        self._shell_classifier = shell_classifier
+
+    def names(self) -> set[str]:
+        return set(_BUILTIN_NAMES)
+
+    def register(self, registry: ToolRegistry) -> None:
+        """Register the stable schemas and contextual implementations once."""
+        registry.register(
+            _spec("discover", DiscoverInput, "read", RiskLevel.READ, reversible=True),
+            contextual_implementation=self._discover,
+        )
+        registry.register(
+            _spec("resource_query", ResourceQueryInput, "read", RiskLevel.READ, reversible=True),
+            contextual_implementation=self._resource_query,
+        )
+        registry.register(
+            _spec(
+                "telemetry_query",
+                TelemetryQueryInput,
+                "read",
+                RiskLevel.READ,
+                reversible=True,
+            ),
+            contextual_implementation=self._telemetry_query,
+        )
+        registry.register(
+            _spec("change_query", ChangeQueryInput, "read", RiskLevel.READ, reversible=True),
+            contextual_implementation=self._change_query,
+        )
+        registry.register(
+            _spec(
+                "resource_change",
+                ResourceChangeInput,
+                "change",
+                RiskLevel.LOW,
+                reversible=True,
+                supports_dry_run=True,
+            ),
+            contextual_implementation=self._resource_change,
+            impact_analyzer=_resource_change_impact,
+        )
+        registry.register(
+            _spec("shell_run", ShellRunInput, "shell", RiskLevel.UNKNOWN),
+            contextual_implementation=self._shell_run,
+            impact_analyzer=self._shell_impact,
+        )
+
+    async def _discover(self, arguments: BaseModel, call: ToolCall) -> ToolResult:
+        _expect(arguments, DiscoverInput)
+        return await self._capability_catalog.discover(actor=call.actor, scope=call.scope)
+
+    async def _resource_query(self, arguments: BaseModel, call: ToolCall) -> ToolResult:
+        values = _expect(arguments, ResourceQueryInput)
+        failure = _cluster_scope_failure(call, values.namespace)
+        if failure is not None:
+            return failure
+        return await self._cluster_gateway.execute(
+            cast(str, call.scope.cluster),
+            _validated_call(call, values),
+        )
+
+    async def _telemetry_query(self, arguments: BaseModel, call: ToolCall) -> ToolResult:
+        del call
+        values = _expect(arguments, TelemetryQueryInput)
+        adapter = self._prometheus if values.source == "prometheus" else self._loki
+        return await adapter.query(
+            expression=values.expression,
+            start=values.start,
+            end=values.end,
+        )
+
+    async def _change_query(self, arguments: BaseModel, call: ToolCall) -> ToolResult:
+        values = _expect(arguments, ChangeQueryInput)
+        if call.scope.cluster is None:
+            return _missing_cluster()
+        return await self._change_evidence.search(
+            cluster=call.scope.cluster,
+            workload=values.workload,
+            start=values.start,
+            end=values.end,
+        )
+
+    async def _resource_change(self, arguments: BaseModel, call: ToolCall) -> ToolResult:
+        values = _expect(arguments, ResourceChangeInput)
+        failure = _cluster_scope_failure(call, values.namespace)
+        if failure is not None:
+            return failure
+        return await self._cluster_gateway.execute(
+            cast(str, call.scope.cluster),
+            _validated_call(call, values),
+        )
+
+    async def _shell_run(self, arguments: BaseModel, call: ToolCall) -> ToolResult:
+        values = _expect(arguments, ShellRunInput)
+        namespace = values.namespace or _single_namespace(call.scope)
+        if namespace is None:
+            return ToolResult.failed(
+                error_code="tool_namespace_scope_required",
+                retryable=False,
+                summary="Shell execution requires one explicit authorized namespace.",
+            )
+        failure = _cluster_scope_failure(call, namespace)
+        if failure is not None:
+            return failure
+        normalized = values.model_copy(update={"namespace": namespace})
+        return await self._cluster_gateway.execute(
+            cast(str, call.scope.cluster),
+            _validated_call(call, normalized),
+        )
+
+    def _shell_impact(
+        self,
+        spec: ToolSpec,
+        call: ToolCall,
+        arguments: Mapping[str, object],
+    ) -> ImpactAssessment:
+        del spec, call
+        command_value = arguments.get("command")
+        command = (
+            tuple(str(member) for member in command_value)
+            if isinstance(command_value, list | tuple)
+            else ()
+        )
+        script_sha256 = arguments.get("script_sha256")
+        classification = self._shell_classifier.classify(
+            command=command,
+            script_sha256=script_sha256 if isinstance(script_sha256, str) else None,
+        )
+        if classification is ShellClassification.READ_ONLY:
+            return ImpactAssessment(
+                risk=RiskLevel.READ,
+                target_count=1,
+                reasons=("administrator classified shell command as read-only",),
+            )
+        if classification is ShellClassification.MUTATION:
+            return ImpactAssessment(
+                risk=RiskLevel.MEDIUM,
+                target_count=1,
+                reasons=("administrator classified shell command as mutation-capable",),
+            )
+        return ImpactAssessment(
+            risk=RiskLevel.UNKNOWN,
+            reasons=("shell command has no administrator classification",),
+        )
+
+
+def _spec(
+    name: str,
+    input_model: type[BaseModel],
+    capability: Literal["read", "change", "shell"],
+    default_risk: RiskLevel,
+    *,
+    reversible: bool = False,
+    supports_dry_run: bool = False,
+) -> ToolSpec:
+    return ToolSpec(
+        name=name,
+        input_model=input_model,
+        capability=capability,
+        default_risk=default_risk,
+        reversible=reversible,
+        supports_dry_run=supports_dry_run,
+    )
+
+
+def _expect[T: BaseModel](arguments: BaseModel, expected: type[T]) -> T:
+    if not isinstance(arguments, expected):
+        raise TypeError("registered tool received the wrong validated input model")
+    return arguments
+
+
+def _validated_call(call: ToolCall, arguments: BaseModel) -> ToolCall:
+    return call.model_copy(
+        update={"arguments": arguments.model_dump(mode="json", exclude_unset=True)}
+    )
+
+
+def _cluster_scope_failure(call: ToolCall, namespace: str | None) -> ToolResult | None:
+    if call.scope.cluster is None:
+        return _missing_cluster()
+    if namespace is not None and namespace not in call.scope.namespaces:
+        return ToolResult.failed(
+            error_code="tool_namespace_scope_denied",
+            retryable=False,
+            summary="Requested namespace is outside the authorized tool scope.",
+        )
+    return None
+
+
+def _single_namespace(scope: Scope) -> str | None:
+    return scope.namespaces[0] if len(scope.namespaces) == 1 else None
+
+
+def _missing_cluster() -> ToolResult:
+    return ToolResult.failed(
+        error_code="tool_cluster_scope_required",
+        retryable=False,
+        summary="A cluster scope is required for this tool.",
+    )
+
+
+def _resource_change_impact(
+    spec: ToolSpec,
+    call: ToolCall,
+    arguments: Mapping[str, object],
+) -> ImpactAssessment:
+    del spec, call
+    if arguments.get("phase") == "apply" and not arguments.get("dry_run_result_hash"):
+        return ImpactAssessment(
+            risk=RiskLevel.UNKNOWN,
+            reasons=("resource change apply has no verified preview hash",),
+        )
+    return ImpactAssessment(
+        risk=RiskLevel.LOW,
+        target_count=1,
+        reasons=("structured resource change is bound to one named resource",),
+    )

@@ -1,0 +1,365 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+from datetime import UTC, datetime, timedelta
+from typing import Any, cast
+
+import pytest
+from pydantic import ValidationError
+
+from tianji_ops_agent.executor.client import KubernetesRequestHandler
+from tianji_ops_agent.executor.protocol import ExecuteRequest, ExecutorAuthorization
+from tianji_ops_agent.executor.sandbox import (
+    ShellExecutionOutput,
+    ShellRunRequest,
+    ShellSandbox,
+)
+
+
+class FakeShellKubernetesFacade:
+    def __init__(self) -> None:
+        self.config_maps: list[object] = []
+        self.jobs: list[object] = []
+        self.deleted_config_maps: list[tuple[str, str]] = []
+        self.deleted_jobs: list[tuple[str, str]] = []
+        self.output = ShellExecutionOutput(exit_code=0, stdout="ready", stderr="")
+        self.create_job_error: Exception | None = None
+        self.wait_error: Exception | None = None
+        self.wait_started = asyncio.Event()
+        self.wait_release: asyncio.Event | None = None
+        self.delete_release: asyncio.Event | None = None
+
+    async def create_config_map(self, namespace: str, config_map: object) -> None:
+        self.config_maps.append(config_map)
+
+    async def create_job(self, namespace: str, job: object) -> None:
+        self.jobs.append(job)
+        if self.create_job_error is not None:
+            raise self.create_job_error
+
+    async def wait_for_job(
+        self,
+        namespace: str,
+        name: str,
+        *,
+        timeout_seconds: int,
+    ) -> ShellExecutionOutput:
+        self.wait_started.set()
+        if self.wait_release is not None:
+            await self.wait_release.wait()
+        if self.wait_error is not None:
+            raise self.wait_error
+        return self.output
+
+    async def delete_config_map(self, namespace: str, name: str) -> None:
+        if self.delete_release is not None:
+            await self.delete_release.wait()
+        self.deleted_config_maps.append((namespace, name))
+
+    async def delete_job(self, namespace: str, name: str) -> None:
+        self.deleted_jobs.append((namespace, name))
+
+
+def _authorization(*, namespaces: tuple[str, ...] = ("payments",)) -> ExecutorAuthorization:
+    return ExecutorAuthorization(
+        organization_id="org-1",
+        actor_id="operator-1",
+        environment="staging",
+        namespaces=namespaces,
+        roles=("operator",),
+    )
+
+
+def _request(**updates: object) -> ShellRunRequest:
+    values: dict[str, object] = {
+        "call_id": "call-1",
+        "cluster_id": "cluster-a",
+        "namespace": "payments",
+        "command": ("sh", "-lc", "kubectl get pods"),
+        "timeout_seconds": 30,
+        "authorized_scope": _authorization(),
+    }
+    values.update(updates)
+    return ShellRunRequest.model_validate(values)
+
+
+@pytest.fixture
+def facade() -> FakeShellKubernetesFacade:
+    return FakeShellKubernetesFacade()
+
+
+@pytest.fixture
+def shell_sandbox(facade: FakeShellKubernetesFacade) -> ShellSandbox:
+    return ShellSandbox(
+        facade,
+        image="registry.example/ops-shell@sha256:" + "a" * 64,
+        max_script_bytes=64,
+        max_output_bytes=96,
+    )
+
+
+def test_job_spec_is_non_privileged_and_bounded(shell_sandbox: ShellSandbox) -> None:
+    """Would fail if a shell Job regained privilege, host access, or unbounded resources."""
+    job = shell_sandbox.build_job(_request())
+    pod = job.spec.template.spec
+    container = pod.containers[0]
+
+    assert pod.restart_policy == "Never"
+    assert pod.automount_service_account_token is False
+    assert pod.host_network is False
+    assert pod.host_pid is False
+    assert pod.host_ipc is False
+    assert pod.security_context.run_as_non_root is True
+    assert pod.security_context.seccomp_profile.type == "RuntimeDefault"
+    assert container.security_context.run_as_non_root is True
+    assert container.security_context.read_only_root_filesystem is True
+    assert container.security_context.allow_privilege_escalation is False
+    assert container.security_context.privileged is False
+    assert container.security_context.capabilities.drop == ["ALL"]
+    assert container.resources.limits["cpu"] == "500m"
+    assert container.resources.limits["memory"] == "256Mi"
+    assert job.spec.backoff_limit == 0
+    assert job.spec.active_deadline_seconds == 30
+    assert job.spec.ttl_seconds_after_finished == 300
+
+
+def test_job_uses_only_the_administrator_configured_immutable_image(
+    shell_sandbox: ShellSandbox,
+) -> None:
+    """Would fail if a model-supplied tag could select mutable or attacker-controlled code."""
+    job = shell_sandbox.build_job(_request())
+
+    assert job.spec.template.spec.containers[0].image == (
+        "registry.example/ops-shell@sha256:" + "a" * 64
+    )
+    with pytest.raises(ValueError, match="immutable image digest"):
+        ShellSandbox(FakeShellKubernetesFacade(), image="registry.example/ops-shell:latest")
+
+
+def test_service_account_token_is_disabled_unless_admin_explicitly_configures_one(
+    facade: FakeShellKubernetesFacade,
+) -> None:
+    """Would fail if sandbox Pods inherited broad Executor credentials by default."""
+    image = "registry.example/ops-shell@sha256:" + "a" * 64
+    default_job = ShellSandbox(facade, image=image).build_job(_request())
+    api_job = ShellSandbox(
+        facade,
+        image=image,
+        service_account_name="tianji-shell-reader",
+    ).build_job(_request())
+
+    assert default_job.spec.template.spec.automount_service_account_token is False
+    assert default_job.spec.template.spec.service_account_name is None
+    assert api_job.spec.template.spec.automount_service_account_token is True
+    assert api_job.spec.template.spec.service_account_name == "tianji-shell-reader"
+
+
+def test_job_names_include_call_hash_to_avoid_normalization_collisions(
+    shell_sandbox: ShellSandbox,
+) -> None:
+    """Would fail if distinct call IDs could target and clean up the same Kubernetes objects."""
+    underscore = shell_sandbox.build_job(_request(call_id="call_a"))
+    dash = shell_sandbox.build_job(_request(call_id="call-a"))
+
+    assert underscore.metadata.name != dash.metadata.name
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["kubectl get pods", (), ("kubectl", ""), ("sh\x00",)],
+)
+def test_shell_request_rejects_non_argv_or_unsafe_command(command: object) -> None:
+    """Would fail if raw shell text or ambiguous argv members crossed the domain boundary."""
+    with pytest.raises(ValidationError):
+        _request(command=command)
+
+
+def test_script_requires_size_bound_and_matching_sha256(shell_sandbox: ShellSandbox) -> None:
+    """Would fail if a changed or oversized script were mounted into the Job."""
+    script = "#!/bin/sh\nkubectl get pods\n"
+    checksum = hashlib.sha256(script.encode()).hexdigest()
+    request = _request(script=script, script_sha256=checksum)
+
+    config_map = shell_sandbox.build_config_map(request)
+    job = shell_sandbox.build_job(request)
+
+    assert config_map.immutable is True
+    assert config_map.data == {"script": script}
+    assert config_map.metadata.annotations["tianji.io/script-sha256"] == checksum
+    mount = job.spec.template.spec.containers[0].volume_mounts[0]
+    assert mount.mount_path == "/tianji/script"
+    assert mount.read_only is True
+    script_volume = next(
+        volume for volume in job.spec.template.spec.volumes if volume.name == "sandbox-script"
+    )
+    assert script_volume.config_map.default_mode == 0o555
+
+    with pytest.raises(ValidationError, match="checksum"):
+        _request(script=script, script_sha256="0" * 64)
+    with pytest.raises(ValueError, match="maximum"):
+        shell_sandbox.build_config_map(
+            _request(
+                script="x" * 65,
+                script_sha256=hashlib.sha256(b"x" * 65).hexdigest(),
+            )
+        )
+
+
+async def test_run_bounds_and_redacts_output_and_always_deletes_script_config_map(
+    shell_sandbox: ShellSandbox,
+    facade: FakeShellKubernetesFacade,
+) -> None:
+    """Would fail if tool output leaked credentials, grew unbounded, or retained script data."""
+    script = "#!/bin/sh\necho ok\n"
+    facade.output = ShellExecutionOutput(
+        exit_code=0,
+        stdout="Authorization: Bearer super-secret " + "x" * 200,
+        stderr="password=hunter2 " + "y" * 200,
+    )
+    request = _request(script=script, script_sha256=hashlib.sha256(script.encode()).hexdigest())
+
+    result = await shell_sandbox.run(request)
+
+    assert result.status == "success"
+    assert "super-secret" not in result.model_dump_json()
+    assert "hunter2" not in result.model_dump_json()
+    output_bytes = len(str(result.data["stdout"]).encode()) + len(
+        str(result.data["stderr"]).encode()
+    )
+    assert output_bytes <= 96
+    assert set(result.warnings) == {"redacted", "truncated"}
+    assert facade.deleted_config_maps == [("payments", "tianji-shell-call-1-script")]
+    assert facade.deleted_jobs == []
+
+
+async def test_run_cleans_up_after_job_creation_failure_without_leaking_exception(
+    shell_sandbox: ShellSandbox,
+    facade: FakeShellKubernetesFacade,
+) -> None:
+    """Would fail if a failed Job submission stranded script material or exposed secrets."""
+    script = "#!/bin/sh\necho ok\n"
+    facade.create_job_error = RuntimeError("token=cluster-secret")
+    request = _request(script=script, script_sha256=hashlib.sha256(script.encode()).hexdigest())
+
+    result = await shell_sandbox.run(request)
+
+    assert result.error_code == "shell_execution_failed"
+    assert "cluster-secret" not in result.summary
+    assert facade.deleted_config_maps == [("payments", "tianji-shell-call-1-script")]
+    assert facade.deleted_jobs == [("payments", "tianji-shell-call-1")]
+
+
+async def test_run_cancellation_deletes_active_job_and_config_map(
+    shell_sandbox: ShellSandbox,
+    facade: FakeShellKubernetesFacade,
+) -> None:
+    """Would fail if cancelling an AgentRun left its shell process or script behind."""
+    script = "#!/bin/sh\necho ok\n"
+    facade.wait_release = asyncio.Event()
+    request = _request(script=script, script_sha256=hashlib.sha256(script.encode()).hexdigest())
+    task = asyncio.create_task(shell_sandbox.run(request))
+    await facade.wait_started.wait()
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert facade.deleted_jobs == [("payments", "tianji-shell-call-1")]
+    assert facade.deleted_config_maps == [("payments", "tianji-shell-call-1-script")]
+
+
+async def test_cleanup_is_time_bounded_when_kubernetes_delete_hangs(
+    facade: FakeShellKubernetesFacade,
+) -> None:
+    """Would fail if a stuck cleanup request could hang an AgentRun indefinitely."""
+    facade.delete_release = asyncio.Event()
+    script = "#!/bin/sh\necho ok\n"
+    sandbox = ShellSandbox(
+        facade,
+        image="registry.example/ops-shell@sha256:" + "a" * 64,
+        cleanup_timeout_seconds=0.01,
+    )
+    request = _request(script=script, script_sha256=hashlib.sha256(script.encode()).hexdigest())
+
+    result = await asyncio.wait_for(sandbox.run(request), timeout=0.2)
+
+    assert result.error_code == "shell_cleanup_failed"
+
+
+async def test_run_denies_namespace_outside_authorized_scope_before_creating_objects(
+    shell_sandbox: ShellSandbox,
+    facade: FakeShellKubernetesFacade,
+) -> None:
+    """Would fail if shell execution could escape the control-plane-authorized namespace."""
+    request = _request(namespace="platform", authorized_scope=_authorization())
+
+    result = await shell_sandbox.run(request)
+
+    assert result.error_code == "shell_scope_denied"
+    assert facade.jobs == []
+    assert facade.config_maps == []
+
+
+async def test_executor_handler_dispatches_only_validated_argv_to_shell_sandbox(
+    shell_sandbox: ShellSandbox,
+    facade: FakeShellKubernetesFacade,
+) -> None:
+    """Would fail if wire dispatch reassembled argv into raw shell text or skipped validation."""
+    now = datetime(2026, 8, 1, tzinfo=UTC)
+    handler = KubernetesRequestHandler(
+        cast(Any, object()),
+        shell_sandbox=shell_sandbox,
+        clock=lambda: now,
+    )
+    request = ExecuteRequest(
+        protocol_version="1",
+        call_id="call-shell",
+        cluster_id="cluster-a",
+        organization_id="org-1",
+        tool="shell_run",
+        arguments={
+            "namespace": "payments",
+            "command": ["kubectl", "get", "pods", "-o", "json"],
+            "timeout_seconds": 20,
+        },
+        deadline=now + timedelta(seconds=30),
+        operation_kind="mutation",
+        authorized_scope=_authorization(),
+    )
+
+    envelope = await handler.handle(request)
+
+    assert envelope.result.status == "success"
+    container = facade.jobs[0].spec.template.spec.containers[0]
+    assert container.command == ["kubectl", "get", "pods", "-o", "json"]
+    assert facade.jobs[0].spec.active_deadline_seconds == 20
+
+
+async def test_executor_handler_rejects_string_shell_command_before_job_creation(
+    shell_sandbox: ShellSandbox,
+    facade: FakeShellKubernetesFacade,
+) -> None:
+    """Would fail if a raw command string could reach the Kubernetes Job builder."""
+    now = datetime(2026, 8, 1, tzinfo=UTC)
+    handler = KubernetesRequestHandler(
+        cast(Any, object()),
+        shell_sandbox=shell_sandbox,
+        clock=lambda: now,
+    )
+    request = ExecuteRequest(
+        protocol_version="1",
+        call_id="call-shell",
+        cluster_id="cluster-a",
+        organization_id="org-1",
+        tool="shell_run",
+        arguments={"namespace": "payments", "command": "kubectl get pods"},
+        deadline=now + timedelta(seconds=30),
+        operation_kind="mutation",
+        authorized_scope=_authorization(),
+    )
+
+    envelope = await handler.handle(request)
+
+    assert envelope.result.error_code == "invalid_shell_request"
+    assert facade.jobs == []
