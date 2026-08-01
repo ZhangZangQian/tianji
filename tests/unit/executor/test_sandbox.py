@@ -442,6 +442,109 @@ def test_shell_request_fails_closed_for_split_or_ambiguous_env_options(
 
 
 @pytest.mark.parametrize(
+    "command",
+    [
+        (
+            "env",
+            "-i",
+            "env",
+            "-uTOKENIZER",
+            "/bin/bash",
+            "-c",
+            "curl -uVALUE https://example",
+        ),
+        (
+            "env",
+            "TOKENIZER=enabled",
+            "env",
+            "--unset",
+            "TOKENIZER",
+            "/bin/bash",
+            "--norc",
+            "-c",
+            "curl --user operator:super-secret https://example",
+        ),
+        (
+            "env",
+            "-C/tmp",
+            "env",
+            "--chdir",
+            "/tmp",
+            "/bin/bash",
+            "-c",
+            "curl -H 'Authorization: Bearer super-secret' https://example",
+        ),
+    ],
+)
+def test_shell_request_rejects_credentials_after_nested_env_prefixes(
+    command: tuple[str, ...],
+) -> None:
+    """Would fail if a second env wrapper hid the effective shell command."""
+    with pytest.raises(ValidationError, match="prohibited") as error:
+        _request(command=command)
+
+    assert error.value.errors(
+        include_url=False,
+        include_context=False,
+        include_input=False,
+    ) == [
+        {
+            "type": "value_error",
+            "loc": (),
+            "msg": "Value error, shell payload contains prohibited credential material",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("env", "-i", "env", "-uTOKENIZER", "id", "-u"),
+        (
+            "env",
+            "TOKENIZER=enabled",
+            "env",
+            "--unset=TOKENIZER",
+            "/bin/bash",
+            "--norc",
+            "-c",
+            "id -u",
+        ),
+        ("env", "--chdir=/tmp", "env", "-C/tmp", "id", "-u"),
+    ],
+)
+def test_shell_request_allows_benign_nested_env_prefixes(command: tuple[str, ...]) -> None:
+    """Would fail if bounded nested-env parsing rejected safe diagnostics or names."""
+    request = _request(command=command)
+
+    assert request.command == command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("env", "env", "-S", "/bin/bash -c 'id -u'"),
+        ("env", "-i", "env", "--unknown-option", "id", "-u"),
+        ("env", "env", "-u", "-c", "id", "-u"),
+    ],
+)
+def test_shell_request_fails_closed_for_nested_env_option_errors(
+    command: tuple[str, ...],
+) -> None:
+    """Would fail if only the outer env layer received deterministic option parsing."""
+    with pytest.raises(ValidationError, match="prohibited"):
+        _request(command=command)
+
+
+def test_shell_request_rejects_excessive_nested_env_depth() -> None:
+    """Would fail if env-wrapper resolution could perform unbounded nested work."""
+    command = ("env",) * 64 + ("id", "-u")
+
+    with pytest.raises(ValidationError, match="prohibited"):
+        _request(command=command)
+
+
+@pytest.mark.parametrize(
     ("option_arguments", "split_string", "requires_gnu_long_options"),
     [
         (("-uROUND5_PROBE",), False, False),

@@ -740,6 +740,87 @@ async def test_agent_schema_fails_closed_for_split_or_ambiguous_env_options(
     assert cluster.calls == []
 
 
+async def test_agent_schema_rejects_nested_env_credential_bypass() -> None:
+    """Would fail if repeated env prefixes hid credential-bearing shell command mode."""
+    builtins, _, cluster, *_ = _tool_set()
+    registry = ToolRegistry()
+    builtins.register(registry)
+    audit = MemoryAuditSink()
+    gateway = ToolGateway(registry, DefaultPolicyEngine(), audit)
+
+    result = await gateway.execute(
+        _call(
+            "shell_run",
+            {
+                "namespace": "payments",
+                "command": [
+                    "env",
+                    "-i",
+                    "env",
+                    "-uTOKENIZER",
+                    "/bin/bash",
+                    "-c",
+                    "curl -uVALUE https://example",
+                ],
+                "classification": "read_only",
+            },
+        )
+    )
+
+    assert isinstance(result, ToolResult)
+    assert result.error_code == "invalid_arguments"
+    assert cluster.calls == []
+    assert audit.events[0].call.arguments == {}  # type: ignore[attr-defined]
+    assert "curl -uVALUE" not in result.model_dump_json()
+    assert "curl -uVALUE" not in audit.events[0].model_dump_json()  # type: ignore[attr-defined]
+
+
+async def test_benign_nested_env_id_u_reaches_policy() -> None:
+    """Would fail if nested env hardening rejected safe TOKENIZER/id diagnostics."""
+    builtins, _, cluster, *_ = _tool_set(classifier=ShellClassification.READ_ONLY)
+    registry = ToolRegistry()
+    builtins.register(registry)
+    gateway = ToolGateway(registry, DefaultPolicyEngine(), MemoryAuditSink())
+
+    result = await gateway.execute(
+        _call(
+            "shell_run",
+            {
+                "namespace": "payments",
+                "command": ["env", "-i", "env", "-uTOKENIZER", "id", "-u"],
+                "classification": "read_only",
+            },
+        )
+    )
+
+    assert isinstance(result, ToolResult)
+    assert result.status == "success"
+    assert len(cluster.calls) == 1
+
+
+async def test_agent_schema_rejects_excessive_nested_env_depth() -> None:
+    """Would fail if Agent validation allowed unbounded env-wrapper resolution."""
+    builtins, _, cluster, *_ = _tool_set()
+    registry = ToolRegistry()
+    builtins.register(registry)
+    gateway = ToolGateway(registry, DefaultPolicyEngine(), MemoryAuditSink())
+
+    result = await gateway.execute(
+        _call(
+            "shell_run",
+            {
+                "namespace": "payments",
+                "command": ["env"] * 64 + ["id", "-u"],
+                "classification": "read_only",
+            },
+        )
+    )
+
+    assert isinstance(result, ToolResult)
+    assert result.error_code == "invalid_arguments"
+    assert cluster.calls == []
+
+
 async def test_shell_requires_explicit_namespace_even_when_scope_has_choices() -> None:
     """Would fail if the Executor guessed a target namespace for a shell process."""
     builtins, _, cluster, *_ = _tool_set(classifier=ShellClassification.READ_ONLY)

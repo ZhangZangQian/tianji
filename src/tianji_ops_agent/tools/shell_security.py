@@ -36,6 +36,7 @@ _CURL_SENSITIVE_FLAGS = frozenset(
 _COMPACT_SENSITIVE_ENV_KEYS = frozenset({"KUBECONFIG", "PGPASSWORD"})
 _ENVIRONMENT_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _ENV_NO_OPERAND_OPTIONS = frozenset({"-0", "--debug", "--ignore-environment", "--null", "-i", "-v"})
+_MAX_ENV_WRAPPER_DEPTH = 16
 _SHELL_INTERPRETERS = frozenset({"ash", "bash", "dash", "sh", "zsh"})
 _BASH_LONG_OPTIONS = frozenset(
     {
@@ -160,14 +161,21 @@ def _script_contains_credentials(script: str | None, *, validate_syntax: bool = 
 def _effective_executable_index(command: Sequence[str]) -> int | None:
     if not command:
         return None
-    executable = PurePath(command[0]).name.lower()
-    if executable != "env":
-        return 0
-    return _env_executable_index(command)
+    index = 0
+    wrapper_depth = 0
+    while _executable_name(command, index) == "env":
+        wrapper_depth += 1
+        if wrapper_depth > _MAX_ENV_WRAPPER_DEPTH:
+            raise ValueError("shell env wrapper depth exceeds the maximum")
+        next_index = _env_executable_index(command, index)
+        if next_index is None:
+            return None
+        index = next_index
+    return index
 
 
-def _env_executable_index(command: Sequence[str]) -> int | None:
-    index = 1
+def _env_executable_index(command: Sequence[str], executable_index: int) -> int | None:
+    index = executable_index + 1
     while index < len(command):
         argument = command[index]
         if argument == "--":
