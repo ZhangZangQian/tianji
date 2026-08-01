@@ -10,13 +10,22 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from types import MappingProxyType
 from typing import Literal, Protocol, cast
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from tianji_ops_agent.domain.models import EvidenceRef
+from tianji_ops_agent.domain.models import (
+    EvidenceRef,
+    freeze_json_mapping,
+    thaw_json_value,
+)
+from tianji_ops_agent.evidence.bounds import (
+    JsonBounder,
+    JsonBounds,
+    bound_text,
+    fit_json_bytes,
+)
 from tianji_ops_agent.evidence.redaction import Redactor
 
 type EvidenceSource = Literal["kubernetes", "prometheus", "loki", "change"]
@@ -106,6 +115,12 @@ class EvidenceStore:
         redactor: Redactor,
         *,
         max_excerpt_bytes: int = 16_384,
+        max_locator_bytes: int = 2_048,
+        max_query_bytes: int = 8_192,
+        max_metadata_items: int = 256,
+        max_metadata_mapping_items: int = 64,
+        max_metadata_depth: int = 8,
+        max_metadata_string_bytes: int = 1_024,
         redaction_version: str = "redactor-v1",
         raw_retention: Mapping[EvidenceSource, RawRetentionConfig] | None = None,
     ) -> None:
@@ -113,9 +128,23 @@ class EvidenceStore:
             raise ValueError("maximum evidence excerpt size must be positive")
         if not redaction_version.strip():
             raise ValueError("redaction version must not be blank")
+        if max_locator_bytes <= 0:
+            raise ValueError("maximum evidence locator size must be positive")
+        if max_query_bytes < 2:
+            raise ValueError("maximum evidence query size must be at least 2 bytes")
+        if max_metadata_depth < 1:
+            raise ValueError("maximum evidence metadata depth must be at least one")
         self._repository = repository
         self._redactor = redactor
         self._max_excerpt_bytes = max_excerpt_bytes
+        self._max_locator_bytes = max_locator_bytes
+        self._max_query_bytes = max_query_bytes
+        self._metadata_bounds = JsonBounds(
+            max_total_items=max_metadata_items,
+            max_mapping_items=max_metadata_mapping_items,
+            max_depth=max_metadata_depth,
+            max_string_bytes=max_metadata_string_bytes,
+        )
         self._redaction_version = redaction_version
         self._raw_retention = dict(raw_retention or {})
 
@@ -140,8 +169,12 @@ class EvidenceStore:
             content_sha256=hashlib.sha256(raw).hexdigest(),
             redaction_version=self._redaction_version,
         )
-        safe_locator = cast(str, json.loads(self._redactor.redact(locator).text))
-        safe_query = _redacted_mapping(self._redactor, query or {})
+        redacted_locator = cast(str, json.loads(self._redactor.redact(locator).text))
+        safe_locator, locator_truncated = bound_text(
+            redacted_locator,
+            max_bytes=self._max_locator_bytes,
+        )
+        safe_query, query_truncated = self._redacted_query(query or {})
         encrypted_raw, encryption = self._encrypt_raw(source, uri, raw)
         self._repository.save(
             StoredEvidence(
@@ -149,7 +182,7 @@ class EvidenceStore:
                 locator=safe_locator,
                 query=safe_query,
                 excerpt=excerpt,
-                truncated=truncated,
+                truncated=truncated or locator_truncated or query_truncated,
                 encrypted_raw=encrypted_raw,
                 encryption=encryption,
             )
@@ -160,10 +193,13 @@ class EvidenceStore:
         """Read the Agent-safe evidence view without exposing ciphertext or raw content."""
         uri = evidence.uri if isinstance(evidence, EvidenceRef) else evidence
         record = self._repository.get(uri)
+        query_snapshot = thaw_json_value(record.query)
+        if not isinstance(query_snapshot, Mapping):
+            raise TypeError("stored evidence query must remain an object")
         return RedactedEvidence(
             ref=record.ref,
             locator=record.locator,
-            query=record.query,
+            query=freeze_json_mapping(query_snapshot),
             excerpt=record.excerpt,
             truncated=record.truncated,
         )
@@ -171,6 +207,20 @@ class EvidenceStore:
     def redact_for_agent(self, value: object) -> object:
         """Return a JSON-safe redacted value for bounded tool result construction."""
         return json.loads(self._redactor.redact(value).text)
+
+    def _redacted_query(
+        self,
+        query: Mapping[str, object],
+    ) -> tuple[Mapping[str, object], bool]:
+        parsed = json.loads(self._redactor.redact(query).text)
+        if not isinstance(parsed, dict):
+            raise TypeError("redacted evidence query must remain an object")
+        bounder = JsonBounder(self._metadata_bounds)
+        bounded = bounder.bound(parsed)
+        fitted, byte_truncated = fit_json_bytes(bounded, max_bytes=self._max_query_bytes)
+        if not isinstance(fitted, Mapping):
+            raise TypeError("bounded evidence query must remain an object")
+        return freeze_json_mapping(fitted), bounder.truncated or byte_truncated
 
     def _encrypt_raw(
         self,
@@ -214,13 +264,6 @@ def _redaction_input(content: object, raw: bytes) -> object:
         return json.loads(decoded)
     except json.JSONDecodeError:
         return decoded
-
-
-def _redacted_mapping(redactor: Redactor, value: Mapping[str, object]) -> Mapping[str, object]:
-    parsed = json.loads(redactor.redact(value).text)
-    if not isinstance(parsed, dict):
-        raise TypeError("redacted evidence query must remain an object")
-    return MappingProxyType(cast(dict[str, object], parsed))
 
 
 def _truncate_utf8(value: str, limit: int) -> tuple[str, bool]:

@@ -1,10 +1,14 @@
+import json
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 
 import httpx
+import pytest
 
 from tianji_ops_agent.adapters.change_evidence import ChangeEvidenceAdapter
 from tianji_ops_agent.adapters.loki import LokiAdapter
 from tianji_ops_agent.adapters.prometheus import PrometheusAdapter
+from tianji_ops_agent.domain.models import thaw_json_value
 from tianji_ops_agent.evidence.redaction import Redactor
 from tianji_ops_agent.evidence.store import EvidenceStore, InMemoryEvidenceRepository
 
@@ -134,8 +138,73 @@ async def test_http_failure_never_echoes_credentials_or_response_body() -> None:
 
     assert result.status == "failed"
     assert result.error_code == "prometheus_request_failed"
+    assert result.retryable is False
     assert "rejected-secret" not in result.summary
     assert result.data == {}
+
+
+async def test_loki_unauthorized_response_is_not_retryable() -> None:
+    """Would fail if an auth/configuration error entered the transient retry loop."""
+
+    def handle(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, text="unauthorized")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        adapter = LokiAdapter(
+            client=client,
+            base_url="https://loki.example",
+            auth_headers={"Authorization": "Bearer rejected-secret"},
+            timeout=2.0,
+            evidence_store=_store(),
+        )
+        result = await adapter.query(expression="{job=\"api\"}", start="0", end="1")
+
+    assert result.status == "failed"
+    assert result.error_code == "loki_request_failed"
+    assert result.retryable is False
+    assert "rejected-secret" not in result.summary
+
+
+@pytest.mark.parametrize("status_code", [429, 503])
+async def test_prometheus_transient_http_status_is_retryable(status_code: int) -> None:
+    """Would fail if transient rate-limit or server failures were made terminal."""
+
+    def handle(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(status_code, text="temporary failure")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        adapter = PrometheusAdapter(
+            client=client,
+            base_url="https://prometheus.example",
+            auth_headers={},
+            timeout=2.0,
+            evidence_store=_store(),
+        )
+        result = await adapter.query(expression="up", start="0", end="1")
+
+    assert result.status == "failed"
+    assert result.retryable is True
+
+
+async def test_loki_transport_failure_is_retryable_without_echoing_exception() -> None:
+    """Would fail if transient connection failures became terminal or leaked details."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("credential=transport-secret", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        adapter = LokiAdapter(
+            client=client,
+            base_url="https://loki.example",
+            auth_headers={},
+            timeout=2.0,
+            evidence_store=_store(),
+        )
+        result = await adapter.query(expression="{job=\"api\"}", start="0", end="1")
+
+    assert result.status == "failed"
+    assert result.retryable is True
+    assert "transport-secret" not in result.summary
 
 
 async def test_malformed_prometheus_response_is_not_marked_retryable() -> None:
@@ -157,6 +226,152 @@ async def test_malformed_prometheus_response_is_not_marked_retryable() -> None:
     assert result.status == "failed"
     assert result.error_code == "prometheus_invalid_response"
     assert result.retryable is False
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        {"metric": "not-a-mapping", "values": [["1", "2"]]},
+        {"metric": {"pod": {"nested": "invalid"}}, "values": [["1", "2"]]},
+        {"metric": {"pod": "api"}, "values": [["missing-value"]]},
+        {"metric": {"pod": "api"}, "values": [{"timestamp": "1", "value": "2"}]},
+    ],
+)
+async def test_prometheus_rejects_malformed_success_members(member: object) -> None:
+    """Would fail if malformed members were returned as successful Agent evidence."""
+
+    def handle(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"status": "success", "data": {"resultType": "matrix", "result": [member]}},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        adapter = PrometheusAdapter(
+            client=client,
+            base_url="https://prometheus.example",
+            auth_headers={},
+            timeout=2.0,
+            evidence_store=_store(),
+        )
+        result = await adapter.query(expression="up", start="0", end="1")
+
+    assert result.status == "failed"
+    assert result.error_code == "prometheus_invalid_response"
+    assert result.retryable is False
+
+
+@pytest.mark.parametrize(
+    "stream",
+    [
+        {"stream": "not-a-mapping", "values": [["1", "line"]]},
+        {"stream": {"pod": {"nested": "invalid"}}, "values": [["1", "line"]]},
+        {"stream": {"pod": "api"}, "values": [["missing-line"]]},
+        {"stream": {"pod": "api"}, "values": [{"timestamp": "1", "line": "bad"}]},
+    ],
+)
+async def test_loki_rejects_malformed_success_members(stream: object) -> None:
+    """Would fail if malformed streams were returned as successful Agent evidence."""
+
+    def handle(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"status": "success", "data": {"resultType": "streams", "result": [stream]}},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        adapter = LokiAdapter(
+            client=client,
+            base_url="https://loki.example",
+            auth_headers={},
+            timeout=2.0,
+            evidence_store=_store(),
+        )
+        result = await adapter.query(expression="{job=\"api\"}", start="0", end="1")
+
+    assert result.status == "failed"
+    assert result.error_code == "loki_invalid_response"
+    assert result.retryable is False
+
+
+async def test_prometheus_bounds_aggregate_samples_labels_and_serialized_bytes() -> None:
+    """Would fail if one series bypassed aggregate budgets with 20k samples or labels."""
+    samples = [[str(index), str(index)] for index in range(20_000)]
+    labels = {f"label-{index}": f"value-{index}" for index in range(1_000)}
+
+    def handle(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "status": "success",
+                "data": {
+                    "resultType": "matrix",
+                    "result": [{"metric": labels, "values": samples}],
+                },
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        adapter = PrometheusAdapter(
+            client=client,
+            base_url="https://prometheus.example",
+            auth_headers={},
+            timeout=2.0,
+            evidence_store=_store(),
+            max_samples=50,
+            max_labels=10,
+            max_result_bytes=2_048,
+        )
+        result = await adapter.query(expression="up", start="0", end="1")
+
+    data = thaw_json_value(result.data)
+    assert isinstance(data, dict)
+    series = data["series"]
+    assert isinstance(series, list)
+    assert sum(len(item["values"]) for item in series) <= 50
+    assert sum(len(item["metric"]) for item in series) <= 10
+    assert len(json.dumps(data, separators=(",", ":")).encode("utf-8")) <= 2_048
+    assert result.warnings == ("truncated",)
+
+
+async def test_loki_bounds_aggregate_labels_lines_and_serialized_bytes() -> None:
+    """Would fail if many labels or long lines bypassed the final ToolResult byte budget."""
+    labels = {f"label-{index}": f"value-{index}" for index in range(1_000)}
+    lines = [[str(index), "x" * 1_000] for index in range(1_000)]
+
+    def handle(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "status": "success",
+                "data": {
+                    "resultType": "streams",
+                    "result": [{"stream": labels, "values": lines}],
+                },
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        adapter = LokiAdapter(
+            client=client,
+            base_url="https://loki.example",
+            auth_headers={},
+            timeout=2.0,
+            evidence_store=_store(),
+            max_lines=20,
+            max_labels=5,
+            max_result_bytes=1_024,
+        )
+        result = await adapter.query(expression="{job=\"api\"}", start="0", end="1")
+
+    data = thaw_json_value(result.data)
+    assert isinstance(data, dict)
+    streams = data["streams"]
+    assert isinstance(streams, list)
+    assert sum(len(item["values"]) for item in streams) <= 20
+    assert sum(len(item["stream"]) for item in streams) <= 5
+    assert len(json.dumps(data, separators=(",", ":")).encode("utf-8")) <= 1_024
+    assert result.warnings == ("truncated",)
 
 
 async def test_change_evidence_filters_deterministically_by_scope_and_time() -> None:
@@ -207,16 +422,28 @@ async def test_change_evidence_filters_deterministically_by_scope_and_time() -> 
     assert result.warnings == ()
 
 
-async def test_change_evidence_returns_generic_failure_for_malformed_fixture() -> None:
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        {
+            "id": "missing-time",
+            "cluster": "cluster-a",
+            "workload": "payments/api",
+        },
+        {
+            "id": 42,
+            "cluster": "cluster-a",
+            "workload": "payments/api",
+            "occurred_at": "2026-08-01T00:04:00Z",
+        },
+    ],
+)
+async def test_change_evidence_returns_generic_failure_for_malformed_fixture(
+    fixture: dict[str, object],
+) -> None:
     """Would fail if fixture parsing raised through the governed adapter boundary."""
     adapter = ChangeEvidenceAdapter(
-        fixtures=[
-            {
-                "id": "missing-time",
-                "cluster": "cluster-a",
-                "workload": "payments/api",
-            }
-        ],
+        fixtures=[fixture],
         evidence_store=_store(),
     )
 
@@ -231,3 +458,66 @@ async def test_change_evidence_returns_generic_failure_for_malformed_fixture() -
     assert result.error_code == "change_evidence_invalid_fixture"
     assert result.summary == "Change evidence fixtures are invalid."
     assert result.data == {}
+
+
+async def test_change_evidence_bounds_nested_items_cardinality_depth_and_bytes() -> None:
+    """Would fail if nested fixture structures bypassed aggregate Agent-facing budgets."""
+    fixture = {
+        "id": "deploy-1",
+        "cluster": "cluster-a",
+        "workload": "payments/api",
+        "occurred_at": "2026-08-01T00:04:00Z",
+        "summary": "deploy",
+        "large_mapping": {f"key-{index}": f"value-{index}" for index in range(100)},
+        "large_list": list(range(100)),
+        "deep": {"a": {"b": {"c": {"d": {"e": "too deep"}}}}},
+    }
+    adapter = ChangeEvidenceAdapter(
+        fixtures=[fixture],
+        evidence_store=_store(),
+        max_nested_items=16,
+        max_mapping_items=5,
+        max_depth=3,
+        max_result_bytes=512,
+    )
+
+    result = await adapter.search(
+        cluster="cluster-a",
+        workload="payments/api",
+        start="2026-08-01T00:00:00Z",
+        end="2026-08-01T00:10:00Z",
+    )
+
+    data = thaw_json_value(result.data)
+    assert isinstance(data, dict)
+    assert len(json.dumps(data, separators=(",", ":")).encode("utf-8")) <= 512
+    assert _max_container_depth(data) <= 5
+    assert _max_mapping_size(data) <= 10
+    assert _container_item_count(data) <= 32
+    assert result.warnings == ("truncated",)
+
+
+def _max_container_depth(value: object, depth: int = 0) -> int:
+    if isinstance(value, Mapping):
+        return max(
+            [depth, *(_max_container_depth(item, depth + 1) for item in value.values())]
+        )
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+        return max([depth, *(_max_container_depth(item, depth + 1) for item in value)])
+    return depth
+
+
+def _max_mapping_size(value: object) -> int:
+    if isinstance(value, Mapping):
+        return max([len(value), *(_max_mapping_size(item) for item in value.values())])
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+        return max([0, *(_max_mapping_size(item) for item in value)])
+    return 0
+
+
+def _container_item_count(value: object) -> int:
+    if isinstance(value, Mapping):
+        return len(value) + sum(_container_item_count(item) for item in value.values())
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+        return len(value) + sum(_container_item_count(item) for item in value)
+    return 0

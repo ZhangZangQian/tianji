@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import cast
 
 import httpx
 
+from tianji_ops_agent.adapters._http import http_failure
 from tianji_ops_agent.adapters._safe_results import bound_strings
 from tianji_ops_agent.domain.models import ToolResult
+from tianji_ops_agent.evidence.bounds import serialized_json_size
 from tianji_ops_agent.evidence.store import EvidenceStore
 
 
@@ -24,12 +25,21 @@ class PrometheusAdapter:
         timeout: float,
         evidence_store: EvidenceStore,
         max_series: int = 100,
+        max_samples: int = 1_000,
+        max_labels: int = 1_000,
         max_value_bytes: int = 4_096,
+        max_result_bytes: int = 65_536,
     ) -> None:
         if max_series <= 0:
             raise ValueError("maximum Prometheus series must be positive")
         if max_value_bytes <= 0:
             raise ValueError("maximum Prometheus value size must be positive")
+        if max_samples <= 0:
+            raise ValueError("maximum Prometheus samples must be positive")
+        if max_labels <= 0:
+            raise ValueError("maximum Prometheus labels must be positive")
+        if max_result_bytes < serialized_json_size({"series": []}):
+            raise ValueError("maximum Prometheus result size is too small")
         if timeout <= 0:
             raise ValueError("Prometheus timeout must be positive")
         if not base_url.strip():
@@ -40,7 +50,10 @@ class PrometheusAdapter:
         self._timeout = timeout
         self._evidence_store = evidence_store
         self._max_series = max_series
+        self._max_samples = max_samples
+        self._max_labels = max_labels
         self._max_value_bytes = max_value_bytes
+        self._max_result_bytes = max_result_bytes
 
     async def query(self, *, expression: str, start: str, end: str) -> ToolResult:
         """Execute one range query while keeping credentials and raw data out of results."""
@@ -52,11 +65,11 @@ class PrometheusAdapter:
                 timeout=self._timeout,
             )
             response.raise_for_status()
-        except httpx.HTTPError:
-            return ToolResult.failed(
+        except httpx.HTTPError as exc:
+            return http_failure(
+                service="Prometheus",
                 error_code="prometheus_request_failed",
-                retryable=True,
-                summary="Prometheus query failed.",
+                error=exc,
             )
         try:
             payload = response.json()
@@ -68,7 +81,12 @@ class PrometheusAdapter:
                 summary="Prometheus returned an invalid response.",
             )
 
-        bounded_series = series[: self._max_series]
+        bounded_series, semantic_truncated = _bound_prometheus_series(
+            series,
+            max_series=self._max_series,
+            max_samples=self._max_samples,
+            max_labels=self._max_labels,
+        )
         safe_value = self._evidence_store.redact_for_agent(bounded_series)
         safe_value, value_truncated = bound_strings(
             safe_value,
@@ -76,6 +94,10 @@ class PrometheusAdapter:
         )
         if not isinstance(safe_value, list):
             raise TypeError("redacted Prometheus series must remain a list")
+        safe_value, byte_truncated = _fit_prometheus_bytes(
+            safe_value,
+            max_bytes=self._max_result_bytes,
+        )
         evidence_ref = self._evidence_store.put(
             source="prometheus",
             content=response.content,
@@ -83,7 +105,9 @@ class PrometheusAdapter:
             query={"expression": expression, "start": start, "end": end},
         )
         evidence_truncated = self._evidence_store.read_redacted(evidence_ref).truncated
-        truncated = len(series) > self._max_series or value_truncated or evidence_truncated
+        truncated = (
+            semantic_truncated or value_truncated or byte_truncated or evidence_truncated
+        )
         return ToolResult.succeeded(
             summary=f"Prometheus returned {len(safe_value)} bounded series.",
             data={"series": safe_value},
@@ -92,13 +116,108 @@ class PrometheusAdapter:
         )
 
 
-def _prometheus_series(payload: object) -> list[object]:
+def _prometheus_series(payload: object) -> list[dict[str, object]]:
     if not isinstance(payload, Mapping) or payload.get("status") != "success":
         raise ValueError("Prometheus response was not successful")
     data = payload.get("data")
     if not isinstance(data, Mapping):
         raise TypeError("Prometheus response data was missing")
+    if data.get("resultType") != "matrix":
+        raise ValueError("Prometheus range response type was invalid")
     result = data.get("result")
     if not isinstance(result, list):
         raise TypeError("Prometheus response series were missing")
-    return cast(list[object], result)
+    normalized: list[dict[str, object]] = []
+    for member in result:
+        if not isinstance(member, Mapping):
+            raise TypeError("Prometheus series member was invalid")
+        metric = _string_mapping(member.get("metric"), "Prometheus metric labels")
+        samples = member.get("values")
+        if not isinstance(samples, list):
+            raise TypeError("Prometheus samples were invalid")
+        normalized_samples = [_prometheus_sample(sample) for sample in samples]
+        normalized.append({"metric": metric, "values": normalized_samples})
+    return normalized
+
+
+def _prometheus_sample(value: object) -> list[object]:
+    if not isinstance(value, list | tuple) or len(value) != 2:
+        raise TypeError("Prometheus sample was invalid")
+    timestamp, sample_value = value
+    if not _is_scalar(timestamp) or not _is_scalar(sample_value):
+        raise TypeError("Prometheus sample values were invalid")
+    return [timestamp, sample_value]
+
+
+def _is_scalar(value: object) -> bool:
+    return isinstance(value, str | int | float) and not isinstance(value, bool)
+
+
+def _string_mapping(value: object, label: str) -> dict[str, str]:
+    if not isinstance(value, Mapping):
+        raise TypeError(f"{label} were invalid")
+    normalized: dict[str, str] = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or not isinstance(item, str):
+            raise TypeError(f"{label} were invalid")
+        normalized[key] = item
+    return normalized
+
+
+def _bound_prometheus_series(
+    series: list[dict[str, object]],
+    *,
+    max_series: int,
+    max_samples: int,
+    max_labels: int,
+) -> tuple[list[object], bool]:
+    bounded: list[object] = []
+    samples_left = max_samples
+    labels_left = max_labels
+    truncated = len(series) > max_series
+    for member in series[:max_series]:
+        metric = member["metric"]
+        samples = member["values"]
+        if not isinstance(metric, Mapping) or not isinstance(samples, list):
+            raise TypeError("normalized Prometheus member was invalid")
+        label_items = sorted(metric.items(), key=lambda item: str(item[0]))
+        selected_labels = label_items[:labels_left]
+        selected_samples = samples[:samples_left]
+        truncated = (
+            truncated
+            or len(selected_labels) < len(label_items)
+            or len(selected_samples) < len(samples)
+        )
+        bounded.append(
+            {
+                "metric": {str(key): value for key, value in selected_labels},
+                "values": selected_samples,
+            }
+        )
+        labels_left -= len(selected_labels)
+        samples_left -= len(selected_samples)
+    return bounded, truncated
+
+
+def _fit_prometheus_bytes(
+    series: list[object],
+    *,
+    max_bytes: int,
+) -> tuple[list[object], bool]:
+    truncated = False
+    while serialized_json_size({"series": series}) > max_bytes and series:
+        member = series[-1]
+        if not isinstance(member, dict):
+            series.pop()
+            truncated = True
+            continue
+        values = member.get("values")
+        metric = member.get("metric")
+        if isinstance(values, list) and values:
+            values.pop()
+        elif isinstance(metric, dict) and metric:
+            metric.pop(next(reversed(metric)))
+        else:
+            series.pop()
+        truncated = True
+    return series, truncated

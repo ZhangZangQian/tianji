@@ -1,9 +1,12 @@
 import base64
 import hashlib
+import json
+from collections.abc import Mapping, Sequence
 
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from tianji_ops_agent.domain.models import thaw_json_value
 from tianji_ops_agent.evidence.redaction import Redactor
 from tianji_ops_agent.evidence.store import (
     EvidenceStore,
@@ -121,3 +124,99 @@ def test_store_redacts_source_locator_and_query_metadata() -> None:
     assert "password" not in evidence.locator
     assert "query-secret" not in repr(evidence.query)
     assert evidence.query["authorization"] == "[REDACTED]"
+
+
+def test_store_returns_deeply_immutable_defensive_metadata_snapshots() -> None:
+    """Would fail if one reader could mutate nested metadata observed by another reader."""
+    repository = InMemoryEvidenceRepository()
+    store = EvidenceStore(repository, Redactor())
+    query: dict[str, object] = {
+        "filters": [{"namespace": "payments", "token": "original-secret"}]
+    }
+
+    evidence_ref = store.put(
+        source="kubernetes",
+        content={"status": "ready"},
+        locator="kubernetes://cluster-a/pods",
+        query=query,
+    )
+    query["filters"] = [{"token": "injected-after-put"}]
+    first = store.read_redacted(evidence_ref)
+    second = store.read_redacted(evidence_ref)
+
+    assert first.query is not second.query
+    assert "injected-after-put" not in repr(first.query)
+    filters = first.query["filters"]
+    assert isinstance(filters, Sequence)
+    with pytest.raises((AttributeError, TypeError)):
+        filters.append({"token": "injected-by-reader"})  # type: ignore[attr-defined]
+    assert "injected-by-reader" not in repr(store.read_redacted(evidence_ref).query)
+
+
+def test_store_bounds_locator_and_nested_query_metadata() -> None:
+    """Would fail if metadata bypassed byte, item, mapping-cardinality, or depth bounds."""
+    store = EvidenceStore(
+        InMemoryEvidenceRepository(),
+        Redactor(),
+        max_locator_bytes=48,
+        max_query_bytes=160,
+        max_metadata_items=12,
+        max_metadata_mapping_items=4,
+        max_metadata_depth=3,
+        max_metadata_string_bytes=24,
+    )
+    query = {
+        "authorization": "Bearer metadata-secret",
+        "large_mapping": {f"key-{index}": f"value-{index}" for index in range(100)},
+        "large_list": list(range(100)),
+        "deep": {"a": {"b": {"c": {"d": "too-deep"}}}},
+    }
+
+    evidence_ref = store.put(
+        source="prometheus",
+        content={"status": "success"},
+        locator="https://user:password@prometheus.example/" + ("path/" * 100),
+        query=query,
+    )
+    evidence = store.read_redacted(evidence_ref)
+    thawed_query = thaw_json_value(evidence.query)
+
+    assert evidence.truncated is True
+    assert len(evidence.locator.encode("utf-8")) <= 48
+    assert len(json.dumps(thawed_query, separators=(",", ":")).encode("utf-8")) <= 160
+    assert _max_container_depth(thawed_query) <= 3
+    assert _max_mapping_size(thawed_query) <= 4
+    assert _container_item_count(thawed_query) <= 12
+    assert "metadata-secret" not in repr(evidence)
+    assert "password" not in evidence.locator
+
+
+def _max_container_depth(value: object, depth: int = 0) -> int:
+    if isinstance(value, Mapping):
+        return max(
+            [depth, *(_max_container_depth(item, depth + 1) for item in value.values())]
+        )
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+        return max([depth, *(_max_container_depth(item, depth + 1) for item in value)])
+    return depth
+
+
+def _max_mapping_size(value: object) -> int:
+    if isinstance(value, Mapping):
+        return max(
+            [
+                len(value),
+                *(_max_mapping_size(item) for item in value.values()),
+            ]
+        )
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+        return max([0, *(_max_mapping_size(item) for item in value)])
+    return 0
+
+
+def _container_item_count(value: object) -> int:
+    if isinstance(value, Mapping):
+        return len(value) + sum(_container_item_count(item) for item in value.values())
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+        return len(value) + sum(_container_item_count(item) for item in value)
+    return 0

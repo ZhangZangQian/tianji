@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Mapping, Sequence
+
+from tianji_ops_agent.evidence.bounds import bound_key, bound_text
 
 
 def bound_strings(value: object, *, max_bytes: int) -> tuple[object, bool]:
@@ -11,12 +12,12 @@ def bound_strings(value: object, *, max_bytes: int) -> tuple[object, bool]:
     if max_bytes <= 0:
         raise ValueError("maximum string size must be positive")
     if isinstance(value, str):
-        return _bound_text(value, max_bytes=max_bytes)
+        return bound_text(value, max_bytes=max_bytes)
     if isinstance(value, Mapping):
         bounded: dict[str, object] = {}
         truncated = False
         for key, item in value.items():
-            safe_key, key_truncated = _bound_key(str(key), max_bytes=max_bytes)
+            safe_key, key_truncated = bound_key(str(key), max_bytes=max_bytes)
             safe_item, item_truncated = bound_strings(item, max_bytes=max_bytes)
             bounded[safe_key] = safe_item
             truncated = truncated or key_truncated or item_truncated
@@ -30,23 +31,3 @@ def bound_strings(value: object, *, max_bytes: int) -> tuple[object, bool]:
             truncated = truncated or item_truncated
         return bounded_items, truncated
     return value, False
-
-
-def _bound_text(value: str, *, max_bytes: int) -> tuple[str, bool]:
-    encoded = value.encode("utf-8")
-    if len(encoded) <= max_bytes:
-        return value, False
-    return encoded[:max_bytes].decode("utf-8", errors="ignore"), True
-
-
-def _bound_key(value: str, *, max_bytes: int) -> tuple[str, bool]:
-    encoded = value.encode("utf-8")
-    if len(encoded) <= max_bytes:
-        return value, False
-    digest = hashlib.sha256(encoded).hexdigest()[:8]
-    suffix = f"#{digest}"
-    suffix_size = len(suffix)
-    if max_bytes <= suffix_size:
-        return digest[:max_bytes], True
-    prefix = encoded[: max_bytes - suffix_size].decode("utf-8", errors="ignore")
-    return f"{prefix}{suffix}", True
