@@ -85,6 +85,21 @@ class SessionService:
         return await self.create_run(conversation_id=conversation_id, input_text=input_text)
 
     async def create_run(self, *, conversation_id: str, input_text: str) -> AgentRunRecord:
+        async with self._repositories.transaction() as repositories:
+            return await self.create_run_in_transaction(
+                repositories,
+                conversation_id=conversation_id,
+                input_text=input_text,
+            )
+
+    async def create_run_in_transaction(
+        self,
+        repositories: SessionRepositories,
+        *,
+        conversation_id: str,
+        input_text: str,
+    ) -> AgentRunRecord:
+        """Create one run using an existing transaction owned by a larger workflow."""
         safe_input = _sanitize_text(
             self._redactor,
             input_text,
@@ -97,13 +112,12 @@ class SessionService:
             event_type="input_received",
             payload={"conversation_id": conversation_id, "input_text": safe_input},
         )
-        async with self._repositories.transaction() as repositories:
-            await repositories.application_events.append(incoming)
-            await repositories.conversations.get_for_update(conversation_id)
-            await repositories.runs.add(run)
-            await repositories.conversations.update_status(
-                conversation_id, status=ConversationStatus.ACTIVE
-            )
+        await repositories.application_events.append(incoming)
+        await repositories.conversations.get_for_update(conversation_id)
+        await repositories.runs.add(run)
+        await repositories.conversations.update_status(
+            conversation_id, status=ConversationStatus.ACTIVE
+        )
         return run
 
     async def apply_agent_event(self, run_id: str, event: AgentEvent) -> AgentRunRecord:

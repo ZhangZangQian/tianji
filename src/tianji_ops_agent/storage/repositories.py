@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import secrets
 from collections.abc import AsyncIterator, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, replace
@@ -170,6 +173,61 @@ class ClusterRecord:
 
 
 @dataclass(frozen=True)
+class WebhookCredentialRecord:
+    id: str
+    organization_id: str
+    token_id: str
+    hash_algorithm: str
+    hash_iterations: int
+    salt: bytes
+    secret_hash: bytes
+    status: str
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_secret(
+        cls,
+        *,
+        organization_id: str,
+        token_id: str,
+        secret: str,
+        iterations: int = 600_000,
+        credential_id: str | None = None,
+        salt: bytes | None = None,
+    ) -> WebhookCredentialRecord:
+        if iterations <= 0:
+            raise ValueError("webhook credential iterations must be positive")
+        encoded_secret = secret.encode("utf-8")
+        credential_salt = salt or secrets.token_bytes(16)
+        secret_hash = hashlib.pbkdf2_hmac("sha256", encoded_secret, credential_salt, iterations)
+        now = _now()
+        return cls(
+            id=credential_id or _id(),
+            organization_id=organization_id,
+            token_id=token_id,
+            hash_algorithm="pbkdf2-hmac-sha256",
+            hash_iterations=iterations,
+            salt=credential_salt,
+            secret_hash=secret_hash,
+            status="active",
+            created_at=now,
+            updated_at=now,
+        )
+
+    def verify_secret(self, secret: str) -> bool:
+        if self.hash_algorithm != "pbkdf2-hmac-sha256":
+            return False
+        candidate = hashlib.pbkdf2_hmac(
+            "sha256",
+            secret.encode("utf-8"),
+            self.salt,
+            self.hash_iterations,
+        )
+        return hmac.compare_digest(candidate, self.secret_hash)
+
+
+@dataclass(frozen=True)
 class IncidentRecord:
     id: str
     organization_id: str
@@ -212,6 +270,9 @@ class IncidentRecord:
             status=status or self.status,
             updated_at=_now(),
         )
+
+    def with_conversation(self, conversation_id: str) -> IncidentRecord:
+        return replace(self, conversation_id=conversation_id, updated_at=_now())
 
 
 @dataclass(frozen=True)
@@ -416,13 +477,37 @@ class ClusterRepository(Protocol):
 
     async def get(self, cluster_id: str) -> ClusterRecord: ...
 
+    async def find_by_external_id(
+        self, organization_id: str, external_id: str
+    ) -> ClusterRecord | None: ...
+
+
+class WebhookCredentialRepository(Protocol):
+    async def add(self, credential: WebhookCredentialRecord) -> None: ...
+
+    async def find_by_token_id(self, token_id: str) -> WebhookCredentialRecord | None: ...
+
 
 class IncidentRepository(Protocol):
     async def add(self, incident: IncidentRecord) -> None: ...
 
+    async def try_add_active(self, incident: IncidentRecord) -> bool: ...
+
     async def get(self, incident_id: str) -> IncidentRecord: ...
 
     async def find_by_fingerprint(
+        self, organization_id: str, fingerprint: str
+    ) -> IncidentRecord | None: ...
+
+    async def find_active_by_fingerprint(
+        self, organization_id: str, fingerprint: str
+    ) -> IncidentRecord | None: ...
+
+    async def find_active_by_fingerprint_for_update(
+        self, organization_id: str, fingerprint: str
+    ) -> IncidentRecord | None: ...
+
+    async def find_latest_by_fingerprint(
         self, organization_id: str, fingerprint: str
     ) -> IncidentRecord | None: ...
 
@@ -485,6 +570,7 @@ class RepositoryBundle(Protocol):
     organizations: OrganizationRepository
     environments: EnvironmentRepository
     clusters: ClusterRepository
+    webhook_credentials: WebhookCredentialRepository
     conversations: ConversationRepository
     runs: RunRepository
     operations: OperationRepository
@@ -621,6 +707,49 @@ class _ClusterRepository(_PostgresRepository):
             missing=f"unknown cluster: {cluster_id}",
         )
         return _cluster(row)
+
+    async def find_by_external_id(
+        self, organization_id: str, external_id: str
+    ) -> ClusterRecord | None:
+        rows = await self._fetch_all(
+            """
+            SELECT * FROM clusters
+            WHERE organization_id = %s AND external_id = %s
+            """,
+            (_uuid(organization_id), external_id),
+        )
+        return _cluster(rows[0]) if rows else None
+
+
+class _WebhookCredentialRepository(_PostgresRepository):
+    async def add(self, credential: WebhookCredentialRecord) -> None:
+        await self._execute(
+            """
+            INSERT INTO webhook_credentials
+                (id, organization_id, token_id, hash_algorithm, hash_iterations,
+                 salt, secret_hash, status, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (
+                _uuid(credential.id),
+                _uuid(credential.organization_id),
+                credential.token_id,
+                credential.hash_algorithm,
+                credential.hash_iterations,
+                credential.salt,
+                credential.secret_hash,
+                credential.status,
+                credential.created_at,
+                credential.updated_at,
+            ),
+        )
+
+    async def find_by_token_id(self, token_id: str) -> WebhookCredentialRecord | None:
+        rows = await self._fetch_all(
+            "SELECT * FROM webhook_credentials WHERE token_id = %s",
+            (token_id,),
+        )
+        return _webhook_credential(rows[0]) if rows else None
 
 
 class _ConversationRepository(_PostgresRepository):
@@ -817,6 +946,32 @@ class _IncidentRepository(_PostgresRepository):
             ),
         )
 
+    async def try_add_active(self, incident: IncidentRecord) -> bool:
+        if incident.status != "active":
+            raise ValueError("only active incidents can use active uniqueness insertion")
+        rows = await self._fetch_all(
+            """
+            INSERT INTO incidents
+                (id, organization_id, conversation_id, fingerprint, status, payload,
+                 created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (organization_id, fingerprint) WHERE status = 'active'
+            DO NOTHING
+            RETURNING id
+            """,
+            (
+                _uuid(incident.id),
+                _uuid(incident.organization_id),
+                _uuid(incident.conversation_id) if incident.conversation_id else None,
+                incident.fingerprint,
+                incident.status,
+                _jsonb(incident.payload),
+                incident.created_at,
+                incident.updated_at,
+            ),
+        )
+        return bool(rows)
+
     async def get(self, incident_id: str) -> IncidentRecord:
         row = await self._fetch_one(
             "SELECT * FROM incidents WHERE id = %s",
@@ -828,10 +983,42 @@ class _IncidentRepository(_PostgresRepository):
     async def find_by_fingerprint(
         self, organization_id: str, fingerprint: str
     ) -> IncidentRecord | None:
+        return await self.find_latest_by_fingerprint(organization_id, fingerprint)
+
+    async def find_active_by_fingerprint(
+        self, organization_id: str, fingerprint: str
+    ) -> IncidentRecord | None:
+        rows = await self._fetch_all(
+            """
+            SELECT * FROM incidents
+            WHERE organization_id = %s AND fingerprint = %s AND status = 'active'
+            """,
+            (_uuid(organization_id), fingerprint),
+        )
+        return _incident(rows[0]) if rows else None
+
+    async def find_active_by_fingerprint_for_update(
+        self, organization_id: str, fingerprint: str
+    ) -> IncidentRecord | None:
+        rows = await self._fetch_all(
+            """
+            SELECT * FROM incidents
+            WHERE organization_id = %s AND fingerprint = %s AND status = 'active'
+            FOR UPDATE
+            """,
+            (_uuid(organization_id), fingerprint),
+        )
+        return _incident(rows[0]) if rows else None
+
+    async def find_latest_by_fingerprint(
+        self, organization_id: str, fingerprint: str
+    ) -> IncidentRecord | None:
         rows = await self._fetch_all(
             """
             SELECT * FROM incidents
             WHERE organization_id = %s AND fingerprint = %s
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
             """,
             (_uuid(organization_id), fingerprint),
         )
@@ -1408,6 +1595,9 @@ class PostgresRepositories:
         self.organizations: OrganizationRepository = _OrganizationRepository(database, connection)
         self.environments: EnvironmentRepository = _EnvironmentRepository(database, connection)
         self.clusters: ClusterRepository = _ClusterRepository(database, connection)
+        self.webhook_credentials: WebhookCredentialRepository = _WebhookCredentialRepository(
+            database, connection
+        )
         self.conversations: ConversationRepository = _ConversationRepository(database, connection)
         self.runs: RunRepository = _RunRepository(database, connection)
         self.operations: OperationRepository = _OperationRepository(database, connection)
@@ -1465,6 +1655,21 @@ def _cluster(row: DictRow) -> ClusterRecord:
         external_id=cast(str, row["external_id"]),
         name=cast(str, row["name"]),
         metadata=_mapping(row["metadata"]),
+        created_at=cast(datetime, row["created_at"]),
+        updated_at=cast(datetime, row["updated_at"]),
+    )
+
+
+def _webhook_credential(row: DictRow) -> WebhookCredentialRecord:
+    return WebhookCredentialRecord(
+        id=str(row["id"]),
+        organization_id=str(row["organization_id"]),
+        token_id=cast(str, row["token_id"]),
+        hash_algorithm=cast(str, row["hash_algorithm"]),
+        hash_iterations=cast(int, row["hash_iterations"]),
+        salt=bytes(cast(bytes, row["salt"])),
+        secret_hash=bytes(cast(bytes, row["secret_hash"])),
+        status=cast(str, row["status"]),
         created_at=cast(datetime, row["created_at"]),
         updated_at=cast(datetime, row["updated_at"]),
     )

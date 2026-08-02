@@ -10,6 +10,9 @@ class Settings(BaseSettings):
     database_url: str
     service_name: str = "tianji-ops-agent"
     model_profiles_path: Path = Path("config/model_profiles.json")
+    alertmanager_cluster_label_keys: tuple[str, ...] = ("cluster",)
+    alertmanager_volatile_label_keys: frozenset[str] = frozenset()
+    alertmanager_alert_name_label: str = "alertname"
 
 
 @lru_cache

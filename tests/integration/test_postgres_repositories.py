@@ -124,6 +124,7 @@ async def test_migrations_create_every_application_owned_aggregate_table(
         "audit_events",
         "application_events",
         "tool_call_records",
+        "webhook_credentials",
     }.issubset(set(table_names))
 
 
@@ -162,7 +163,20 @@ async def test_migrations_apply_to_a_fresh_schema(database: PostgresDatabase) ->
                 "incidents_organization_conversation_fkey",
                 "skill_assignments_organization_skill_fkey",
                 "tool_call_records_organization_cluster_fkey",
+                "webhook_credentials_organization_fkey",
             }.issubset(constraint_names)
+            index_cursor = await connection.execute(
+                """
+                SELECT indexdef
+                FROM pg_indexes
+                WHERE schemaname = %s
+                  AND indexname = 'incidents_active_organization_fingerprint_idx'
+                """,
+                (schema_name,),
+            )
+            index_row = await index_cursor.fetchone()
+            assert index_row is not None
+            assert "WHERE (status = 'active'::text)" in index_row["indexdef"]
             raise _RollbackFreshMigration
 
 
@@ -235,6 +249,84 @@ async def test_hardening_migration_upgrades_the_legacy_schema_shape(
                 row["conname"]: row["convalidated"] for row in await validation_cursor.fetchall()
             }
             assert validations and all(validations.values())
+            raise _RollbackFreshMigration
+
+
+async def test_alert_ingestion_migration_upgrades_and_reapplies_to_task10_schema(
+    database: PostgresDatabase,
+) -> None:
+    """Would fail if migration 004 could not safely upgrade the committed Task 10 schema."""
+    schema_name = f"alert_ingestion_upgrade_{uuid4().hex}"
+
+    with pytest.raises(_RollbackFreshMigration):
+        async with database.transaction() as connection:
+            await connection.execute(
+                sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema_name))
+            )
+            await connection.execute(
+                sql.SQL("SET LOCAL search_path TO {}").format(sql.Identifier(schema_name))
+            )
+            for migration_name in (
+                "001_initial.sql",
+                "002_evidence_and_audit.sql",
+                "003_task_10_hardening.sql",
+            ):
+                await connection.execute(
+                    (PROJECT_ROOT / "migrations" / migration_name).read_text(encoding="utf-8"),
+                    prepare=False,
+                )
+            organization_id = uuid4()
+            await connection.execute(
+                """
+                INSERT INTO organizations (id, slug, name)
+                VALUES (%s, %s, %s)
+                """,
+                (organization_id, f"upgrade-{uuid4().hex}", "Upgrade Organization"),
+            )
+            await connection.execute(
+                """
+                INSERT INTO incidents
+                    (id, organization_id, fingerprint, status, payload)
+                VALUES (%s, %s, %s, 'active', '{}'::jsonb)
+                """,
+                (uuid4(), organization_id, "existing-active-fingerprint"),
+            )
+            migration = (PROJECT_ROOT / "migrations" / "004_alertmanager_ingestion.sql").read_text(
+                encoding="utf-8"
+            )
+            await connection.execute(migration, prepare=False)
+            await connection.execute(migration, prepare=False)
+
+            cursor = await connection.execute(
+                """
+                SELECT
+                    to_regclass('webhook_credentials') IS NOT NULL AS credential_table,
+                    to_regclass('incidents_active_organization_fingerprint_idx') IS NOT NULL
+                        AS active_index
+                """
+            )
+            row = await cursor.fetchone()
+            assert row is not None
+            assert row["credential_table"] is True
+            assert row["active_index"] is True
+            await connection.execute(
+                """
+                INSERT INTO incidents
+                    (id, organization_id, fingerprint, status, payload)
+                VALUES (%s, %s, %s, 'resolved', '{}'::jsonb)
+                """,
+                (uuid4(), organization_id, "existing-active-fingerprint"),
+            )
+            with pytest.raises(UniqueViolation):
+                async with connection.transaction():
+                    await connection.execute(
+                        """
+                        INSERT INTO incidents
+                            (id, organization_id, fingerprint, status, payload)
+                        VALUES (%s, %s, %s, 'active', '{}'::jsonb)
+                        """,
+                        (uuid4(), organization_id, "existing-active-fingerprint"),
+                    )
             raise _RollbackFreshMigration
 
 
