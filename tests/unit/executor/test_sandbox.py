@@ -95,14 +95,27 @@ def _request(**updates: object) -> ShellRunRequest:
     return ShellRunRequest.model_validate(_request_values(**updates))
 
 
-def _assert_validation_error_omits_marker(error: ValidationError, marker: str) -> None:
-    assert marker not in str(error)
-    assert marker not in repr(error)
-    assert marker not in repr(error.errors())
-    assert marker not in error.json()
-    for argument in error.args:
-        assert marker not in str(argument)
-        assert marker not in repr(argument)
+def _assert_exception_chain_omits_marker(error: ValidationError, marker: str) -> None:
+    pending: list[BaseException] = [error]
+    visited: set[int] = set()
+    while pending:
+        current = pending.pop()
+        identity = id(current)
+        if identity in visited:
+            continue
+        visited.add(identity)
+        assert marker not in str(current)
+        assert marker not in repr(current)
+        if isinstance(current, ValidationError):
+            assert marker not in repr(current.errors())
+            assert marker not in current.json()
+        for argument in current.args:
+            assert marker not in str(argument)
+            assert marker not in repr(argument)
+        if current.__context__ is not None:
+            pending.append(current.__context__)
+        if current.__cause__ is not None:
+            pending.append(current.__cause__)
 
 
 @pytest.fixture
@@ -587,7 +600,7 @@ def test_shell_request_raw_validation_errors_never_expose_rejected_payload(
             }
             ShellRunRequest.model_validate_json(json.dumps(json_values))
 
-    _assert_validation_error_omits_marker(error.value, marker)
+    _assert_exception_chain_omits_marker(error.value, marker)
 
 
 def test_shell_request_malformed_json_error_never_exposes_rejected_payload() -> None:
@@ -601,7 +614,7 @@ def test_shell_request_malformed_json_error_never_exposes_rejected_payload() -> 
     with pytest.raises(ValidationError) as error:
         ShellRunRequest.model_validate_json(malformed)
 
-    _assert_validation_error_omits_marker(error.value, marker)
+    _assert_exception_chain_omits_marker(error.value, marker)
 
 
 @pytest.mark.parametrize(

@@ -115,13 +115,16 @@ class ShellRunInput(StrictToolInput):
     timeout_seconds: int = Field(default=60, ge=1, le=900)
 
     def __init__(self, /, **data: Any) -> None:
+        sanitized_error: ValidationError | None = None
         try:
             super().__init__(**data)
         except ValidationError as error:
-            raise sanitize_shell_validation_error(
+            sanitized_error = sanitize_shell_validation_error(
                 error,
                 model_name=type(self).__name__,
-            ) from None
+            )
+        if sanitized_error is not None:
+            raise sanitized_error
 
     @classmethod
     def model_validate_json(
@@ -134,6 +137,7 @@ class ShellRunInput(StrictToolInput):
         by_alias: bool | None = None,
         by_name: bool | None = None,
     ) -> Self:
+        sanitized_error: ValidationError | None = None
         try:
             return super().model_validate_json(
                 json_data,
@@ -144,11 +148,14 @@ class ShellRunInput(StrictToolInput):
                 by_name=by_name,
             )
         except ValidationError as error:
-            raise sanitize_shell_validation_error(
+            sanitized_error = sanitize_shell_validation_error(
                 error,
                 model_name=cls.__name__,
                 input_type="json",
-            ) from None
+            )
+        if sanitized_error is not None:
+            raise sanitized_error
+        raise RuntimeError("unreachable shell input validation state")
 
     @field_validator("command", mode="before")
     @classmethod
