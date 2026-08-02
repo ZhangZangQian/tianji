@@ -339,3 +339,92 @@ exit 0
 No Task 12 blocker remains. `.idea/` is pre-existing, untracked, untouched, and excluded from the
 commit. The required `mypy src` check is clean; the repository still has its pre-existing broad
 test-typing baseline outside Task 12.
+
+## Fix round 2 — complete streamed parallel interrupt persistence
+
+### Status
+
+DONE
+
+### Root cause and fix
+
+LangGraph 1.0.8 can emit parallel-node `updates` in separate, unordered stream chunks. The runtime
+persisted each interrupt-bearing chunk immediately, so the first partial generation could become
+approvable and resumable before sibling interrupts were known.
+
+The runtime now accumulates persisted approval interruptions until the stream completes, preserves
+each canonical lossless checkpoint namespace, coalesces exact repeats by namespace and interrupt
+ID, rejects conflicting data for the same checkpoint identity before persistence, and calls
+`request_batch` exactly once for the complete generation. It then emits all persisted
+`ApprovalNeeded` events and returns without `RunFinished`. Runtimes without an `ApprovalService`
+retain their immediate non-persisted interrupt events.
+
+Context7 documentation for `/langchain-ai/langgraph/1.0.8` was used to confirm that parallel
+updates and interrupts may arrive across separate chunks and must be collected before persisting
+the complete resume generation.
+
+### RED evidence
+
+```text
+uv run pytest \
+  tests/unit/agent/test_runtime_chat.py::test_runtime_persists_parallel_update_interrupts_as_one_complete_batch \
+  -q
+1 failed
+
+observed events: run_started, run_failed
+expected events: run_started, approval_needed, approval_needed
+cause: request_batch was invoked on the first chunk before agent.stream_completed
+```
+
+The adjacent regressions also failed before the production change: exact repeated update chunks
+created duplicate approvals, and conflicting data for one checkpoint identity reached persistence.
+The no-service immediate-emission regression passed before and after the change.
+
+### GREEN and final verification
+
+```text
+uv run pytest \
+  tests/unit/agent/test_runtime_chat.py::test_runtime_persists_parallel_update_interrupts_as_one_complete_batch \
+  tests/unit/agent/test_runtime_chat.py::test_runtime_coalesces_exact_repeated_interrupt_updates \
+  tests/unit/agent/test_runtime_chat.py::test_runtime_rejects_conflicting_repeated_checkpoint_interrupt \
+  tests/unit/agent/test_runtime_chat.py::test_runtime_without_approval_service_emits_interrupt_immediately \
+  -q
+4 passed
+
+uv run pytest tests/unit/agent/test_runtime_chat.py -q
+16 passed
+
+uv run pytest \
+  tests/unit/approvals/test_service.py \
+  tests/unit/agent/test_approval_middleware.py \
+  tests/unit/agent/test_runtime_chat.py \
+  tests/integration/api/test_approval_resume.py \
+  -q
+63 passed
+
+uv run pytest -q
+572 passed, 3 skipped in 9.35s
+
+uv run mypy src
+Success: no issues found in 51 source files
+
+uv run ruff check .
+All checks passed!
+
+uv run python -m compileall -q src tests
+exit 0
+
+git diff --check
+exit 0
+```
+
+### Fix-round files changed
+
+- `.superpowers/sdd/2026-08-01-intelligent-operations-agent-mvp/task-12-report.md`
+- `src/tianji_ops_agent/agent/runtime.py`
+- `tests/unit/agent/test_runtime_chat.py`
+
+### Fix-round concerns
+
+No Task 12 blocker remains. `.idea/` remains pre-existing, untracked, untouched, and excluded from
+the commit. The ledger was not modified.

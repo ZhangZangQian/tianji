@@ -39,6 +39,7 @@ from tianji_ops_agent.agent.middleware import ApprovalMiddleware, RedactingModel
 from tianji_ops_agent.agent.model_gateway import ModelGateway
 from tianji_ops_agent.agent.prompts import build_system_prompt
 from tianji_ops_agent.approvals.service import (
+    ApprovalBindingMismatch,
     ApprovalInterruption,
     ApprovalService,
     CheckpointBinding,
@@ -154,17 +155,39 @@ class DeepAgentRuntime:
             config = {"configurable": {"thread_id": context.run_id}}
             streaming_agent = cast(Any, agent)
             interrupted = False
+            approval_service = self._approval_service
+            pending_interruptions: dict[tuple[str, str], ApprovalInterruption] = {}
             async for chunk in streaming_agent.astream(
                 stream_input,
                 stream_mode=["messages", "updates", "custom"],
                 subgraphs=True,
                 config=config,
             ):
-                interrupt_events = await self._approval_interrupt_events(chunk, context)
-                if interrupt_events is not None:
+                interrupt_update = _approval_interrupt_update(chunk)
+                if interrupt_update is not None:
                     interrupted = True
-                    for interrupt_event in interrupt_events:
-                        yield interrupt_event
+                    namespace_path, interrupts = interrupt_update
+                    if approval_service is None:
+                        for item in interrupts:
+                            yield ApprovalNeeded(request=item.value)
+                    else:
+                        checkpoint_namespace = canonical_checkpoint_namespace(namespace_path)
+                        for item in interrupts:
+                            interruption = ApprovalInterruption(
+                                prepared=PreparedApproval.model_validate(item.value),
+                                checkpoint=CheckpointBinding(
+                                    thread_id=context.run_id,
+                                    checkpoint_namespace=checkpoint_namespace,
+                                    interrupt_id=item.id,
+                                ),
+                            )
+                            identity = (checkpoint_namespace, item.id)
+                            existing = pending_interruptions.get(identity)
+                            if existing is not None and existing != interruption:
+                                raise ApprovalBindingMismatch(
+                                    "checkpoint interrupt repeated with conflicting approval data"
+                                )
+                            pending_interruptions.setdefault(identity, interruption)
                     continue
                 for translated_event in self._translate_chunk(
                     chunk,
@@ -174,6 +197,21 @@ class DeepAgentRuntime:
                     evidence,
                 ):
                     yield translated_event
+            if approval_service is not None and pending_interruptions:
+                approvals = await approval_service.request_batch(
+                    tuple(pending_interruptions.values()),
+                    run_id=context.run_id,
+                    operation_id=context.operation_id,
+                )
+                for approval in approvals:
+                    yield ApprovalNeeded(
+                        request={
+                            "approval_id": approval.id,
+                            "status": approval.status,
+                            **approval.request_payload,
+                        },
+                        persisted=True,
+                    )
             if interrupted:
                 return
             tracker.check()
@@ -214,48 +252,6 @@ class DeepAgentRuntime:
                 )
             )
         return tuple(middleware)
-
-    async def _approval_interrupt_events(
-        self,
-        chunk: object,
-        context: RunContext,
-    ) -> list[ApprovalNeeded] | None:
-        if not isinstance(chunk, tuple) or len(chunk) != 3:
-            return None
-        namespace, stream_mode, data = chunk
-        if stream_mode != "updates" or not isinstance(data, Mapping) or "__interrupt__" not in data:
-            return None
-        interrupts = _interrupt_sequence(data["__interrupt__"])
-        if self._approval_service is None:
-            return [ApprovalNeeded(request=item.value) for item in interrupts]
-        namespace_path = namespace if isinstance(namespace, tuple) else ()
-        interruptions = tuple(
-            ApprovalInterruption(
-                prepared=PreparedApproval.model_validate(item.value),
-                checkpoint=CheckpointBinding(
-                    thread_id=context.run_id,
-                    checkpoint_namespace=canonical_checkpoint_namespace(namespace_path),
-                    interrupt_id=item.id,
-                ),
-            )
-            for item in interrupts
-        )
-        approvals = await self._approval_service.request_batch(
-            interruptions,
-            run_id=context.run_id,
-            operation_id=context.operation_id,
-        )
-        return [
-            ApprovalNeeded(
-                request={
-                    "approval_id": approval.id,
-                    "status": approval.status,
-                    **approval.request_payload,
-                },
-                persisted=True,
-            )
-            for approval in approvals
-        ]
 
     def _translate_chunk(
         self,
@@ -470,6 +466,18 @@ def _interrupt_sequence(value: object) -> tuple[Interrupt, ...]:
             raise TypeError("LangGraph interrupt update contained an invalid item")
         return interrupts
     raise TypeError("LangGraph interrupt update did not contain interrupts")
+
+
+def _approval_interrupt_update(
+    chunk: object,
+) -> tuple[tuple[str, ...], tuple[Interrupt, ...]] | None:
+    if not isinstance(chunk, tuple) or len(chunk) != 3:
+        return None
+    namespace, stream_mode, data = chunk
+    if stream_mode != "updates" or not isinstance(data, Mapping) or "__interrupt__" not in data:
+        return None
+    namespace_path = namespace if isinstance(namespace, tuple) else ()
+    return namespace_path, _interrupt_sequence(data["__interrupt__"])
 
 
 def _skill_backend(skill_roots: Sequence[Path]) -> BackendProtocol:

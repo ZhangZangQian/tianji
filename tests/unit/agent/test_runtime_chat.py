@@ -505,10 +505,67 @@ class _InterruptingAgent:
         )
 
 
+class _ParallelInterruptingAgent:
+    def __init__(
+        self,
+        prepared: PreparedApproval,
+        *,
+        namespace: tuple[str, ...],
+    ) -> None:
+        self.prepared = prepared
+        self.namespace = namespace
+        self.stream_completed = False
+
+    async def astream(self, *args: object, **kwargs: object) -> AsyncIterator[object]:
+        del args, kwargs
+        for interrupt_id in ("interrupt-parallel-1", "interrupt-parallel-2"):
+            yield (
+                self.namespace,
+                "updates",
+                {
+                    "__interrupt__": (
+                        Interrupt(
+                            self.prepared.model_dump(mode="json"),
+                            id=interrupt_id,
+                        ),
+                    )
+                },
+            )
+        self.stream_completed = True
+
+
+class _SequencedInterruptingAgent:
+    def __init__(
+        self,
+        interruptions: Sequence[tuple[str, PreparedApproval]],
+        *,
+        namespace: tuple[str, ...],
+    ) -> None:
+        self.interruptions = interruptions
+        self.namespace = namespace
+
+    async def astream(self, *args: object, **kwargs: object) -> AsyncIterator[object]:
+        del args, kwargs
+        for interrupt_id, prepared in self.interruptions:
+            yield (
+                self.namespace,
+                "updates",
+                {
+                    "__interrupt__": (
+                        Interrupt(
+                            prepared.model_dump(mode="json"),
+                            id=interrupt_id,
+                        ),
+                    )
+                },
+            )
+
+
 class _RuntimeApprovalService:
     def __init__(self, prepared: PreparedApproval) -> None:
         self.prepared = prepared
         self.calls: list[tuple[str, str | None, CheckpointBinding]] = []
+        self.batch_calls: list[tuple[ApprovalInterruption, ...]] = []
 
     def prepare(self, request: object) -> PreparedApproval:
         del request
@@ -523,14 +580,15 @@ class _RuntimeApprovalService:
         **kwargs: object,
     ) -> tuple[ApprovalRecord, ...]:
         del kwargs
+        self.batch_calls.append(tuple(interruptions))
         records: list[ApprovalRecord] = []
-        for interruption in interruptions:
+        for index, interruption in enumerate(interruptions):
             assert interruption.prepared == self.prepared
             checkpoint = interruption.checkpoint
             self.calls.append((run_id, operation_id, checkpoint))
             records.append(
                 ApprovalRecord.new(
-                    approval_id="00000000-0000-0000-0000-000000000040",
+                    approval_id=f"00000000-0000-0000-0000-{40 + index:012d}",
                     run_id=run_id,
                     operation_id=operation_id,
                     organization_id=self.prepared.organization_id,
@@ -543,6 +601,213 @@ class _RuntimeApprovalService:
                 )
             )
         return tuple(records)
+
+
+async def test_runtime_persists_parallel_update_interrupts_as_one_complete_batch(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """Would fail if an unordered partial update chunk created a resumable generation early."""
+    prepared = PreparedApproval(
+        request_hash="a" * 64,
+        organization_id="org-1",
+        expires_at=datetime(2026, 8, 2, 12, 10, tzinfo=UTC),
+        public_payload={
+            "call_id": "call-parallel",
+            "tool_name": "resource_change",
+            "rule_id": "test.require_approval",
+        },
+    )
+    namespace = ("parent|node:task-1", "子图:并行|2")
+    agent = _ParallelInterruptingAgent(prepared, namespace=namespace)
+
+    class _CompleteBatchApprovalService(_RuntimeApprovalService):
+        async def request_batch(
+            self,
+            interruptions: Sequence[ApprovalInterruption],
+            *,
+            run_id: str,
+            operation_id: str | None,
+            **kwargs: object,
+        ) -> tuple[ApprovalRecord, ...]:
+            assert agent.stream_completed
+            return await super().request_batch(
+                interruptions,
+                run_id=run_id,
+                operation_id=operation_id,
+                **kwargs,
+            )
+
+    approvals = _CompleteBatchApprovalService(prepared)
+    monkeypatch.setattr(
+        "tianji_ops_agent.agent.runtime.create_deep_agent",
+        lambda **_: agent,
+    )
+    runtime = DeepAgentRuntime(
+        model_gateway=FakeModelGateway(CapturingChatModel(responses=iter(()))),
+        skill_registry=SkillRegistry(tmp_path),
+        tool_provider=lambda _: (),
+        checkpointer=True,
+        approval_service=cast(Any, approvals),
+    )
+    context = replace(
+        _run_context("00000000-0000-0000-0000-000000000020"),
+        operation=OperationSnapshot(
+            tool_name="resource_change",
+            status=OperationStatus.INVESTIGATING,
+        ),
+        operation_id="00000000-0000-0000-0000-000000000030",
+    )
+
+    events = [event async for event in runtime.run(context, TextInput(text="delete two APIs"))]
+
+    assert [event.type for event in events] == [
+        "run_started",
+        "approval_needed",
+        "approval_needed",
+    ]
+    assert len(approvals.batch_calls) == 1
+    persisted_batch = approvals.batch_calls[0]
+    assert [item.checkpoint.interrupt_id for item in persisted_batch] == [
+        "interrupt-parallel-1",
+        "interrupt-parallel-2",
+    ]
+    expected_namespace = json.dumps(
+        {"path": list(namespace), "version": 1},
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    assert {
+        item.checkpoint.checkpoint_namespace for item in persisted_batch
+    } == {expected_namespace}
+
+
+async def test_runtime_coalesces_exact_repeated_interrupt_updates(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """Would fail if replayed update chunks duplicated one checkpoint interruption."""
+    prepared = PreparedApproval(
+        request_hash="a" * 64,
+        organization_id="org-1",
+        expires_at=datetime(2026, 8, 2, 12, 10, tzinfo=UTC),
+        public_payload={"call_id": "call-repeated", "tool_name": "resource_change"},
+    )
+    namespace = ("parallel",)
+    agent = _SequencedInterruptingAgent(
+        (
+            ("interrupt-repeated", prepared),
+            ("interrupt-repeated", prepared),
+        ),
+        namespace=namespace,
+    )
+    approvals = _RuntimeApprovalService(prepared)
+    monkeypatch.setattr(
+        "tianji_ops_agent.agent.runtime.create_deep_agent",
+        lambda **_: agent,
+    )
+    runtime = DeepAgentRuntime(
+        model_gateway=FakeModelGateway(CapturingChatModel(responses=iter(()))),
+        skill_registry=SkillRegistry(tmp_path),
+        tool_provider=lambda _: (),
+        checkpointer=True,
+        approval_service=cast(Any, approvals),
+    )
+
+    events = [
+        event
+        async for event in runtime.run(
+            _run_context("00000000-0000-0000-0000-000000000020"),
+            TextInput(text="delete one API"),
+        )
+    ]
+
+    assert [event.type for event in events] == ["run_started", "approval_needed"]
+    assert len(approvals.batch_calls) == 1
+    assert len(approvals.batch_calls[0]) == 1
+
+
+async def test_runtime_rejects_conflicting_repeated_checkpoint_interrupt(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """Would fail if one checkpoint identity could persist two different requests."""
+    first = PreparedApproval(
+        request_hash="a" * 64,
+        organization_id="org-1",
+        expires_at=datetime(2026, 8, 2, 12, 10, tzinfo=UTC),
+        public_payload={"call_id": "call-first", "tool_name": "resource_change"},
+    )
+    conflicting = first.model_copy(
+        update={
+            "request_hash": "b" * 64,
+            "public_payload": {"call_id": "call-conflict", "tool_name": "resource_change"},
+        }
+    )
+    agent = _SequencedInterruptingAgent(
+        (
+            ("interrupt-conflict", first),
+            ("interrupt-conflict", conflicting),
+        ),
+        namespace=("parallel",),
+    )
+    approvals = _RuntimeApprovalService(first)
+    monkeypatch.setattr(
+        "tianji_ops_agent.agent.runtime.create_deep_agent",
+        lambda **_: agent,
+    )
+    runtime = DeepAgentRuntime(
+        model_gateway=FakeModelGateway(CapturingChatModel(responses=iter(()))),
+        skill_registry=SkillRegistry(tmp_path),
+        tool_provider=lambda _: (),
+        checkpointer=True,
+        approval_service=cast(Any, approvals),
+    )
+
+    events = [
+        event
+        async for event in runtime.run(
+            _run_context("00000000-0000-0000-0000-000000000020"),
+            TextInput(text="delete one API"),
+        )
+    ]
+
+    assert [event.type for event in events] == ["run_started", "run_failed"]
+    assert approvals.batch_calls == []
+
+
+async def test_runtime_without_approval_service_emits_interrupt_immediately(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """Would fail if non-persisting callers had to wait for the full update stream."""
+    prepared = PreparedApproval(
+        request_hash="a" * 64,
+        organization_id="org-1",
+        expires_at=datetime(2026, 8, 2, 12, 10, tzinfo=UTC),
+        public_payload={"call_id": "call-immediate", "tool_name": "resource_change"},
+    )
+    agent = _ParallelInterruptingAgent(prepared, namespace=("parallel",))
+    monkeypatch.setattr(
+        "tianji_ops_agent.agent.runtime.create_deep_agent",
+        lambda **_: agent,
+    )
+    runtime = DeepAgentRuntime(
+        model_gateway=FakeModelGateway(CapturingChatModel(responses=iter(()))),
+        skill_registry=SkillRegistry(tmp_path),
+        tool_provider=lambda _: (),
+        checkpointer=True,
+    )
+    events = runtime.run(
+        _run_context("00000000-0000-0000-0000-000000000020"),
+        TextInput(text="delete one API"),
+    )
+
+    assert (await anext(events)).type == "run_started"
+    assert (await anext(events)).type == "approval_needed"
+    assert agent.stream_completed is False
+    await events.aclose()
 
 
 async def test_runtime_persists_exact_interrupt_binding_and_stops_without_finish(
