@@ -26,6 +26,13 @@ class _Input(BaseModel):
     name: str
 
 
+class _MutationInput(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    idempotency_key: str | None = None
+
+
 class _ApprovalPolicy:
     def decide(self, context: PolicyContext) -> PolicyDecision:
         del context
@@ -91,6 +98,7 @@ async def test_gateway_executes_only_with_grant_for_exact_current_approval_reque
         approval_id="approval-1",
         request_hash="a" * 64,
         request=pending,
+        execution_key="approval-execution-1",
     )
     completed = await gateway.execute(call, approval_grant=grant)
     changed = await gateway.execute(_call(name="api-v2"), approval_grant=grant)
@@ -98,3 +106,40 @@ async def test_gateway_executes_only_with_grant_for_exact_current_approval_reque
     assert isinstance(completed, ToolResult) and completed.status == "success"
     assert isinstance(changed, ApprovalRequest)
     assert invocations == [{"name": "api"}]
+
+
+async def test_gateway_carries_stable_approval_execution_key_into_mutation() -> None:
+    """Would fail if a resumed mutation used an agent-supplied rather than durable replay key."""
+    invocations: list[Mapping[str, object]] = []
+
+    async def implementation(arguments: BaseModel) -> ToolResult:
+        invocations.append(arguments.model_dump(mode="json"))
+        return ToolResult.succeeded(summary="executed")
+
+    registry = ToolRegistry()
+    registry.register(
+        ToolSpec(
+            name="resource_change",
+            input_model=_MutationInput,
+            capability="change",
+            default_risk=RiskLevel.MEDIUM,
+            reversible=True,
+            supports_dry_run=True,
+        ),
+        implementation=implementation,
+    )
+    gateway = ToolGateway(registry, _ApprovalPolicy(), _AuditSink())
+    call = _call().model_copy(update={"arguments": {"name": "api", "idempotency_key": "agent-key"}})
+    pending = await gateway.execute(call)
+    assert isinstance(pending, ApprovalRequest)
+    grant = ApprovalGrant(
+        approval_id="approval-1",
+        request_hash="a" * 64,
+        request=pending,
+        execution_key="approval-execution-1",
+    )
+
+    completed = await gateway.execute(call, approval_grant=grant)
+
+    assert isinstance(completed, ToolResult) and completed.status == "success"
+    assert invocations == [{"name": "api", "idempotency_key": "approval-execution-1"}]

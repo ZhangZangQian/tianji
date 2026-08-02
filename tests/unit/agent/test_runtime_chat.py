@@ -1,3 +1,4 @@
+import json
 from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -16,7 +17,11 @@ from tianji_ops_agent.agent.events import ApprovalNeeded
 from tianji_ops_agent.agent.model_gateway import ModelGateway
 from tianji_ops_agent.agent.prompts import build_system_prompt
 from tianji_ops_agent.agent.runtime import DeepAgentRuntime, RunContext, TextInput
-from tianji_ops_agent.approvals.service import CheckpointBinding, PreparedApproval
+from tianji_ops_agent.approvals.service import (
+    ApprovalInterruption,
+    CheckpointBinding,
+    PreparedApproval,
+)
 from tianji_ops_agent.domain.states import OperationSnapshot, OperationStatus
 from tianji_ops_agent.skills.registry import SkillRegistry
 from tianji_ops_agent.storage.repositories import ApprovalRecord
@@ -475,13 +480,19 @@ def test_operation_prompt_requires_evidence_based_final_contract() -> None:
 
 
 class _InterruptingAgent:
-    def __init__(self, prepared: PreparedApproval) -> None:
+    def __init__(
+        self,
+        prepared: PreparedApproval,
+        *,
+        namespace: tuple[str, ...] = (),
+    ) -> None:
         self.prepared = prepared
+        self.namespace = namespace
 
     async def astream(self, *args: object, **kwargs: object) -> AsyncIterator[object]:
         del args, kwargs
         yield (
-            (),
+            self.namespace,
             "updates",
             {
                 "__interrupt__": (
@@ -503,30 +514,35 @@ class _RuntimeApprovalService:
         del request
         return self.prepared
 
-    async def request(
+    async def request_batch(
         self,
-        prepared: PreparedApproval,
+        interruptions: Sequence[ApprovalInterruption],
         *,
         run_id: str,
         operation_id: str | None,
-        checkpoint: CheckpointBinding,
         **kwargs: object,
-    ) -> ApprovalRecord:
+    ) -> tuple[ApprovalRecord, ...]:
         del kwargs
-        assert prepared == self.prepared
-        self.calls.append((run_id, operation_id, checkpoint))
-        return ApprovalRecord.new(
-            approval_id="00000000-0000-0000-0000-000000000040",
-            run_id=run_id,
-            operation_id=operation_id,
-            organization_id=prepared.organization_id,
-            request_hash=prepared.request_hash,
-            request_payload=prepared.public_payload,
-            expires_at=prepared.expires_at,
-            checkpoint_thread_id=checkpoint.thread_id,
-            checkpoint_namespace=checkpoint.checkpoint_namespace,
-            interrupt_id=checkpoint.interrupt_id,
-        )
+        records: list[ApprovalRecord] = []
+        for interruption in interruptions:
+            assert interruption.prepared == self.prepared
+            checkpoint = interruption.checkpoint
+            self.calls.append((run_id, operation_id, checkpoint))
+            records.append(
+                ApprovalRecord.new(
+                    approval_id="00000000-0000-0000-0000-000000000040",
+                    run_id=run_id,
+                    operation_id=operation_id,
+                    organization_id=self.prepared.organization_id,
+                    request_hash=self.prepared.request_hash,
+                    request_payload=self.prepared.public_payload,
+                    expires_at=self.prepared.expires_at,
+                    checkpoint_thread_id=checkpoint.thread_id,
+                    checkpoint_namespace=checkpoint.checkpoint_namespace,
+                    interrupt_id=checkpoint.interrupt_id,
+                )
+            )
+        return tuple(records)
 
 
 async def test_runtime_persists_exact_interrupt_binding_and_stops_without_finish(
@@ -591,3 +607,53 @@ async def test_runtime_persists_exact_interrupt_binding_and_stops_without_finish
     public_request = cast(Mapping[str, object], approval_event.request)
     assert public_request["approval_id"] == "00000000-0000-0000-0000-000000000040"
     assert any(getattr(item, "name", None) == "tianji_approval" for item in captured_middleware)
+
+
+async def test_runtime_persists_lossless_nested_checkpoint_namespace(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """Would fail if nested, Unicode, or delimiter-bearing namespace segments were discarded."""
+    prepared = PreparedApproval(
+        request_hash="a" * 64,
+        organization_id="org-1",
+        expires_at=datetime(2026, 8, 2, 12, 10, tzinfo=UTC),
+        public_payload={
+            "call_id": "call-1",
+            "tool_name": "resource_change",
+            "rule_id": "test.require_approval",
+        },
+    )
+    approvals = _RuntimeApprovalService(prepared)
+    namespace = ("parent|node:task-1", "子图:任务|2")
+
+    monkeypatch.setattr(
+        "tianji_ops_agent.agent.runtime.create_deep_agent",
+        lambda **_: _InterruptingAgent(prepared, namespace=namespace),
+    )
+    runtime = DeepAgentRuntime(
+        model_gateway=FakeModelGateway(CapturingChatModel(responses=iter(()))),
+        skill_registry=SkillRegistry(tmp_path),
+        tool_provider=lambda _: (),
+        checkpointer=True,
+        approval_service=cast(Any, approvals),
+    )
+    context = replace(
+        _run_context("00000000-0000-0000-0000-000000000020"),
+        operation=OperationSnapshot(
+            tool_name="resource_change",
+            status=OperationStatus.INVESTIGATING,
+        ),
+        operation_id="00000000-0000-0000-0000-000000000030",
+    )
+
+    events = [event async for event in runtime.run(context, TextInput(text="delete api"))]
+
+    assert [event.type for event in events] == ["run_started", "approval_needed"]
+    expected_namespace = json.dumps(
+        {"path": list(namespace), "version": 1},
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    assert approvals.calls[0][2].checkpoint_namespace == expected_namespace

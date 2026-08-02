@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
@@ -40,7 +41,7 @@ from tianji_ops_agent.sessions.repository import (
     ConversationRecord,
     OperationRecord,
 )
-from tianji_ops_agent.storage.repositories import ApprovalRecord
+from tianji_ops_agent.storage.repositories import ApprovalGenerationRecord, ApprovalRecord
 
 ORG_ID = "00000000-0000-0000-0000-000000000001"
 OTHER_ORG_ID = "00000000-0000-0000-0000-000000000002"
@@ -49,6 +50,9 @@ RUN_ID = "00000000-0000-0000-0000-000000000020"
 OTHER_RUN_ID = "00000000-0000-0000-0000-000000000021"
 OPERATION_ID = "00000000-0000-0000-0000-000000000030"
 OTHER_OPERATION_ID = "00000000-0000-0000-0000-000000000031"
+APPROVER_ROLES = frozenset(
+    {"operator", "environment:prod", "cluster:cluster-a", "namespace:payments"}
+)
 
 
 def _approval_request(
@@ -214,19 +218,54 @@ class _ApprovalRepository:
             None,
         )
 
-    async def has_pending_for_run(
+    async def for_generation(
         self,
-        run_id: str,
+        generation_id: str,
         *,
-        excluding_approval_id: str,
-    ) -> bool:
-        return any(
-            item.run_id == run_id and item.id != excluding_approval_id and item.status == "pending"
-            for item in self.records.values()
-        )
+        for_update: bool = False,
+    ) -> tuple[ApprovalRecord, ...]:
+        del for_update
+        return tuple(item for item in self.records.values() if item.generation_id == generation_id)
 
     async def update(self, approval: ApprovalRecord) -> None:
         self.records[approval.id] = approval
+
+
+class _ApprovalGenerationRepository:
+    def __init__(self, records: dict[str, ApprovalGenerationRecord]) -> None:
+        self.records = records
+        self.next_order = 1
+
+    async def add(self, generation: ApprovalGenerationRecord) -> ApprovalGenerationRecord:
+        stored = replace(generation, generation_order=self.next_order)
+        self.next_order += 1
+        self.records[stored.id] = stored
+        return stored
+
+    async def get(self, generation_id: str) -> ApprovalGenerationRecord:
+        return self.records[generation_id]
+
+    async def get_for_update(self, generation_id: str) -> ApprovalGenerationRecord:
+        return self.records[generation_id]
+
+    async def find_pending(
+        self,
+        checkpoint_thread_id: str,
+        checkpoint_namespace: str,
+    ) -> ApprovalGenerationRecord | None:
+        return next(
+            (
+                item
+                for item in reversed(tuple(self.records.values()))
+                if item.checkpoint_thread_id == checkpoint_thread_id
+                and item.checkpoint_namespace == checkpoint_namespace
+                and item.status == "pending"
+            ),
+            None,
+        )
+
+    async def update(self, generation: ApprovalGenerationRecord) -> None:
+        self.records[generation.id] = generation
 
 
 class _MemoryRepositories:
@@ -267,6 +306,7 @@ class _MemoryRepositories:
         self.runs = _RunRepository({run.id: run})
         self.operations = _OperationRepository({operation.id: operation})
         self.application_events = _ApplicationEventRepository([])
+        self.approval_generations = _ApprovalGenerationRepository({})
         self.approvals = _ApprovalRepository({})
         self._transaction_lock = asyncio.Lock()
         self._resume_lock = asyncio.Lock()
@@ -280,6 +320,7 @@ class _MemoryRepositories:
                     self.runs.records,
                     self.operations.records,
                     self.application_events.records,
+                    self.approval_generations.records,
                     self.approvals.records,
                 )
             )
@@ -291,6 +332,7 @@ class _MemoryRepositories:
                     self.runs.records,
                     self.operations.records,
                     self.application_events.records,
+                    self.approval_generations.records,
                     self.approvals.records,
                 ) = snapshot
                 raise
@@ -304,14 +346,18 @@ class _MemoryRepositories:
 
 class _CapturingResumer:
     def __init__(self) -> None:
-        self.calls: list[tuple[CheckpointBinding, ApprovalDecision]] = []
+        self.calls: list[tuple[CheckpointBinding, Mapping[str, ApprovalDecision]]] = []
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
         self.block = False
         self.cancel = False
 
-    async def resume(self, binding: CheckpointBinding, decision: ApprovalDecision) -> None:
-        self.calls.append((binding, decision))
+    async def resume(
+        self,
+        binding: CheckpointBinding,
+        decisions: Mapping[str, ApprovalDecision],
+    ) -> None:
+        self.calls.append((binding, decisions))
         self.entered.set()
         if self.cancel:
             raise asyncio.CancelledError
@@ -402,11 +448,11 @@ async def test_request_persists_approval_needed_once_atomically(
     assert [event.event_type for event in events] == ["approval_needed"]
 
 
-async def test_decided_checkpoint_replay_returns_same_unchanged_approval(
+async def test_decided_checkpoint_replay_creates_fresh_generation(
     approval_service: ApprovalService,
     repositories: _MemoryRepositories,
 ) -> None:
-    """Would fail if an unchanged replay created a new generation after decision."""
+    """Would fail if a consumed generation were reused for a later identical interrupt."""
     request = _approval_request()
     approval = await _request(approval_service, request)
     await approval_service.decide(
@@ -414,18 +460,20 @@ async def test_decided_checkpoint_replay_returns_same_unchanged_approval(
         actor=Actor(
             id="approver-1",
             organization_id=ORG_ID,
-            roles=frozenset({"operator"}),
+            roles=APPROVER_ROLES,
         ),
         approved=True,
     )
 
     replayed = await _request(approval_service, request)
 
-    assert replayed.id == approval.id
-    assert len(repositories.approvals.records) == 1
+    assert replayed.id != approval.id
+    assert replayed.generation_id != approval.generation_id
+    assert len(repositories.approvals.records) == 2
     assert [event.event_type for event in repositories.application_events.records] == [
         "approval_needed",
         "run_resumed",
+        "approval_needed",
     ]
 
 
@@ -436,7 +484,7 @@ async def test_changed_call_context_invalidates_approval_and_new_interrupt_gets_
     approval = await _request(approval_service)
     await approval_service.decide(
         approval.id,
-        actor=Actor(id="approver-1", organization_id=ORG_ID, roles=frozenset({"operator"})),
+        actor=Actor(id="approver-1", organization_id=ORG_ID, roles=APPROVER_ROLES),
         approved=True,
         expected_run_id=RUN_ID,
         expected_operation_id=OPERATION_ID,
@@ -507,7 +555,7 @@ async def test_each_bound_context_dimension_is_immutable(
     approval = await _request(approval_service, request)
     await approval_service.decide(
         approval.id,
-        actor=Actor(id="approver-1", organization_id=ORG_ID, roles=frozenset({"operator"})),
+        actor=Actor(id="approver-1", organization_id=ORG_ID, roles=APPROVER_ROLES),
         approved=True,
     )
 
@@ -522,7 +570,7 @@ async def test_changed_expiry_invalidates_approval(
     approval = await _request(approval_service, request)
     await approval_service.decide(
         approval.id,
-        actor=Actor(id="approver-1", organization_id=ORG_ID, roles=frozenset({"operator"})),
+        actor=Actor(id="approver-1", organization_id=ORG_ID, roles=APPROVER_ROLES),
         approved=True,
     )
 
@@ -532,6 +580,36 @@ async def test_changed_expiry_invalidates_approval(
         request,
         expires_at=approval.expires_at + timedelta(seconds=1),
     )
+
+
+async def test_completed_approval_cannot_validate_or_issue_another_grant(
+    approval_service: ApprovalService,
+) -> None:
+    """Would fail if a consumed generation could authorize a later identical execution."""
+    request = _approval_request()
+    approval = await _request(approval_service, request)
+    await approval_service.decide(
+        approval.id,
+        actor=Actor(id="approver-1", organization_id=ORG_ID, roles=APPROVER_ROLES),
+        approved=True,
+    )
+
+    assert not await approval_service.is_valid_for(
+        approval.id,
+        request,
+        expected_run_id=RUN_ID,
+        expected_operation_id=OPERATION_ID,
+        checkpoint=_binding(),
+        expires_at=approval.expires_at,
+    )
+    with pytest.raises(ApprovalBindingMismatch):
+        await approval_service.grant_for(
+            approval.id,
+            request,
+            expected_run_id=RUN_ID,
+            expected_operation_id=OPERATION_ID,
+            checkpoint=_binding(),
+        )
 
 
 async def test_approval_decision_resumes_exact_checkpoint_and_persists_run_resumed(
@@ -544,7 +622,7 @@ async def test_approval_decision_resumes_exact_checkpoint_and_persists_run_resum
 
     decided = await approval_service.decide(
         approval.id,
-        actor=Actor(id="approver-1", organization_id=ORG_ID, roles=frozenset({"operator"})),
+        actor=Actor(id="approver-1", organization_id=ORG_ID, roles=APPROVER_ROLES),
         approved=True,
         expected_run_id=RUN_ID,
         expected_operation_id=OPERATION_ID,
@@ -557,7 +635,8 @@ async def test_approval_decision_resumes_exact_checkpoint_and_persists_run_resum
         "run_resumed",
     ]
     assert len(resumer.calls) == 1
-    binding, decision = resumer.calls[0]
+    binding, decisions = resumer.calls[0]
+    decision = decisions[_binding().interrupt_id]
     assert binding == _binding()
     assert decision.approval_id == approval.id
     assert decision.approved is True
@@ -572,7 +651,7 @@ async def test_rejection_resumes_with_structured_denied_tool_result(
     approval = await _request(approval_service, request)
     await approval_service.decide(
         approval.id,
-        actor=Actor(id="approver-1", organization_id=ORG_ID, roles=frozenset({"operator"})),
+        actor=Actor(id="approver-1", organization_id=ORG_ID, roles=APPROVER_ROLES),
         approved=False,
         reason="change window closed",
     )
@@ -583,7 +662,7 @@ async def test_rejection_resumes_with_structured_denied_tool_result(
     assert denied.error_code == "approval_rejected"
     assert denied.retryable is False
     assert denied.data["approval_id"] == approval.id
-    assert resumer.calls[0][1].approved is False
+    assert resumer.calls[0][1][_binding().interrupt_id].approved is False
 
 
 async def test_expired_approval_fails_closed_without_resume(
@@ -608,7 +687,7 @@ async def test_expired_approval_fails_closed_without_resume(
     with pytest.raises(ApprovalExpired):
         await service.decide(
             approval.id,
-            actor=Actor(id="approver-1", organization_id=ORG_ID, roles=frozenset({"operator"})),
+            actor=Actor(id="approver-1", organization_id=ORG_ID, roles=APPROVER_ROLES),
             approved=True,
         )
 
@@ -621,9 +700,10 @@ async def test_expired_approval_fails_closed_without_resume(
     "actor",
     [
         Actor(id="viewer-1", organization_id=ORG_ID, roles=frozenset({"viewer"})),
-        Actor(id="operator-2", organization_id=OTHER_ORG_ID, roles=frozenset({"operator"})),
+        Actor(id="operator-1", organization_id=ORG_ID, roles=frozenset({"operator"})),
+        Actor(id="operator-2", organization_id=OTHER_ORG_ID, roles=APPROVER_ROLES),
     ],
-    ids=["role", "organization"],
+    ids=["role", "missing-scope-claims", "organization"],
 )
 async def test_unauthorized_approver_fails_closed(
     approval_service: ApprovalService,
@@ -639,6 +719,46 @@ async def test_unauthorized_approver_fails_closed(
     assert resumer.calls == []
 
 
+@pytest.mark.parametrize(
+    "roles",
+    [
+        frozenset(
+            {
+                "operator",
+                "environment:prod",
+                "cluster:cluster-b",
+                "namespace:payments",
+            }
+        ),
+        frozenset(
+            {
+                "operator",
+                "environment:prod",
+                "cluster:cluster-a",
+                "namespace:orders",
+            }
+        ),
+    ],
+    ids=["cluster", "namespace"],
+)
+async def test_approver_scope_claims_fail_closed_outside_target(
+    approval_service: ApprovalService,
+    resumer: _CapturingResumer,
+    roles: frozenset[str],
+) -> None:
+    """Would fail if a generic same-org role could approve a different target scope."""
+    approval = await _request(approval_service)
+
+    with pytest.raises(ApprovalUnauthorized):
+        await approval_service.decide(
+            approval.id,
+            actor=Actor(id="approver-1", organization_id=ORG_ID, roles=roles),
+            approved=True,
+        )
+
+    assert resumer.calls == []
+
+
 @pytest.mark.parametrize("second_decision", [True, False], ids=["same", "conflicting"])
 async def test_duplicate_decisions_fail_closed_and_never_resume_twice(
     approval_service: ApprovalService,
@@ -647,7 +767,7 @@ async def test_duplicate_decisions_fail_closed_and_never_resume_twice(
 ) -> None:
     """Would fail if replay could invoke an approved action twice or overwrite a decision."""
     approval = await _request(approval_service)
-    actor = Actor(id="approver-1", organization_id=ORG_ID, roles=frozenset({"operator"}))
+    actor = Actor(id="approver-1", organization_id=ORG_ID, roles=APPROVER_ROLES)
     await approval_service.decide(approval.id, actor=actor, approved=True)
 
     with pytest.raises(ApprovalAlreadyDecided):
@@ -673,7 +793,7 @@ async def test_wrong_run_or_operation_binding_fails_closed(
     with pytest.raises(ApprovalBindingMismatch):
         await approval_service.decide(
             approval.id,
-            actor=Actor(id="approver-1", organization_id=ORG_ID, roles=frozenset({"operator"})),
+            actor=Actor(id="approver-1", organization_id=ORG_ID, roles=APPROVER_ROLES),
             approved=True,
             expected_run_id=expected_run_id,
             expected_operation_id=expected_operation_id,
@@ -688,7 +808,7 @@ async def test_concurrent_decision_is_single_shot(
 ) -> None:
     """Would fail if two transactions could both pass the pending-state check."""
     approval = await _request(approval_service)
-    actor = Actor(id="approver-1", organization_id=ORG_ID, roles=frozenset({"operator"}))
+    actor = Actor(id="approver-1", organization_id=ORG_ID, roles=APPROVER_ROLES)
     resumer.block = True
 
     first = asyncio.create_task(approval_service.decide(approval.id, actor=actor, approved=True))
@@ -703,18 +823,18 @@ async def test_concurrent_decision_is_single_shot(
     assert len(resumer.calls) == 1
 
 
-async def test_resume_cancellation_keeps_decision_and_allows_same_decision_recovery(
+async def test_resume_cancellation_fails_closed_without_replaying_the_generation(
     approval_service: ApprovalService,
     repositories: _MemoryRepositories,
     resumer: _CapturingResumer,
 ) -> None:
-    """Would fail if cancellation made an already authorized mutation approvable again."""
+    """Would fail if an ambiguous resume could rerun a possibly executed mutation."""
     approval = await _request(approval_service)
     resumer.cancel = True
     actor = Actor(
         id="approver-1",
         organization_id=ORG_ID,
-        roles=frozenset({"operator"}),
+        roles=APPROVER_ROLES,
     )
 
     with pytest.raises(asyncio.CancelledError):
@@ -732,8 +852,9 @@ async def test_resume_cancellation_keeps_decision_and_allows_same_decision_recov
         "run_resumed",
     ]
     resumer.cancel = False
-    recovered = await approval_service.decide(approval.id, actor=actor, approved=True)
+    with pytest.raises(ApprovalAlreadyDecided):
+        await approval_service.decide(approval.id, actor=actor, approved=True)
 
-    assert recovered.status == "approved"
-    assert recovered.resumed_at is not None
-    assert len(resumer.calls) == 2
+    assert repositories.approvals.records[approval.id].resumed_at is None
+    assert repositories.approval_generations.records[approval.generation_id].status == "ambiguous"
+    assert len(resumer.calls) == 1

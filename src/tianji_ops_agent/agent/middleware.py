@@ -25,6 +25,7 @@ from tianji_ops_agent.approvals.service import (
     ApprovalService,
     CheckpointBinding,
     PreparedApproval,
+    checkpoint_namespace_path,
 )
 from tianji_ops_agent.domain.models import ApprovalRequest
 from tianji_ops_agent.evidence.redaction import Redactor
@@ -66,13 +67,20 @@ class ApprovalMiddleware(AgentMiddleware[Any, Any]):
         while pending is not None:
             prepared = self._approvals.prepare(pending)
             resumed = ApprovalDecision.model_validate(interrupt(prepared.model_dump(mode="json")))
+            checkpoint = CheckpointBinding(
+                thread_id=resumed.checkpoint_thread_id,
+                checkpoint_namespace=resumed.checkpoint_namespace,
+                interrupt_id=resumed.interrupt_id,
+            )
             if resumed.approved:
                 try:
                     grant = await self._approvals.grant_for(
-                        resumed.approval_id,
+                        resumed,
                         pending,
+                        prepared=prepared,
                         expected_run_id=self._run_id,
                         expected_operation_id=self._operation_id,
+                        checkpoint=checkpoint,
                     )
                 except ApprovalBindingMismatch:
                     # The call/policy context changed while paused. The next interrupt
@@ -86,10 +94,11 @@ class ApprovalMiddleware(AgentMiddleware[Any, Any]):
                 pending = _approval_request_from_result(result)
                 continue
             denied = await self._approvals.denied_result(
-                resumed.approval_id,
+                resumed,
                 pending,
                 expected_run_id=self._run_id,
                 expected_operation_id=self._operation_id,
+                checkpoint=checkpoint,
             )
             return ToolMessage(
                 content=denied.model_dump_json(),
@@ -109,16 +118,18 @@ class DeepAgentCheckpointResumer:
     async def resume(
         self,
         binding: CheckpointBinding,
-        decision: ApprovalDecision,
+        decisions: Mapping[str, ApprovalDecision],
     ) -> tuple[ApprovalInterruption, ...]:
         graph = self._graph_provider(binding)
         configurable: dict[str, object] = {"thread_id": binding.thread_id}
-        if binding.checkpoint_namespace:
-            configurable["checkpoint_ns"] = binding.checkpoint_namespace
+        namespace_path = checkpoint_namespace_path(binding.checkpoint_namespace)
+        if namespace_path:
+            configurable["checkpoint_ns"] = "|".join(namespace_path)
         result = await graph.ainvoke(
             Command(
                 resume={
-                    binding.interrupt_id: decision.model_dump(mode="json"),
+                    interrupt_id: decision.model_dump(mode="json")
+                    for interrupt_id, decision in decisions.items()
                 }
             ),
             config={"configurable": configurable},

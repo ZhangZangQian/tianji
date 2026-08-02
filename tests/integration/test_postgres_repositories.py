@@ -117,6 +117,7 @@ async def test_migrations_create_every_application_owned_aggregate_table(
         "agent_runs",
         "operations",
         "incidents",
+        "approval_resume_generations",
         "approvals",
         "installed_skills",
         "skill_assignments",
@@ -168,6 +169,7 @@ async def test_migrations_apply_to_a_fresh_schema(database: PostgresDatabase) ->
                 "webhook_credentials_hash_iterations_check",
                 "webhook_credentials_salt_length_check",
                 "webhook_credentials_secret_hash_length_check",
+                "approvals_generation_fkey",
             }.issubset(constraint_names)
             index_cursor = await connection.execute(
                 """

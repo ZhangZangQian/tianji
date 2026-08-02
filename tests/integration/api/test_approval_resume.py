@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,6 +37,8 @@ from tianji_ops_agent.api.routes_approvals import (
 from tianji_ops_agent.approvals.service import (
     ApprovalAlreadyDecided,
     ApprovalDecision,
+    ApprovalInterruption,
+    ApprovalPrincipal,
     ApprovalService,
     ApprovalUnauthorized,
     CheckpointBinding,
@@ -62,6 +65,9 @@ DATABASE_URL = os.environ.get(
 )
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 NOW = datetime(2026, 8, 2, 12, 0, tzinfo=UTC)
+APPROVER_ROLES = frozenset(
+    {"operator", "environment:prod", "cluster:cluster-a", "namespace:payments"}
+)
 
 
 @pytest.fixture(scope="module")
@@ -83,19 +89,26 @@ def repositories(database: PostgresDatabase) -> PostgresRepositories:
 
 class _Resumer:
     def __init__(self) -> None:
-        self.calls: list[tuple[CheckpointBinding, ApprovalDecision]] = []
+        self.calls: list[tuple[CheckpointBinding, dict[str, ApprovalDecision]]] = []
 
-    async def resume(self, binding: CheckpointBinding, decision: ApprovalDecision) -> None:
-        self.calls.append((binding, decision))
+    async def resume(
+        self,
+        binding: CheckpointBinding,
+        decisions: Mapping[str, ApprovalDecision],
+    ) -> Sequence[ApprovalInterruption] | None:
+        self.calls.append((binding, dict(decisions)))
+        return None
 
 
 class _ActorResolver:
-    def __init__(self, actor: Actor | None) -> None:
+    def __init__(self, actor: Actor | ApprovalPrincipal | None) -> None:
         self.actor = actor
 
-    async def resolve(self, request: Request) -> Actor | None:
+    async def resolve(self, request: Request) -> ApprovalPrincipal | None:
         del request
-        return self.actor
+        if self.actor is None or isinstance(self.actor, ApprovalPrincipal):
+            return self.actor
+        return ApprovalPrincipal.from_actor(self.actor)
 
 
 def _approval_request(organization_id: str) -> ApprovalRequest:
@@ -113,7 +126,7 @@ def _approval_request(organization_id: str) -> ApprovalRequest:
         actor=Actor(
             id="operator-1",
             organization_id=organization_id,
-            roles=frozenset({"operator"}),
+            roles=APPROVER_ROLES,
         ),
         scope=Scope(
             organization_id=organization_id,
@@ -209,7 +222,7 @@ async def test_restart_uses_persisted_exact_checkpoint_binding(
     actor = Actor(
         id="approver-1",
         organization_id=organization_id,
-        roles=frozenset({"operator"}),
+        roles=APPROVER_ROLES,
     )
     services = ApprovalRouteServices(
         approvals=restarted,
@@ -226,7 +239,8 @@ async def test_restart_uses_persisted_exact_checkpoint_binding(
     assert response.json() == {"id": approval.id, "status": "approved"}
     assert before_restart.calls == []
     assert len(after_restart.calls) == 1
-    binding, decision = after_restart.calls[0]
+    binding, decisions = after_restart.calls[0]
+    decision = decisions[cast(str, approval.interrupt_id)]
     assert binding.thread_id == run_id
     assert binding.interrupt_id == approval.interrupt_id
     assert decision.approval_id == approval.id
@@ -335,7 +349,7 @@ async def test_multiple_interrupts_keep_run_waiting_until_last_decision(
     actor = Actor(
         id="approver-1",
         organization_id=organization.id,
-        roles=frozenset({"operator"}),
+        roles=APPROVER_ROLES,
     )
 
     await service.decide(approvals[0].id, actor=actor, approved=True)
@@ -345,13 +359,76 @@ async def test_multiple_interrupts_keep_run_waiting_until_last_decision(
 
     assert after_first.status.value == "waiting"
     assert after_second.status.value == "running"
-    assert len(resumer.calls) == 2
+    assert len(resumer.calls) == 1
+    assert set(resumer.calls[0][1]) == {
+        cast(str, approvals[0].interrupt_id),
+        cast(str, approvals[1].interrupt_id),
+    }
     events = await repositories.application_events.for_aggregate(run.id)
     assert [
         event.event_type
         for event in events
         if event.event_type in {"approval_needed", "run_resumed"}
     ] == ["approval_needed", "approval_needed", "run_resumed"]
+
+
+async def test_parallel_interrupt_generation_resumes_once_with_every_decision(
+    repositories: PostgresRepositories,
+) -> None:
+    """Would fail if one parallel branch resumed before the whole batch was decided."""
+    organization = await repositories.organizations.create(
+        slug=f"resume-batch-{uuid4().hex}", name="Resume Batch Organization"
+    )
+    conversation = ConversationRecord.new(organization_id=organization.id)
+    await repositories.conversations.add(conversation)
+    sessions = SessionService(repositories)
+    run = await sessions.create_run(
+        conversation_id=conversation.id,
+        input_text="decide one parallel interrupt batch",
+    )
+    await sessions.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    await sessions.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-resume-batch",
+            tool_name="resource_change",
+            arguments={"operation": "delete"},
+        ),
+    )
+    operation = await repositories.operations.for_run(run.id)
+    assert operation is not None
+    resumer = _Resumer()
+    service = ApprovalService(repositories, resumer, clock=lambda: NOW)
+    approvals = [
+        await service.request(
+            service.prepare(_approval_request(organization.id)),
+            run_id=run.id,
+            operation_id=operation.id,
+            checkpoint=CheckpointBinding(
+                thread_id=run.id,
+                checkpoint_namespace="",
+                interrupt_id=f"interrupt-batch-{index}",
+            ),
+        )
+        for index in range(2)
+    ]
+    actor = Actor(
+        id="approver-1",
+        organization_id=organization.id,
+        roles=APPROVER_ROLES,
+    )
+
+    await service.decide(approvals[0].id, actor=actor, approved=True)
+    assert resumer.calls == []
+
+    await service.decide(approvals[1].id, actor=actor, approved=False)
+
+    assert len(resumer.calls) == 1
+    _, decisions = resumer.calls[0]
+    assert isinstance(decisions, dict)
+    assert set(decisions) == {"interrupt-batch-0", "interrupt-batch-1"}
+    assert decisions["interrupt-batch-0"].approved is True
+    assert decisions["interrupt-batch-1"].approved is False
 
 
 async def test_concurrent_parallel_decisions_resume_run_after_last_pending_approval(
@@ -362,24 +439,25 @@ async def test_concurrent_parallel_decisions_resume_run_after_last_pending_appro
     class _BlockingResumer(_Resumer):
         def __init__(self) -> None:
             super().__init__()
-            self.first_entered = asyncio.Event()
-            self.second_entered = asyncio.Event()
-            self.release_first = asyncio.Event()
+            self.entered = asyncio.Event()
+            self.release = asyncio.Event()
             self.active = 0
             self.max_active = 0
 
-        async def resume(self, binding: CheckpointBinding, decision: ApprovalDecision) -> None:
+        async def resume(
+            self,
+            binding: CheckpointBinding,
+            decisions: Mapping[str, ApprovalDecision],
+        ) -> Sequence[ApprovalInterruption] | None:
             self.active += 1
             self.max_active = max(self.max_active, self.active)
             try:
-                await super().resume(binding, decision)
-                if len(self.calls) == 1:
-                    self.first_entered.set()
-                    await self.release_first.wait()
-                else:
-                    self.second_entered.set()
+                await super().resume(binding, decisions)
+                self.entered.set()
+                await self.release.wait()
             finally:
                 self.active -= 1
+            return None
 
     organization = await repositories.organizations.create(
         slug=f"decision-race-{uuid4().hex}", name="Approval Decision Race Organization"
@@ -420,28 +498,29 @@ async def test_concurrent_parallel_decisions_resume_run_after_last_pending_appro
     actor = Actor(
         id="approver-1",
         organization_id=organization.id,
-        roles=frozenset({"operator"}),
+        roles=APPROVER_ROLES,
     )
 
     first = asyncio.create_task(service.decide(approvals[0].id, actor=actor, approved=True))
-    await resumer.first_entered.wait()
     second = asyncio.create_task(service.decide(approvals[1].id, actor=actor, approved=False))
-    try:
-        await asyncio.wait_for(resumer.second_entered.wait(), timeout=0.1)
-    except TimeoutError:
-        pass
-    resumer.release_first.set()
+    await resumer.entered.wait()
+    resumer.release.set()
     await asyncio.gather(first, second)
 
     stored_run = await repositories.runs.get(run.id)
     assert stored_run.status.value == "running"
     assert resumer.max_active == 1
+    assert len(resumer.calls) == 1
+    assert set(resumer.calls[0][1]) == {
+        cast(str, approvals[0].interrupt_id),
+        cast(str, approvals[1].interrupt_id),
+    }
     events = await repositories.application_events.for_aggregate(run.id)
     assert [event.event_type for event in events].count("run_resumed") == 1
 
 
-async def test_resume_lock_waiter_does_not_exhaust_two_connection_pool() -> None:
-    """Would deadlock if an advisory-lock waiter held the holder's last DB connection."""
+async def test_final_batch_resume_does_not_exhaust_two_connection_pool() -> None:
+    """Would deadlock if the one final batch resume exhausted the shared DB pool."""
 
     class _BlockingResumer(_Resumer):
         def __init__(self) -> None:
@@ -449,11 +528,16 @@ async def test_resume_lock_waiter_does_not_exhaust_two_connection_pool() -> None
             self.first_entered = asyncio.Event()
             self.release_first = asyncio.Event()
 
-        async def resume(self, binding: CheckpointBinding, decision: ApprovalDecision) -> None:
-            await super().resume(binding, decision)
+        async def resume(
+            self,
+            binding: CheckpointBinding,
+            decisions: Mapping[str, ApprovalDecision],
+        ) -> Sequence[ApprovalInterruption] | None:
+            await super().resume(binding, decisions)
             if len(self.calls) == 1:
                 self.first_entered.set()
                 await self.release_first.wait()
+            return None
 
     database = PostgresDatabase.from_dsn(DATABASE_URL, min_size=2, max_size=2)
     await database.open()
@@ -498,20 +582,21 @@ async def test_resume_lock_waiter_does_not_exhaust_two_connection_pool() -> None
         actor = Actor(
             id="approver-1",
             organization_id=organization.id,
-            roles=frozenset({"operator"}),
+            roles=APPROVER_ROLES,
         )
 
-        first = asyncio.create_task(service.decide(approvals[0].id, actor=actor, approved=True))
+        await service.decide(approvals[0].id, actor=actor, approved=True)
+        assert resumer.calls == []
+        final = asyncio.create_task(service.decide(approvals[1].id, actor=actor, approved=True))
         await resumer.first_entered.wait()
-        second = asyncio.create_task(service.decide(approvals[1].id, actor=actor, approved=True))
         for _ in range(20):
             if database.pool.get_stats().get("pool_available") == 0:
                 break
             await asyncio.sleep(0.01)
         resumer.release_first.set()
 
-        await asyncio.wait_for(asyncio.gather(first, second), timeout=1.0)
-        assert len(resumer.calls) == 2
+        await asyncio.wait_for(final, timeout=1.0)
+        assert len(resumer.calls) == 1
     finally:
         await database.close()
 
@@ -525,11 +610,16 @@ async def test_distinct_resume_lock_holders_do_not_exhaust_two_connection_pool()
             self.both_entered = asyncio.Event()
             self.release = asyncio.Event()
 
-        async def resume(self, binding: CheckpointBinding, decision: ApprovalDecision) -> None:
-            await super().resume(binding, decision)
+        async def resume(
+            self,
+            binding: CheckpointBinding,
+            decisions: Mapping[str, ApprovalDecision],
+        ) -> Sequence[ApprovalInterruption] | None:
+            await super().resume(binding, decisions)
             if len(self.calls) == 2:
                 self.both_entered.set()
             await self.release.wait()
+            return None
 
     database = PostgresDatabase.from_dsn(DATABASE_URL, min_size=2, max_size=2)
     await database.open()
@@ -576,7 +666,7 @@ async def test_distinct_resume_lock_holders_do_not_exhaust_two_connection_pool()
         actor = Actor(
             id="approver-1",
             organization_id=organization.id,
-            roles=frozenset({"operator"}),
+            roles=APPROVER_ROLES,
         )
         decisions = [
             asyncio.create_task(service.decide(approval.id, actor=actor, approved=True))
@@ -641,6 +731,37 @@ async def test_resume_lock_connections_are_bounded_under_same_run_contention() -
         await database.close()
 
 
+async def test_checkpoint_lookup_prefers_current_pending_generation_over_newer_terminal_row(
+    repositories: PostgresRepositories,
+) -> None:
+    """Would fail if created_at ordering selected an older consumed interrupt generation."""
+    resumer = _Resumer()
+    _, _, _, pending = await _paused_approval(repositories, resumer)
+    terminal = replace(
+        pending,
+        id=str(uuid4()),
+        generation_id=str(uuid4()),
+        generation_status="completed",
+        status="approved",
+        execution_key=f"approval-execution-{uuid4()}",
+        decision_payload={"actor_id": "approver-1", "approved": True, "reason": None},
+        resumed_at=datetime(2099, 1, 1, tzinfo=UTC),
+        created_at=datetime(2099, 1, 1, tzinfo=UTC),
+        updated_at=datetime(2099, 1, 1, tzinfo=UTC),
+    )
+    await repositories.approvals.add(terminal)
+
+    selected = await repositories.approvals.find_by_checkpoint_binding(
+        cast(str, pending.checkpoint_thread_id),
+        pending.checkpoint_namespace,
+        cast(str, pending.interrupt_id),
+    )
+
+    assert selected is not None
+    assert selected.id == pending.id
+    assert selected.status == "pending"
+
+
 async def test_body_actor_cannot_override_authenticated_viewer(
     repositories: PostgresRepositories,
 ) -> None:
@@ -686,7 +807,7 @@ async def test_rejection_and_duplicate_decisions_are_structured_and_single_shot(
     actor = Actor(
         id="approver-1",
         organization_id=organization_id,
-        roles=frozenset({"operator"}),
+        roles=APPROVER_ROLES,
     )
     service = ApprovalService(repositories, resumer, clock=lambda: NOW)
     services = ApprovalRouteServices(
@@ -713,7 +834,7 @@ async def test_rejection_and_duplicate_decisions_are_structured_and_single_shot(
     assert duplicate_same.status_code == 409
     assert duplicate_conflict.status_code == 409
     assert len(resumer.calls) == 1
-    assert resumer.calls[0][1].approved is False
+    assert resumer.calls[0][1][cast(str, approval.interrupt_id)].approved is False
 
 
 async def test_expired_approval_returns_conflict_without_resume(
@@ -737,7 +858,7 @@ async def test_expired_approval_returns_conflict_without_resume(
             Actor(
                 id="approver-1",
                 organization_id=organization_id,
-                roles=frozenset({"operator"}),
+                roles=APPROVER_ROLES,
             )
         ),
     )
@@ -826,7 +947,7 @@ async def test_route_propagates_cancellation() -> None:
     app.state.approval_route_services = ApprovalRouteServices(
         approvals=cast(Any, _CancelledService()),
         actor_resolver=_ActorResolver(
-            Actor(id="operator-1", organization_id="org-1", roles=frozenset({"operator"}))
+            Actor(id="operator-1", organization_id="org-1", roles=APPROVER_ROLES)
         ),
     )
 
@@ -905,7 +1026,7 @@ async def test_official_postgres_checkpoint_resumes_after_recompile_without_doub
     actor = Actor(
         id="approver-1",
         organization_id=organization.id,
-        roles=frozenset({"operator"}),
+        roles=APPROVER_ROLES,
     )
 
     await approvals.decide(approval.id, actor=actor, approved=True)
@@ -997,7 +1118,7 @@ async def test_official_postgres_checkpoint_serializes_parallel_approval_decisio
     actor = Actor(
         id="approver-1",
         organization_id=organization.id,
-        roles=frozenset({"operator"}),
+        roles=APPROVER_ROLES,
     )
 
     await asyncio.gather(
@@ -1123,7 +1244,7 @@ async def test_postgres_resume_exposes_durable_decision_to_approval_middleware(
         actor=Actor(
             id="approver-1",
             organization_id=organization.id,
-            roles=frozenset({"operator"}),
+            roles=APPROVER_ROLES,
         ),
         approved=True,
     )
@@ -1242,7 +1363,7 @@ async def test_changed_call_during_resume_persists_fresh_checkpoint_approval(
         actor=Actor(
             id="approver-1",
             organization_id=organization.id,
-            roles=frozenset({"operator"}),
+            roles=APPROVER_ROLES,
         ),
         approved=True,
     )
@@ -1254,7 +1375,7 @@ async def test_changed_call_during_resume_persists_fresh_checkpoint_approval(
     assert next_interrupt.id == first_interrupt.id
     next_approval = await repositories.approvals.find_by_checkpoint_binding(
         run.id,
-        "",
+        first_approval.checkpoint_namespace,
         next_interrupt.id,
     )
     assert next_approval is not None

@@ -109,8 +109,32 @@ CREATE TABLE IF NOT EXISTS incidents (
         REFERENCES conversations (organization_id, id) ON DELETE RESTRICT
 );
 
+CREATE TABLE IF NOT EXISTS approval_resume_generations (
+    id uuid PRIMARY KEY,
+    generation_order bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
+    run_id uuid NOT NULL REFERENCES agent_runs(id) ON DELETE RESTRICT,
+    operation_id uuid REFERENCES operations(id) ON DELETE RESTRICT,
+    organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
+    checkpoint_thread_id text NOT NULL,
+    checkpoint_namespace text NOT NULL DEFAULT '{"path":[],"version":1}',
+    status text NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'claimed', 'completed', 'ambiguous', 'expired')),
+    resume_execution_key text NOT NULL UNIQUE,
+    claim_owner text,
+    claimed_at timestamptz,
+    completed_at timestamptz,
+    ambiguous_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS approval_resume_generations_pending_idx
+    ON approval_resume_generations (checkpoint_thread_id, checkpoint_namespace)
+    WHERE status = 'pending';
+
 CREATE TABLE IF NOT EXISTS approvals (
     id uuid PRIMARY KEY,
+    generation_id uuid NOT NULL,
     run_id uuid NOT NULL REFERENCES agent_runs(id) ON DELETE RESTRICT,
     operation_id uuid REFERENCES operations(id) ON DELETE RESTRICT,
     organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
@@ -121,11 +145,17 @@ CREATE TABLE IF NOT EXISTS approvals (
     decision_payload jsonb,
     expires_at timestamptz NOT NULL,
     checkpoint_thread_id text NOT NULL,
-    checkpoint_namespace text NOT NULL DEFAULT '',
+    checkpoint_namespace text NOT NULL DEFAULT '{"path":[],"version":1}',
     interrupt_id text NOT NULL,
+    target_scope jsonb NOT NULL,
+    execution_key text NOT NULL UNIQUE,
+    execution_claimed_at timestamptz,
     resumed_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT approvals_generation_fkey
+        FOREIGN KEY (generation_id)
+        REFERENCES approval_resume_generations(id) ON DELETE RESTRICT,
     CONSTRAINT approvals_organization_fkey
         FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE RESTRICT
 );
@@ -204,6 +234,7 @@ BEGIN
         'agent_runs',
         'operations',
         'incidents',
+        'approval_resume_generations',
         'approvals',
         'installed_skills',
         'skill_assignments',

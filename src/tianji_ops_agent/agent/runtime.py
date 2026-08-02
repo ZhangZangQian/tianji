@@ -39,9 +39,11 @@ from tianji_ops_agent.agent.middleware import ApprovalMiddleware, RedactingModel
 from tianji_ops_agent.agent.model_gateway import ModelGateway
 from tianji_ops_agent.agent.prompts import build_system_prompt
 from tianji_ops_agent.approvals.service import (
+    ApprovalInterruption,
     ApprovalService,
     CheckpointBinding,
     PreparedApproval,
+    canonical_checkpoint_namespace,
 )
 from tianji_ops_agent.domain.states import OperationSnapshot
 from tianji_ops_agent.evidence.redaction import Redactor
@@ -220,38 +222,40 @@ class DeepAgentRuntime:
     ) -> list[ApprovalNeeded] | None:
         if not isinstance(chunk, tuple) or len(chunk) != 3:
             return None
-        _, stream_mode, data = chunk
+        namespace, stream_mode, data = chunk
         if stream_mode != "updates" or not isinstance(data, Mapping) or "__interrupt__" not in data:
             return None
         interrupts = _interrupt_sequence(data["__interrupt__"])
-        events: list[ApprovalNeeded] = []
-        for item in interrupts:
-            if self._approval_service is None:
-                events.append(ApprovalNeeded(request=item.value))
-                continue
-            prepared = PreparedApproval.model_validate(item.value)
-            checkpoint = CheckpointBinding(
-                thread_id=context.run_id,
-                checkpoint_namespace="",
-                interrupt_id=item.id,
+        if self._approval_service is None:
+            return [ApprovalNeeded(request=item.value) for item in interrupts]
+        namespace_path = namespace if isinstance(namespace, tuple) else ()
+        interruptions = tuple(
+            ApprovalInterruption(
+                prepared=PreparedApproval.model_validate(item.value),
+                checkpoint=CheckpointBinding(
+                    thread_id=context.run_id,
+                    checkpoint_namespace=canonical_checkpoint_namespace(namespace_path),
+                    interrupt_id=item.id,
+                ),
             )
-            approval = await self._approval_service.request(
-                prepared,
-                run_id=context.run_id,
-                operation_id=context.operation_id,
-                checkpoint=checkpoint,
+            for item in interrupts
+        )
+        approvals = await self._approval_service.request_batch(
+            interruptions,
+            run_id=context.run_id,
+            operation_id=context.operation_id,
+        )
+        return [
+            ApprovalNeeded(
+                request={
+                    "approval_id": approval.id,
+                    "status": approval.status,
+                    **approval.request_payload,
+                },
+                persisted=True,
             )
-            events.append(
-                ApprovalNeeded(
-                    request={
-                        "approval_id": approval.id,
-                        "status": approval.status,
-                        **approval.request_payload,
-                    },
-                    persisted=True,
-                )
-            )
-        return events
+            for approval in approvals
+        ]
 
     def _translate_chunk(
         self,

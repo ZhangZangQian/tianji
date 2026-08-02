@@ -163,6 +163,24 @@ class ToolGateway:
         if blocked is not None:
             return blocked
 
+        if (
+            decision.action is PolicyAction.APPROVAL
+            and approval_grant is not None
+            and registered.spec.capability != "read"
+            and "idempotency_key" in type(validated).model_fields
+        ):
+            validated = validated.model_copy(
+                update={"idempotency_key": approval_grant.execution_key}
+            )
+            canonical_call = canonical_call.model_copy(
+                update={
+                    "arguments": validated.model_dump(
+                        mode="json",
+                        by_alias=True,
+                    )
+                }
+            )
+
         result, attempts = await self._invoke(registered, validated, canonical_call)
         await self._audit(
             canonical_call,

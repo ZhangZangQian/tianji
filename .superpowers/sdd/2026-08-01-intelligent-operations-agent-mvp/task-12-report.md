@@ -202,3 +202,140 @@ No remaining Critical or Important findings.
 No Task 12 blocker remains. `uv run mypy src tests` still reports the pre-existing repository
 baseline of 133 errors across 17 test files; `mypy src` and the Task 12-targeted 15-file check are
 clean. `.idea/` remains pre-existing, untracked, untouched, and excluded from the commit.
+
+## Fix round 1 — generation-bound atomic approval resume
+
+### Status
+
+DONE
+
+### Review findings addressed
+
+- Replaced approval-row replay recovery with a dedicated `approval_resume_generations` aggregate
+  ordered by a PostgreSQL identity column. Generations transition only through `pending`,
+  `claimed`, `completed`, `ambiguous`, or `expired`.
+- A consumed, completed, ambiguous, expired, or wrong-generation approval cannot issue a later
+  grant. Replayed identical interrupts create a fresh generation and stable execution key.
+- Runtime interrupt batches are persisted in one transaction through `request_batch`. Only the
+  final pending decision claims the generation, claims every approval execution, writes one
+  `RunResumed`, and invokes LangGraph once with the complete interrupt-ID decision map.
+- Resume failure or cancellation durably changes a claimed generation to `ambiguous`; duplicate
+  decisions never retry it. A process crash after claim remains fail-closed in `claimed` and has no
+  automatic replay path.
+- Approval decisions carry and middleware revalidates the full immutable envelope: approval ID,
+  generation ID/order, request hash, expiry, organization, run, operation, checkpoint thread,
+  canonical checkpoint namespace, interrupt ID, and stable execution key.
+- The exact streamed subgraph namespace is stored as canonical versioned JSON with a lossless path
+  array and reconstructed for the LangGraph checkpoint configuration on resume.
+- Target `Scope` is persisted. The API resolver returns a trusted `ApprovalPrincipal` with explicit
+  environment, cluster, and namespace claims; a generic role without matching scope claims fails
+  closed.
+- Governed mutation inputs replace any agent-provided `idempotency_key` with the persisted approval
+  execution key immediately before invocation.
+- Migration `007_approval_resume_generations.sql` upgrades and re-applies safely. Pre-generation
+  pending approvals are expired because they lack the target-scope and execution-claim data needed
+  for safe authorization.
+
+### Current documentation used
+
+Context7 resolved LangGraph `/langchain-ai/langgraph/1.0.8` and confirmed that Python
+`Command.resume` accepts a mapping from interrupt IDs to resume values. That contract is used for
+the single whole-generation resume.
+
+### TDD and debugging evidence
+
+The preserved review regressions were run before completing production code. The first combined
+run exposed the incomplete generation repository/service boundary and the removed
+`has_pending_for_run` call:
+
+```text
+29 failed, 17 passed before interrupting the stale two-resume barrier test
+```
+
+Small red-to-green checkpoints then passed:
+
+```text
+uv run pytest tests/unit/approvals/test_service.py -q
+23 passed
+
+uv run pytest \
+  tests/unit/agent/test_approval_middleware.py::test_middleware_requires_full_current_generation_envelope \
+  tests/unit/agent/test_approval_middleware.py::test_checkpoint_resumer_uses_async_interrupt_keyed_command \
+  tests/unit/agent/test_runtime_chat.py::test_runtime_persists_lossless_nested_checkpoint_namespace \
+  tests/unit/tools/test_gateway_approval.py::test_gateway_carries_stable_approval_execution_key_into_mutation -q
+4 passed
+
+uv run pytest tests/integration/api/test_approval_resume.py -q
+18 passed
+
+uv run pytest \
+  tests/unit/approvals/test_service.py \
+  tests/unit/agent/test_approval_middleware.py \
+  tests/unit/agent/test_runtime_chat.py \
+  tests/unit/tools/test_gateway_approval.py \
+  tests/integration/api/test_approval_resume.py \
+  tests/integration/test_postgres_repositories.py::test_migrations_create_every_application_owned_aggregate_table \
+  tests/integration/test_postgres_repositories.py::test_migrations_apply_to_a_fresh_schema -q
+63 passed
+```
+
+### Migration verification
+
+```text
+fresh schema aggregate/constraint verification: 2 passed
+legacy base 1ababdb migrations 001-006 -> 007: pass
+007 reapply: pass
+```
+
+The legacy probe inserted a pending v006 approval, applied v007, and verified that both approval
+and generation became expired, the namespace became canonical, target scope and stable execution
+key were populated, generation order came from the database, and reapplication did not duplicate
+the generation.
+
+### Final verification
+
+```text
+uv run pytest -q
+568 passed, 3 skipped in 9.26s
+
+uv run mypy src
+Success: no issues found in 51 source files
+
+uv run ruff check .
+All checks passed!
+
+uv run python -m compileall -q src tests
+exit 0
+
+uv lock --check
+Resolved 96 packages
+
+docker compose config -q
+exit 0
+
+git diff --check
+exit 0
+```
+
+### Fix-round files changed
+
+- `migrations/001_initial.sql`
+- `migrations/007_approval_resume_generations.sql`
+- `src/tianji_ops_agent/agent/middleware.py`
+- `src/tianji_ops_agent/agent/runtime.py`
+- `src/tianji_ops_agent/api/routes_approvals.py`
+- `src/tianji_ops_agent/approvals/service.py`
+- `src/tianji_ops_agent/storage/repositories.py`
+- `src/tianji_ops_agent/tools/gateway.py`
+- `tests/integration/api/test_approval_resume.py`
+- `tests/integration/test_postgres_repositories.py`
+- `tests/unit/agent/test_approval_middleware.py`
+- `tests/unit/agent/test_runtime_chat.py`
+- `tests/unit/approvals/test_service.py`
+- `tests/unit/tools/test_gateway_approval.py`
+
+### Fix-round concerns
+
+No Task 12 blocker remains. `.idea/` is pre-existing, untracked, untouched, and excluded from the
+commit. The required `mypy src` check is clean; the repository still has its pre-existing broad
+test-typing baseline outside Task 12.

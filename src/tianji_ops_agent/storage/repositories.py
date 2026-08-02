@@ -21,6 +21,7 @@ from tianji_ops_agent.domain.models import (
     ApprovalRequest,
     AuditEvent,
     PolicyDenied,
+    Scope,
     ToolResult,
     thaw_json_value,
 )
@@ -68,6 +69,14 @@ _AUDIT_JSON_BOUNDS = JsonBounds(
     max_depth=8,
     max_string_bytes=8_192,
 )
+_APPROVAL_SELECT = """
+    SELECT approval.*,
+           generation.generation_order AS generation_order,
+           generation.status AS generation_status
+    FROM approvals AS approval
+    JOIN approval_resume_generations AS generation
+      ON generation.id = approval.generation_id
+"""
 
 
 def _now() -> datetime:
@@ -310,6 +319,85 @@ class IncidentRecord:
 
 
 @dataclass(frozen=True)
+class ApprovalGenerationRecord:
+    id: str
+    generation_order: int
+    run_id: str
+    operation_id: str | None
+    organization_id: str
+    checkpoint_thread_id: str
+    checkpoint_namespace: str
+    status: str
+    resume_execution_key: str
+    claim_owner: str | None
+    claimed_at: datetime | None
+    completed_at: datetime | None
+    ambiguous_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def new(
+        cls,
+        *,
+        run_id: str,
+        organization_id: str,
+        checkpoint_thread_id: str,
+        checkpoint_namespace: str,
+        operation_id: str | None = None,
+        generation_id: str | None = None,
+        resume_execution_key: str | None = None,
+    ) -> ApprovalGenerationRecord:
+        now = _now()
+        resolved_id = generation_id or _id()
+        return cls(
+            id=resolved_id,
+            generation_order=0,
+            run_id=run_id,
+            operation_id=operation_id,
+            organization_id=organization_id,
+            checkpoint_thread_id=checkpoint_thread_id,
+            checkpoint_namespace=checkpoint_namespace,
+            status="pending",
+            resume_execution_key=(resume_execution_key or f"approval-resume-{resolved_id}"),
+            claim_owner=None,
+            claimed_at=None,
+            completed_at=None,
+            ambiguous_at=None,
+            created_at=now,
+            updated_at=now,
+        )
+
+    def with_claim(self, owner: str, claimed_at: datetime) -> ApprovalGenerationRecord:
+        return replace(
+            self,
+            status="claimed",
+            claim_owner=owner,
+            claimed_at=claimed_at,
+            updated_at=_now(),
+        )
+
+    def with_completed(self, completed_at: datetime) -> ApprovalGenerationRecord:
+        return replace(
+            self,
+            status="completed",
+            completed_at=completed_at,
+            updated_at=_now(),
+        )
+
+    def with_ambiguous(self, ambiguous_at: datetime) -> ApprovalGenerationRecord:
+        return replace(
+            self,
+            status="ambiguous",
+            ambiguous_at=ambiguous_at,
+            updated_at=_now(),
+        )
+
+    def with_expired(self) -> ApprovalGenerationRecord:
+        return replace(self, status="expired", updated_at=_now())
+
+
+@dataclass(frozen=True)
 class ApprovalRecord:
     id: str
     run_id: str
@@ -326,6 +414,12 @@ class ApprovalRecord:
     checkpoint_namespace: str
     interrupt_id: str | None
     resumed_at: datetime | None
+    generation_id: str
+    generation_order: int
+    generation_status: str
+    target_scope: Scope
+    execution_key: str
+    execution_claimed_at: datetime | None
 
     @classmethod
     def new(
@@ -341,10 +435,17 @@ class ApprovalRecord:
         checkpoint_thread_id: str | None = None,
         checkpoint_namespace: str = "",
         interrupt_id: str | None = None,
+        generation_id: str | None = None,
+        generation_order: int = 0,
+        generation_status: str = "pending",
+        target_scope: Scope | None = None,
+        execution_key: str | None = None,
     ) -> ApprovalRecord:
         now = _now()
+        resolved_id = approval_id or _id()
+        resolved_generation_id = generation_id or resolved_id
         return cls(
-            id=approval_id or _id(),
+            id=resolved_id,
             run_id=run_id,
             operation_id=operation_id,
             request_hash=request_hash,
@@ -359,6 +460,12 @@ class ApprovalRecord:
             checkpoint_namespace=checkpoint_namespace,
             interrupt_id=interrupt_id,
             resumed_at=None,
+            generation_id=resolved_generation_id,
+            generation_order=generation_order,
+            generation_status=generation_status,
+            target_scope=target_scope or Scope(organization_id=organization_id or "legacy"),
+            execution_key=execution_key or f"approval-execution-{resolved_id}",
+            execution_claimed_at=None,
         )
 
     def with_decision(
@@ -373,6 +480,9 @@ class ApprovalRecord:
 
     def with_resumed(self, resumed_at: datetime) -> ApprovalRecord:
         return replace(self, resumed_at=resumed_at, updated_at=_now())
+
+    def with_execution_claimed(self, claimed_at: datetime) -> ApprovalRecord:
+        return replace(self, execution_claimed_at=claimed_at, updated_at=_now())
 
     def with_status(self, status: str) -> ApprovalRecord:
         return replace(self, status=status, updated_at=_now())
@@ -589,14 +699,27 @@ class ApprovalRepository(Protocol):
         interrupt_id: str,
     ) -> ApprovalRecord | None: ...
 
-    async def has_pending_for_run(
-        self,
-        run_id: str,
-        *,
-        excluding_approval_id: str,
-    ) -> bool: ...
+    async def for_generation(
+        self, generation_id: str, *, for_update: bool = False
+    ) -> tuple[ApprovalRecord, ...]: ...
 
     async def update(self, approval: ApprovalRecord) -> None: ...
+
+
+class ApprovalGenerationRepository(Protocol):
+    async def add(self, generation: ApprovalGenerationRecord) -> ApprovalGenerationRecord: ...
+
+    async def get(self, generation_id: str) -> ApprovalGenerationRecord: ...
+
+    async def get_for_update(self, generation_id: str) -> ApprovalGenerationRecord: ...
+
+    async def find_pending(
+        self,
+        checkpoint_thread_id: str,
+        checkpoint_namespace: str,
+    ) -> ApprovalGenerationRecord | None: ...
+
+    async def update(self, generation: ApprovalGenerationRecord) -> None: ...
 
 
 class InstalledSkillRepository(Protocol):
@@ -652,6 +775,7 @@ class RepositoryBundle(Protocol):
     runs: RunRepository
     operations: OperationRepository
     incidents: IncidentRepository
+    approval_generations: ApprovalGenerationRepository
     approvals: ApprovalRepository
     installed_skills: InstalledSkillRepository
     skill_assignments: SkillAssignmentRepository
@@ -1166,16 +1290,43 @@ class _ApprovalRepository(_PostgresRepository):
                 ),
                 interrupt_id=approval.interrupt_id or approval.id,
             )
+        generation_status = approval.generation_status
+        if generation_status == "pending" and approval.status != "pending":
+            generation_status = "completed" if approval.resumed_at is not None else "ambiguous"
+        await self._execute(
+            """
+            INSERT INTO approval_resume_generations
+                (id, run_id, operation_id, organization_id, checkpoint_thread_id,
+                 checkpoint_namespace, status, resume_execution_key, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (id) DO NOTHING
+            """,
+            (
+                _uuid(approval.generation_id),
+                _uuid(approval.run_id),
+                _uuid(approval.operation_id) if approval.operation_id else None,
+                _uuid(cast(str, approval.organization_id)),
+                cast(str, approval.checkpoint_thread_id),
+                approval.checkpoint_namespace,
+                generation_status,
+                f"approval-resume-{approval.generation_id}",
+                approval.created_at,
+                approval.updated_at,
+            ),
+        )
         await self._execute(
             """
             INSERT INTO approvals
-                (id, run_id, operation_id, organization_id, request_hash, status,
+                (id, generation_id, run_id, operation_id, organization_id, request_hash, status,
                  request_payload, decision_payload, expires_at, checkpoint_thread_id,
-                 checkpoint_namespace, interrupt_id, resumed_at, created_at, updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                 checkpoint_namespace, interrupt_id, target_scope, execution_key,
+                 execution_claimed_at, resumed_at, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s)
             """,
             (
                 _uuid(approval.id),
+                _uuid(approval.generation_id),
                 _uuid(approval.run_id),
                 _uuid(approval.operation_id) if approval.operation_id else None,
                 _uuid(approval.organization_id) if approval.organization_id else None,
@@ -1191,6 +1342,9 @@ class _ApprovalRepository(_PostgresRepository):
                 approval.checkpoint_thread_id,
                 approval.checkpoint_namespace,
                 approval.interrupt_id,
+                Jsonb(approval.target_scope.model_dump(mode="json")),
+                approval.execution_key,
+                approval.execution_claimed_at,
                 approval.resumed_at,
                 approval.created_at,
                 approval.updated_at,
@@ -1199,7 +1353,7 @@ class _ApprovalRepository(_PostgresRepository):
 
     async def get(self, approval_id: str) -> ApprovalRecord:
         row = await self._fetch_one(
-            "SELECT * FROM approvals WHERE id = %s",
+            _APPROVAL_SELECT + " WHERE approval.id = %s",
             (_uuid(approval_id),),
             missing=f"unknown approval: {approval_id}",
         )
@@ -1207,7 +1361,7 @@ class _ApprovalRepository(_PostgresRepository):
 
     async def get_for_update(self, approval_id: str) -> ApprovalRecord:
         row = await self._fetch_one(
-            "SELECT * FROM approvals WHERE id = %s FOR UPDATE",
+            _APPROVAL_SELECT + " WHERE approval.id = %s FOR UPDATE OF approval",
             (_uuid(approval_id),),
             missing=f"unknown approval: {approval_id}",
         )
@@ -1220,41 +1374,38 @@ class _ApprovalRepository(_PostgresRepository):
         interrupt_id: str,
     ) -> ApprovalRecord | None:
         rows = await self._fetch_all(
-            """
-            SELECT * FROM approvals
-            WHERE checkpoint_thread_id = %s
-              AND checkpoint_namespace = %s
-              AND interrupt_id = %s
-            ORDER BY created_at DESC
+            _APPROVAL_SELECT
+            + """
+            WHERE approval.checkpoint_thread_id = %s
+              AND approval.checkpoint_namespace = %s
+              AND approval.interrupt_id = %s
+            ORDER BY (generation.status = 'pending') DESC,
+                     generation.generation_order DESC,
+                     approval.id DESC
             LIMIT 1
             """,
             (checkpoint_thread_id, checkpoint_namespace, interrupt_id),
         )
         return _approval(rows[0]) if rows else None
 
-    async def has_pending_for_run(
-        self,
-        run_id: str,
-        *,
-        excluding_approval_id: str,
-    ) -> bool:
+    async def for_generation(
+        self, generation_id: str, *, for_update: bool = False
+    ) -> tuple[ApprovalRecord, ...]:
+        lock_clause = " FOR UPDATE OF approval" if for_update else ""
         rows = await self._fetch_all(
-            """
-            SELECT 1 FROM approvals
-            WHERE run_id = %s
-              AND status = 'pending'
-              AND id <> %s
-            LIMIT 1
-            """,
-            (_uuid(run_id), _uuid(excluding_approval_id)),
+            _APPROVAL_SELECT
+            + " WHERE approval.generation_id = %s ORDER BY approval.interrupt_id, approval.id"
+            + lock_clause,
+            (_uuid(generation_id),),
         )
-        return bool(rows)
+        return tuple(_approval(row) for row in rows)
 
     async def update(self, approval: ApprovalRecord) -> None:
         await self._execute(
             """
             UPDATE approvals
-            SET status = %s, decision_payload = %s, resumed_at = %s
+            SET status = %s, decision_payload = %s, execution_claimed_at = %s,
+                resumed_at = %s, updated_at = %s
             WHERE id = %s
             """,
             (
@@ -1264,8 +1415,94 @@ class _ApprovalRepository(_PostgresRepository):
                     if approval.decision_payload is not None
                     else None
                 ),
+                approval.execution_claimed_at,
                 approval.resumed_at,
+                approval.updated_at,
                 _uuid(approval.id),
+            ),
+        )
+
+
+class _ApprovalGenerationRepository(_PostgresRepository):
+    async def add(self, generation: ApprovalGenerationRecord) -> ApprovalGenerationRecord:
+        row = await self._fetch_one(
+            """
+            INSERT INTO approval_resume_generations
+                (id, run_id, operation_id, organization_id, checkpoint_thread_id,
+                 checkpoint_namespace, status, resume_execution_key, claim_owner,
+                 claimed_at, completed_at, ambiguous_at, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING *
+            """,
+            (
+                _uuid(generation.id),
+                _uuid(generation.run_id),
+                _uuid(generation.operation_id) if generation.operation_id else None,
+                _uuid(generation.organization_id),
+                generation.checkpoint_thread_id,
+                generation.checkpoint_namespace,
+                generation.status,
+                generation.resume_execution_key,
+                generation.claim_owner,
+                generation.claimed_at,
+                generation.completed_at,
+                generation.ambiguous_at,
+                generation.created_at,
+                generation.updated_at,
+            ),
+        )
+        return _approval_generation(row)
+
+    async def get(self, generation_id: str) -> ApprovalGenerationRecord:
+        row = await self._fetch_one(
+            "SELECT * FROM approval_resume_generations WHERE id = %s",
+            (_uuid(generation_id),),
+            missing=f"unknown approval generation: {generation_id}",
+        )
+        return _approval_generation(row)
+
+    async def get_for_update(self, generation_id: str) -> ApprovalGenerationRecord:
+        row = await self._fetch_one(
+            "SELECT * FROM approval_resume_generations WHERE id = %s FOR UPDATE",
+            (_uuid(generation_id),),
+            missing=f"unknown approval generation: {generation_id}",
+        )
+        return _approval_generation(row)
+
+    async def find_pending(
+        self,
+        checkpoint_thread_id: str,
+        checkpoint_namespace: str,
+    ) -> ApprovalGenerationRecord | None:
+        rows = await self._fetch_all(
+            """
+            SELECT * FROM approval_resume_generations
+            WHERE checkpoint_thread_id = %s
+              AND checkpoint_namespace = %s
+              AND status = 'pending'
+            ORDER BY generation_order DESC
+            LIMIT 1
+            """,
+            (checkpoint_thread_id, checkpoint_namespace),
+        )
+        return _approval_generation(rows[0]) if rows else None
+
+    async def update(self, generation: ApprovalGenerationRecord) -> None:
+        await self._execute(
+            """
+            UPDATE approval_resume_generations
+            SET status = %s, claim_owner = %s, claimed_at = %s, completed_at = %s,
+                ambiguous_at = %s, updated_at = %s
+            WHERE id = %s
+            """,
+            (
+                generation.status,
+                generation.claim_owner,
+                generation.claimed_at,
+                generation.completed_at,
+                generation.ambiguous_at,
+                generation.updated_at,
+                _uuid(generation.id),
             ),
         )
 
@@ -1779,6 +2016,9 @@ class PostgresRepositories:
         self.runs: RunRepository = _RunRepository(database, connection)
         self.operations: OperationRepository = _OperationRepository(database, connection)
         self.incidents: IncidentRepository = _IncidentRepository(database, connection)
+        self.approval_generations: ApprovalGenerationRepository = _ApprovalGenerationRepository(
+            database, connection
+        )
         self.approvals: ApprovalRepository = _ApprovalRepository(database, connection)
         self.installed_skills: InstalledSkillRepository = _InstalledSkillRepository(
             database, connection
@@ -1951,6 +2191,32 @@ def _approval(row: DictRow) -> ApprovalRecord:
         checkpoint_namespace=cast(str, row["checkpoint_namespace"]),
         interrupt_id=cast(str | None, row["interrupt_id"]),
         resumed_at=cast(datetime | None, row["resumed_at"]),
+        generation_id=str(row["generation_id"]),
+        generation_order=int(row["generation_order"]),
+        generation_status=cast(str, row["generation_status"]),
+        target_scope=Scope.model_validate(row["target_scope"]),
+        execution_key=cast(str, row["execution_key"]),
+        execution_claimed_at=cast(datetime | None, row["execution_claimed_at"]),
+    )
+
+
+def _approval_generation(row: DictRow) -> ApprovalGenerationRecord:
+    return ApprovalGenerationRecord(
+        id=str(row["id"]),
+        generation_order=int(row["generation_order"]),
+        run_id=str(row["run_id"]),
+        operation_id=str(row["operation_id"]) if row["operation_id"] else None,
+        organization_id=str(row["organization_id"]),
+        checkpoint_thread_id=cast(str, row["checkpoint_thread_id"]),
+        checkpoint_namespace=cast(str, row["checkpoint_namespace"]),
+        status=cast(str, row["status"]),
+        resume_execution_key=cast(str, row["resume_execution_key"]),
+        claim_owner=cast(str | None, row["claim_owner"]),
+        claimed_at=cast(datetime | None, row["claimed_at"]),
+        completed_at=cast(datetime | None, row["completed_at"]),
+        ambiguous_at=cast(datetime | None, row["ambiguous_at"]),
+        created_at=cast(datetime, row["created_at"]),
+        updated_at=cast(datetime, row["updated_at"]),
     )
 
 
