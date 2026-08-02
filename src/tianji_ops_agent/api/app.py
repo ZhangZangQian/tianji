@@ -1,14 +1,19 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import importlib
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol, cast
 
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
+from pydantic import SecretStr
 
+from tianji_ops_agent.agent.model_gateway import ModelProfile, load_model_profiles
+from tianji_ops_agent.agent.runtime import AgentRuntime
 from tianji_ops_agent.api.dependencies import JwtActorResolver
 from tianji_ops_agent.api.routes_admin import AdminRouteServices
 from tianji_ops_agent.api.routes_admin import router as admin_router
@@ -18,6 +23,7 @@ from tianji_ops_agent.api.routes_approvals import ApprovalRouteServices
 from tianji_ops_agent.api.routes_approvals import router as approvals_router
 from tianji_ops_agent.api.routes_chat import ChatRouteServices
 from tianji_ops_agent.api.routes_chat import router as chat_router
+from tianji_ops_agent.approvals.service import ApprovalService
 from tianji_ops_agent.config import Settings, get_settings
 from tianji_ops_agent.incidents.service import (
     IncidentIngestionConfig,
@@ -25,11 +31,35 @@ from tianji_ops_agent.incidents.service import (
     WebhookAuthenticator,
 )
 from tianji_ops_agent.sessions.service import SessionService
+from tianji_ops_agent.skills.registry import SkillRegistry
 from tianji_ops_agent.storage.postgres import PostgresDatabase
 from tianji_ops_agent.storage.repositories import PostgresRepositories, RepositoryBundle
 
 _WEB_ROOT = Path(__file__).resolve().parent.parent / "web"
-_templates = Jinja2Templates(directory=_WEB_ROOT / "templates")
+_CLIENT_ROUTES = ("/", "/workspace", "/sessions", "/operations", "/approvals", "/incidents", "/admin")
+
+
+@dataclass(frozen=True)
+class RuntimeComposition:
+    """Real runtime and approval services supplied by deployment composition."""
+
+    runtime: AgentRuntime
+    approvals: ApprovalService
+    close: Callable[[], Awaitable[None]]
+
+
+class RuntimeCompositionFactory(Protocol):
+    """Build provider/tool/checkpoint integrations after PostgreSQL is open."""
+
+    async def build(
+        self,
+        *,
+        settings: Settings,
+        database: PostgresDatabase,
+        repositories: PostgresRepositories,
+        model_profiles: Mapping[str, ModelProfile],
+        skill_registry: SkillRegistry,
+    ) -> RuntimeComposition: ...
 
 
 def create_app(
@@ -41,6 +71,8 @@ def create_app(
     chat_services: ChatRouteServices | None = None,
     admin_services: AdminRouteServices | None = None,
     actor_resolver: JwtActorResolver | None = None,
+    runtime_composition_factory: RuntimeCompositionFactory | None = None,
+    web_dist: Path | None = None,
 ) -> FastAPI:
     resolved = settings or get_settings()
     resolved_incident_config = incident_config or IncidentIngestionConfig(
@@ -52,17 +84,28 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if repositories is not None:
-            yield
+            try:
+                yield
+            finally:
+                await _shutdown_app_services(app)
             return
         database = PostgresDatabase.from_dsn(resolved.database_url)
         await database.open()
         try:
-            _bind_alert_services(
+            production_repositories = PostgresRepositories(database)
+            _bind_alert_services(app, production_repositories, config=resolved_incident_config)
+            factory = runtime_composition_factory or _load_runtime_composition_factory(resolved)
+            await _bind_production_services(
                 app,
-                PostgresRepositories(database),
-                config=resolved_incident_config,
+                settings=resolved,
+                database=database,
+                repositories=production_repositories,
+                factory=factory,
             )
-            yield
+            try:
+                yield
+            finally:
+                await _shutdown_app_services(app)
         finally:
             await database.close()
 
@@ -77,21 +120,36 @@ def create_app(
         app.state.actor_resolver = actor_resolver
     if repositories is not None:
         _bind_alert_services(app, repositories, config=resolved_incident_config)
-    app.mount("/static", StaticFiles(directory=_WEB_ROOT / "static"), name="static")
     app.include_router(alerts_router)
     app.include_router(approvals_router)
     app.include_router(chat_router)
     app.include_router(admin_router)
 
-    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-    async def workbench(request: Request) -> HTMLResponse:
-        return _templates.TemplateResponse(request=request, name="index.html")
+    _bind_workbench_assets(app, web_dist or _WEB_ROOT / "dist")
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
         return {"status": "ok", "service": resolved.service_name}
 
     return app
+
+
+def _bind_workbench_assets(app: FastAPI, dist: Path) -> None:
+    assets = dist / "assets"
+    if assets.is_dir():
+        app.mount("/assets", StaticFiles(directory=assets), name="workbench-assets")
+
+    async def workbench() -> Response:
+        index = dist / "index.html"
+        if not index.is_file():
+            return JSONResponse(
+                status_code=503,
+                content={"detail": "Workbench build unavailable"},
+            )
+        return FileResponse(index, media_type="text/html")
+
+    for path in _CLIENT_ROUTES:
+        app.add_api_route(path, workbench, methods=["GET"], include_in_schema=False)
 
 
 def _bind_alert_services(
@@ -109,3 +167,99 @@ def _bind_alert_services(
             config=config,
         ),
     )
+
+
+async def _bind_production_services(
+    app: FastAPI,
+    *,
+    settings: Settings,
+    database: PostgresDatabase,
+    repositories: PostgresRepositories,
+    factory: RuntimeCompositionFactory,
+) -> None:
+    actor_resolver = _configured_actor_resolver(settings)
+    model_profiles = load_model_profiles(settings.model_profiles_path)
+    if settings.default_model_profile not in model_profiles:
+        raise RuntimeError(
+            f"default model profile is not configured: {settings.default_model_profile}"
+        )
+    skill_registry = SkillRegistry(settings.skills_root)
+    composition = await factory.build(
+        settings=settings,
+        database=database,
+        repositories=repositories,
+        model_profiles=model_profiles,
+        skill_registry=skill_registry,
+    )
+    sessions = SessionService(repositories)
+    app.state.actor_resolver = actor_resolver
+    app.state.runtime_composition = composition
+    app.state.chat_route_services = ChatRouteServices(
+        sessions=sessions,
+        runtime=composition.runtime,
+        agent_profile=settings.default_agent_profile,
+        model_profile=settings.default_model_profile,
+    )
+    app.state.admin_route_services = AdminRouteServices(
+        repositories=repositories,
+        model_profiles=dict(model_profiles),
+        skill_registry=skill_registry,
+    )
+    app.state.approval_route_services = ApprovalRouteServices(
+        approvals=composition.approvals,
+        actor_resolver=actor_resolver,
+    )
+
+
+def _configured_actor_resolver(settings: Settings) -> JwtActorResolver:
+    missing = [
+        name
+        for name, value in (
+            ("jwt_signing_key", settings.jwt_signing_key),
+            ("jwt_issuer", settings.jwt_issuer),
+            ("jwt_audience", settings.jwt_audience),
+        )
+        if value is None
+    ]
+    if missing:
+        raise RuntimeError(f"production authentication settings are missing: {', '.join(missing)}")
+    key = cast(SecretStr, settings.jwt_signing_key)
+    issuer = cast(str, settings.jwt_issuer)
+    audience = cast(str, settings.jwt_audience)
+    return JwtActorResolver(
+        key=key.get_secret_value(),
+        issuer=issuer,
+        audience=audience,
+        algorithms=settings.jwt_algorithms,
+    )
+
+
+def _load_runtime_composition_factory(settings: Settings) -> RuntimeCompositionFactory:
+    reference = settings.runtime_composition_factory
+    if reference is None:
+        raise RuntimeError(
+            "TIANJI_AGENT_RUNTIME_COMPOSITION_FACTORY must identify a real runtime factory"
+        )
+    module_name, separator, attribute = reference.partition(":")
+    if not separator or not module_name or not attribute:
+        raise RuntimeError("runtime composition factory must use 'module:attribute' syntax")
+    try:
+        candidate = getattr(importlib.import_module(module_name), attribute)
+    except (ImportError, AttributeError) as exc:
+        raise RuntimeError(f"cannot load runtime composition factory: {reference}") from exc
+    if isinstance(candidate, type):
+        candidate = candidate()
+    if not hasattr(candidate, "build"):
+        raise RuntimeError("runtime composition factory must expose async build()")
+    return cast(RuntimeCompositionFactory, candidate)
+
+
+async def _shutdown_app_services(app: FastAPI) -> None:
+    chat_services = getattr(app.state, "chat_route_services", None)
+    composition = getattr(app.state, "runtime_composition", None)
+    try:
+        if isinstance(chat_services, ChatRouteServices):
+            await chat_services.shutdown()
+    finally:
+        if isinstance(composition, RuntimeComposition):
+            await composition.close()

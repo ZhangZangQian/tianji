@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import sys
+import types
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -10,6 +12,7 @@ from typing import cast
 import httpx
 import jwt
 import pytest
+from fastapi.testclient import TestClient
 
 from tianji_ops_agent.agent.events import (
     AgentEvent,
@@ -20,12 +23,14 @@ from tianji_ops_agent.agent.events import (
 )
 from tianji_ops_agent.agent.model_gateway import ModelProfile
 from tianji_ops_agent.agent.runtime import AgentRuntime, RunContext, TextInput
-from tianji_ops_agent.api.app import create_app
+from tianji_ops_agent.api.app import RuntimeComposition, create_app
 from tianji_ops_agent.api.dependencies import JwtActorResolver, get_actor
 from tianji_ops_agent.api.routes_admin import AdminRouteServices
 from tianji_ops_agent.api.routes_chat import ChatRouteServices
+from tianji_ops_agent.approvals.service import ApprovalService
 from tianji_ops_agent.config import Settings
 from tianji_ops_agent.domain.models import Actor
+from tianji_ops_agent.domain.states import OperationSnapshot, OperationStatus
 from tianji_ops_agent.sessions.repository import (
     AgentRunRecord,
     ApplicationEventRecord,
@@ -38,7 +43,6 @@ from tianji_ops_agent.storage.repositories import ClusterRecord
 
 NOW = datetime.now(UTC)
 JWT_KEY = "test-secret-with-at-least-32-bytes-long"
-WEB_ROOT = Path(__file__).resolve().parents[3] / "src" / "tianji_ops_agent" / "web"
 
 
 class _ConversationRepository:
@@ -142,6 +146,49 @@ class _Repositories:
         yield self
 
 
+class _Database:
+    def __init__(self) -> None:
+        self.opened = False
+        self.closed = False
+
+    async def open(self) -> None:
+        self.opened = True
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class _Resumer:
+    async def resume(self, binding: object, decisions: object) -> None:
+        del binding, decisions
+
+
+class _RuntimeCompositionFactory:
+    def __init__(self, runtime: AgentRuntime) -> None:
+        self.runtime = runtime
+        self.closed = False
+
+    async def build(
+        self,
+        *,
+        settings: Settings,
+        database: object,
+        repositories: object,
+        model_profiles: object,
+        skill_registry: SkillRegistry,
+    ) -> RuntimeComposition:
+        del settings, database, model_profiles, skill_registry
+
+        async def close() -> None:
+            self.closed = True
+
+        return RuntimeComposition(
+            runtime=self.runtime,
+            approvals=ApprovalService(cast(object, repositories), _Resumer()),
+            close=close,
+        )
+
+
 class _ChatRuntime(AgentRuntime):
     def __init__(self, *, hold_open: bool = False) -> None:
         self.started = asyncio.Event()
@@ -209,6 +256,69 @@ def _app(
     return app
 
 
+def test_default_factory_binds_production_services_and_closes_resources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Would fail if the documented Uvicorn factory started with unavailable API services."""
+    profiles_path = tmp_path / "models.json"
+    profiles_path.write_text(
+        '{"profiles":[{"id":"test-model","provider":"test","model":"test-chat",'
+        '"generation":{},"credential_env_var":"TEST_API_KEY"}]}',
+        encoding="utf-8",
+    )
+    skills_root = tmp_path / "skills"
+    skills_root.mkdir()
+    database = _Database()
+    factory = _RuntimeCompositionFactory(_ChatRuntime())
+    module = types.ModuleType("task13_runtime_factory")
+    module.factory = factory  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setattr(
+        "tianji_ops_agent.api.app.PostgresDatabase.from_dsn",
+        lambda dsn: database,
+    )
+    settings = Settings(
+        database_url="postgresql://configured",
+        model_profiles_path=profiles_path,
+        skills_root=skills_root,
+        runtime_composition_factory="task13_runtime_factory:factory",
+        jwt_signing_key=JWT_KEY,
+        jwt_issuer="https://issuer.example",
+        jwt_audience="tianji-agent",
+        jwt_algorithms=("HS256",),
+        default_model_profile="test-model",
+    )
+
+    app = create_app(settings)
+    with TestClient(app) as client:
+        assert client.get("/healthz").status_code == 200
+        assert isinstance(app.state.chat_route_services, ChatRouteServices)
+        assert isinstance(app.state.admin_route_services, AdminRouteServices)
+        assert app.state.approval_route_services.approvals is not None
+        assert isinstance(app.state.actor_resolver, JwtActorResolver)
+
+    assert database.opened is True
+    assert database.closed is True
+    assert factory.closed is True
+
+
+def test_default_factory_fails_startup_without_real_runtime_factory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Would fail if missing production composition silently left authenticated routes at 503."""
+    database = _Database()
+    monkeypatch.setattr(
+        "tianji_ops_agent.api.app.PostgresDatabase.from_dsn",
+        lambda dsn: database,
+    )
+    app = create_app(Settings(database_url="postgresql://configured"))
+
+    with pytest.raises(RuntimeError, match="RUNTIME_COMPOSITION_FACTORY"), TestClient(app):
+        pass
+
+    assert database.closed is True
+
+
 @pytest.mark.asyncio
 async def test_conversation_and_plain_chat_create_run_without_operation() -> None:
     """Would fail if a chat message eagerly created an Operation before a tool call."""
@@ -262,6 +372,76 @@ async def test_conversation_scope_rejects_cluster_outside_actor_claims() -> None
 
     assert response.status_code == 403
     assert response.json() == {"detail": "Forbidden"}
+
+
+@pytest.mark.asyncio
+async def test_persisted_scope_is_revalidated_for_message_stream_and_cancel() -> None:
+    """Would fail if same-org UUID knowledge bypassed current target-scope claims."""
+    repositories = _Repositories()
+    runtime = _ChatRuntime(hold_open=True)
+    owner_app = _app(repositories, runtime, actor=_actor())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=owner_app), base_url="http://testserver"
+    ) as client:
+        conversation = (
+            await client.post(
+                "/v1/conversations",
+                json={
+                    "scope": {
+                        "environment": "prod",
+                        "cluster_ids": ["cluster-a"],
+                        "namespaces": ["payments"],
+                    }
+                },
+            )
+        ).json()
+        run = (
+            await client.post(
+                f"/v1/conversations/{conversation['id']}/messages",
+                json={"text": "inspect"},
+            )
+        ).json()
+        await runtime.started.wait()
+
+    insufficient = _actor(roles=frozenset({"operator"}))
+    insufficient_app = _app(repositories, runtime, actor=insufficient)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=insufficient_app), base_url="http://testserver"
+    ) as client:
+        message = await client.post(
+            f"/v1/conversations/{conversation['id']}/messages",
+            json={"text": "unauthorized"},
+        )
+        stream = await client.get(f"/v1/runs/{run['id']}/events")
+        cancel = await client.post(f"/v1/runs/{run['id']}/cancel")
+
+    outsider_app = _app(repositories, runtime, actor=_actor(org_id="org-2"))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=outsider_app), base_url="http://testserver"
+    ) as client:
+        outsider_message = await client.post(
+            f"/v1/conversations/{conversation['id']}/messages",
+            json={"text": "cross tenant"},
+        )
+        outsider_cancel = await client.post(f"/v1/runs/{run['id']}/cancel")
+        missing_message = await client.post(
+            "/v1/conversations/missing/messages",
+            json={"text": "missing"},
+        )
+        missing_cancel = await client.post("/v1/runs/missing/cancel")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=owner_app), base_url="http://testserver"
+    ) as client:
+        await client.post(f"/v1/runs/{run['id']}/cancel")
+
+    assert message.status_code == 403
+    assert stream.status_code == 403
+    assert cancel.status_code == 403
+    assert outsider_message.status_code == 403
+    assert outsider_cancel.status_code == 403
+    assert missing_message.status_code == 404
+    assert missing_cancel.status_code == 404
 
 
 @pytest.mark.asyncio
@@ -447,6 +627,11 @@ async def test_admin_catalogs_require_admin_and_return_read_only_metadata(tmp_pa
                 organization_id=org_id,
                 external_id="cluster-a",
                 name="Primary",
+                metadata={
+                    "region": "us-east-1",
+                    "authorization": "Bearer cluster-secret",
+                    "api_key": "secret-key",
+                },
                 cluster_id="00000000-0000-0000-0000-000000000001",
             ),
         )
@@ -498,21 +683,72 @@ async def test_admin_catalogs_require_admin_and_return_read_only_metadata(tmp_pa
     ]
     assert "credential_env_var" not in models.text
     assert clusters.json()[0]["name"] == "Primary"
+    assert "metadata" not in clusters.json()[0]
+    assert "cluster-secret" not in clusters.text
+    assert "secret-key" not in clusters.text
     assert skills.json()[0]["name"] == "workload-health"
 
 
-def test_workbench_uses_bearer_fetch_stream_and_dom_safe_text_rendering() -> None:
-    """Would fail if the browser exposed the token persistently or interpreted tool output as HTML."""
-    script = (WEB_ROOT / "static" / "app.js").read_text(encoding="utf-8")
-    template = (WEB_ROOT / "templates" / "index.html").read_text(encoding="utf-8")
+@pytest.mark.asyncio
+async def test_operation_lookup_enforces_scope_and_handles_missing_ids() -> None:
+    """Would fail if Operation reads skipped ownership/scope or leaked missing records as 500s."""
+    repositories = _Repositories()
+    runtime = _ChatRuntime()
+    owner = _actor()
+    owner_app = _app(repositories, runtime, actor=owner)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=owner_app), base_url="http://testserver"
+    ) as client:
+        conversation = (
+            await client.post(
+                "/v1/conversations",
+                json={
+                    "scope": {
+                        "environment": "prod",
+                        "cluster_ids": ["cluster-a"],
+                        "namespaces": ["payments"],
+                    }
+                },
+            )
+        ).json()
+        run = (
+            await client.post(
+                f"/v1/conversations/{conversation['id']}/messages",
+                json={"text": "inspect"},
+            )
+        ).json()
+        await runtime.started.wait()
+        operation = OperationRecord.new(
+            run_id=run["id"],
+            snapshot=OperationSnapshot(
+                tool_name="resource_query",
+                status=OperationStatus.INVESTIGATING,
+            ),
+        )
+        await repositories.operations.add(operation)
+        allowed = await client.get(f"/v1/operations/{operation.id}")
+        missing_operation = await client.get("/v1/operations/missing")
+        missing_run = await client.get("/v1/runs/missing/events")
+        await asyncio.sleep(0)
 
-    assert "EventSource" not in script
-    assert "Authorization" in script and "response.body.getReader()" in script
-    assert "localStorage" not in script and "sessionStorage" not in script
-    assert ".innerHTML" not in script
-    assert ".textContent" in script
-    assert 'startsWith("evidence://")' in script
-    assert "encodeURIComponent(approvalId)" in script
-    assert "Tool calls" in template
-    assert "Approvals" in template
-    assert "Operation outcome" in template
+    insufficient_app = _app(
+        repositories,
+        runtime,
+        actor=_actor(roles=frozenset({"operator"})),
+    )
+    outsider_app = _app(repositories, runtime, actor=_actor(org_id="org-2"))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=insufficient_app), base_url="http://testserver"
+    ) as client:
+        insufficient = await client.get(f"/v1/operations/{operation.id}")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=outsider_app), base_url="http://testserver"
+    ) as client:
+        outsider = await client.get(f"/v1/operations/{operation.id}")
+
+    assert allowed.status_code == 200
+    assert allowed.json()["id"] == operation.id
+    assert missing_operation.status_code == 404
+    assert missing_run.status_code == 404
+    assert insufficient.status_code == 403
+    assert outsider.status_code == 403

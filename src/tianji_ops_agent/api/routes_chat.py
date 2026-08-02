@@ -125,6 +125,11 @@ class ChatRouteServices:
                 await task
         return await self.sessions.cancel_run(run_id)
 
+    async def shutdown(self) -> None:
+        """Cancel and persist every run still owned by this process."""
+        for run_id in tuple(self.active_tasks):
+            await self.cancel(run_id)
+
 
 router = APIRouter(prefix="/v1", tags=["chat"])
 
@@ -240,6 +245,13 @@ async def _conversation_for_actor(
         ) from exc
     if conversation.organization_id != actor.organization_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+    try:
+        persisted_scope = ConversationScopeInput.model_validate(
+            conversation.context.get("scope", {})
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden") from exc
+    _authorize_scope(actor, persisted_scope)
     return conversation
 
 

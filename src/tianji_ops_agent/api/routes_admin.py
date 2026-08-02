@@ -19,7 +19,8 @@ class _ClusterCatalog(Protocol):
 
 
 class _AdminRepositories(Protocol):
-    clusters: _ClusterCatalog
+    @property
+    def clusters(self) -> _ClusterCatalog: ...
 
 
 @dataclass(frozen=True)
@@ -45,7 +46,6 @@ async def list_clusters(
             "external_id": record.external_id,
             "name": record.name,
             "environment_id": record.environment_id,
-            "metadata": dict(record.metadata),
         }
         for record in records
     ]

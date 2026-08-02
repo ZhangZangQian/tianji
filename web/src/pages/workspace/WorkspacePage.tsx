@@ -1,0 +1,137 @@
+import { Card, Flex, Grid } from 'antd'
+import { useEffect, useMemo, useReducer, useState } from 'react'
+
+import { ApprovalCard } from '@/entities/approval/ui/ApprovalCard'
+import { createInitialWorkspaceState, workspaceReducer } from '@/entities/agent-event/model/workspace-reducer'
+import { useApprovalDecision } from '@/features/approval-decision/api/useApprovalDecision'
+import { useAuthStore } from '@/features/auth-session/model/auth-store'
+import { useCancelRun } from '@/features/cancel-run/api/useCancelRun'
+import { useCreateConversation } from '@/features/create-conversation/api/useCreateConversation'
+import { RunStreamClient } from '@/features/run-stream/api/RunStreamClient'
+import { useSendMessage } from '@/features/send-message/api/useSendMessage'
+import { ApiError } from '@/shared/api/ApiError'
+
+import { ConnectionBanner } from './ui/ConnectionBanner'
+import { ConversationHeader } from './ui/ConversationHeader'
+import { MessageComposer } from './ui/MessageComposer'
+import { MessageTimeline } from './ui/MessageTimeline'
+import { RunContextRail } from './ui/RunContextRail'
+import { ToolCallCard } from './ui/ToolCallCard'
+
+export function WorkspacePage() {
+  const token = useAuthStore((state) => state.token) ?? ''
+  const setToken = useAuthStore((state) => state.setToken)
+  const [state, dispatch] = useReducer(workspaceReducer, undefined, createInitialWorkspaceState)
+  const [draft, setDraft] = useState('')
+  const [conversationId, setConversationId] = useState<string | null>(null)
+  const [runId, setRunId] = useState<string | null>(null)
+  const createConversation = useCreateConversation()
+  const sendMessage = useSendMessage()
+  const cancelRun = useCancelRun()
+  const approvalDecision = useApprovalDecision()
+  const streamClient = useMemo(() => new RunStreamClient(), [])
+  const screens = Grid.useBreakpoint()
+  const compactRail = screens.md === false
+
+  useEffect(() => {
+    if (!runId || !token) return
+    return streamClient.subscribe({
+      runId,
+      token,
+      onEvent: (streamEvent) => {
+        if (isAgentEvent(streamEvent.data)) {
+          dispatch({ type: 'agent_event', position: streamEvent.id, event: streamEvent.data })
+        }
+      },
+      onState: (streamState) => dispatch({ type: 'connection_changed', status: streamState.status }),
+    })
+  }, [runId, streamClient, token])
+
+  const submit = async () => {
+    const text = draft.trim()
+    if (!token || !text || sendMessage.isPending || cancelRun.isPending) return
+    try {
+      let currentConversation = conversationId
+      if (!currentConversation) {
+        dispatch({ type: 'conversation_creating' })
+        const created = await createConversation.mutateAsync()
+        currentConversation = created.id
+        setConversationId(created.id)
+      }
+      const run = await sendMessage.mutateAsync({ conversationId: currentConversation, text })
+      dispatch({ type: 'message_submitted', text })
+      setDraft('')
+      setRunId(run.id)
+    } catch (error) {
+      dispatch({ type: 'request_failed', detail: safeErrorDetail(error) })
+    }
+  }
+
+  const cancel = async () => {
+    if (!runId) return
+    try {
+      await cancelRun.mutateAsync(runId)
+      setRunId(null)
+      dispatch({ type: 'cancelled' })
+    } catch (error) {
+      dispatch({ type: 'request_failed', detail: safeErrorDetail(error) })
+    }
+  }
+
+  const decideApproval = async (approvalId: string, approved: boolean) => {
+    await approvalDecision.mutateAsync({ approvalId, approved })
+    dispatch({ type: 'approval_decided', id: approvalId, approved })
+  }
+
+  const reset = () => {
+    setConversationId(null)
+    setRunId(null)
+    setDraft('')
+    dispatch({ type: 'reset' })
+  }
+
+  return (
+    <section aria-labelledby="workspace-title">
+      <Flex vertical gap={16}>
+        <ConversationHeader token={token} status={state.status} onTokenChange={setToken} onNewSession={reset} />
+        <ConnectionBanner status={state.status} error={state.error} />
+        <Flex gap={16} align="flex-start" wrap={compactRail}>
+          <Card style={{ flex: '1 1 520px', minWidth: 0 }}>
+            <Flex vertical gap={16}>
+              <MessageTimeline messages={state.messages} />
+              {state.toolCalls.map((toolCall) => <ToolCallCard key={toolCall.callId} toolCall={toolCall} />)}
+              {state.approvals.map((approval) => (
+                <ApprovalCard
+                  key={approval.id}
+                  approval={approval}
+                  disabled={cancelRun.isPending}
+                  onDecision={decideApproval}
+                />
+              ))}
+              <MessageComposer
+                draft={draft}
+                disabled={!token || sendMessage.isPending || cancelRun.isPending}
+                sending={sendMessage.isPending || createConversation.isPending}
+                canCancel={Boolean(runId) && !['completed', 'failed', 'cancelled'].includes(state.status)}
+                cancelling={cancelRun.isPending}
+                onDraftChange={setDraft}
+                onSend={() => void submit()}
+                onCancel={() => void cancel()}
+              />
+            </Flex>
+          </Card>
+          <RunContextRail state={state} compact={compactRail} />
+        </Flex>
+      </Flex>
+    </section>
+  )
+}
+
+function safeErrorDetail(error: unknown): string {
+  if (error instanceof ApiError) return error.detail
+  return 'Request failed'
+}
+
+function isAgentEvent(value: unknown): value is { type: string; [key: string]: unknown } {
+  return value !== null && typeof value === 'object' && 'type' in value && typeof value.type === 'string'
+}

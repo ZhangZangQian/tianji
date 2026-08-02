@@ -12,7 +12,6 @@ dependencies = [
     "fastapi",
     "httpx",
     "httpx2",
-    "jinja2",
     "kubernetes-asyncio",
     "langgraph-checkpoint-postgres>=3.1.1",
     "psycopg-pool",
