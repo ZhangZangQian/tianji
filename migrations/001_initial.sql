@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS environments (
     metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (organization_id, name)
+    UNIQUE (organization_id, name),
+    CONSTRAINT environments_organization_id_id_key UNIQUE (organization_id, id)
 );
 
 CREATE TABLE IF NOT EXISTS clusters (
@@ -44,7 +45,11 @@ CREATE TABLE IF NOT EXISTS clusters (
     metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (organization_id, external_id)
+    UNIQUE (organization_id, external_id),
+    CONSTRAINT clusters_organization_id_id_key UNIQUE (organization_id, id),
+    CONSTRAINT clusters_organization_environment_fkey
+        FOREIGN KEY (organization_id, environment_id)
+        REFERENCES environments (organization_id, id) ON DELETE RESTRICT
 );
 
 CREATE TABLE IF NOT EXISTS conversations (
@@ -54,7 +59,8 @@ CREATE TABLE IF NOT EXISTS conversations (
     title text,
     context jsonb NOT NULL DEFAULT '{}'::jsonb,
     created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now()
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT conversations_organization_id_id_key UNIQUE (organization_id, id)
 );
 
 CREATE TABLE IF NOT EXISTS agent_runs (
@@ -97,7 +103,10 @@ CREATE TABLE IF NOT EXISTS incidents (
     payload jsonb NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (organization_id, fingerprint)
+    UNIQUE (organization_id, fingerprint),
+    CONSTRAINT incidents_organization_conversation_fkey
+        FOREIGN KEY (organization_id, conversation_id)
+        REFERENCES conversations (organization_id, id) ON DELETE RESTRICT
 );
 
 CREATE TABLE IF NOT EXISTS approvals (
@@ -122,7 +131,8 @@ CREATE TABLE IF NOT EXISTS installed_skills (
     content_root text NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (organization_id, name, digest)
+    UNIQUE (organization_id, name, digest),
+    CONSTRAINT installed_skills_organization_id_id_key UNIQUE (organization_id, id)
 );
 
 CREATE TABLE IF NOT EXISTS skill_assignments (
@@ -133,7 +143,10 @@ CREATE TABLE IF NOT EXISTS skill_assignments (
     enabled boolean NOT NULL DEFAULT true,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (organization_id, installed_skill_id, agent_profile)
+    UNIQUE (organization_id, installed_skill_id, agent_profile),
+    CONSTRAINT skill_assignments_organization_skill_fkey
+        FOREIGN KEY (organization_id, installed_skill_id)
+        REFERENCES installed_skills (organization_id, id) ON DELETE RESTRICT
 );
 
 CREATE TABLE IF NOT EXISTS application_events (
@@ -154,6 +167,7 @@ CREATE INDEX IF NOT EXISTS application_events_aggregate_position_idx
 CREATE TABLE IF NOT EXISTS tool_call_records (
     id uuid PRIMARY KEY,
     organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
+    cluster_id uuid NOT NULL REFERENCES clusters(id) ON DELETE RESTRICT,
     run_id uuid REFERENCES agent_runs(id) ON DELETE RESTRICT,
     call_id text NOT NULL,
     tool_name text NOT NULL,
@@ -163,7 +177,10 @@ CREATE TABLE IF NOT EXISTS tool_call_records (
     result_payload jsonb,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (organization_id, idempotency_key)
+    UNIQUE (organization_id, cluster_id, idempotency_key),
+    CONSTRAINT tool_call_records_organization_cluster_fkey
+        FOREIGN KEY (organization_id, cluster_id)
+        REFERENCES clusters (organization_id, id) ON DELETE RESTRICT
 );
 
 DO $$

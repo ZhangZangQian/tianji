@@ -15,7 +15,11 @@ from tianji_ops_agent.adapters._safe_results import (
     tool_result_json_size,
 )
 from tianji_ops_agent.domain.models import EvidenceRef, ToolResult
-from tianji_ops_agent.evidence.store import EvidenceStore
+from tianji_ops_agent.evidence.store import (
+    EvidenceStoreLike,
+    put_evidence,
+    read_redacted_evidence,
+)
 
 
 class PrometheusAdapter:
@@ -28,7 +32,7 @@ class PrometheusAdapter:
         base_url: str,
         auth_headers: Mapping[str, str],
         timeout: float,
-        evidence_store: EvidenceStore,
+        evidence_store: EvidenceStoreLike,
         max_series: int = 100,
         max_samples: int = 1_000,
         max_labels: int = 1_000,
@@ -99,13 +103,16 @@ class PrometheusAdapter:
         )
         if not isinstance(safe_value, list):
             raise TypeError("redacted Prometheus series must remain a list")
-        evidence_ref = self._evidence_store.put(
+        evidence_ref = await put_evidence(
+            self._evidence_store,
             source="prometheus",
             content=response.content,
             locator=f"{self._base_url}/api/v1/query_range",
             query={"expression": expression, "start": start, "end": end},
         )
-        evidence_truncated = self._evidence_store.read_redacted(evidence_ref).truncated
+        evidence_truncated = (
+            await read_redacted_evidence(self._evidence_store, evidence_ref)
+        ).truncated
         return _bounded_prometheus_result(
             safe_value,
             evidence_ref=evidence_ref,

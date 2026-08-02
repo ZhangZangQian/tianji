@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, replace
@@ -18,6 +19,8 @@ from tianji_ops_agent.domain.states import (
     OperationSnapshot,
     RunSnapshot,
 )
+from tianji_ops_agent.evidence.bounds import JsonBounder, JsonBounds, fit_json_bytes
+from tianji_ops_agent.evidence.redaction import Redactor
 from tianji_ops_agent.evidence.store import (
     EncryptionMetadata,
     EvidenceSource,
@@ -34,6 +37,14 @@ from tianji_ops_agent.sessions.repository import (
     RunRepository,
 )
 from tianji_ops_agent.storage.postgres import DictConnection, PostgresDatabase, QueryParameters
+
+_MAX_AUDIT_PAYLOAD_BYTES = 65_536
+_AUDIT_JSON_BOUNDS = JsonBounds(
+    max_total_items=512,
+    max_mapping_items=128,
+    max_depth=8,
+    max_string_bytes=8_192,
+)
 
 
 def _now() -> datetime:
@@ -313,6 +324,7 @@ class SkillAssignmentRecord:
 class ToolCallRecord:
     id: str
     organization_id: str
+    cluster_id: str
     run_id: str | None
     call_id: str
     tool_name: str
@@ -328,6 +340,7 @@ class ToolCallRecord:
         cls,
         *,
         organization_id: str,
+        cluster_id: str,
         call_id: str,
         tool_name: str,
         request_fingerprint: str,
@@ -340,6 +353,7 @@ class ToolCallRecord:
         return cls(
             id=tool_call_id or _id(),
             organization_id=organization_id,
+            cluster_id=cluster_id,
             run_id=run_id,
             call_id=call_id,
             tool_name=tool_name,
@@ -442,7 +456,7 @@ class ToolCallRepository(Protocol):
     async def add(self, record: ToolCallRecord) -> None: ...
 
     async def get_by_idempotency_key(
-        self, organization_id: str, idempotency_key: str
+        self, organization_id: str, cluster_id: str, idempotency_key: str
     ) -> ToolCallRecord | None: ...
 
     async def update(self, record: ToolCallRecord) -> None: ...
@@ -623,6 +637,14 @@ class _ConversationRepository(_PostgresRepository):
         )
         return _conversation(row)
 
+    async def get_for_update(self, conversation_id: str) -> ConversationRecord:
+        row = await self._fetch_one(
+            "SELECT * FROM conversations WHERE id = %s FOR UPDATE",
+            (_uuid(conversation_id),),
+            missing=f"unknown conversation: {conversation_id}",
+        )
+        return _conversation(row)
+
     async def update_status(
         self, conversation_id: str, status: ConversationStatus
     ) -> ConversationRecord:
@@ -667,6 +689,14 @@ class _RunRepository(_PostgresRepository):
         )
         return _run(row)
 
+    async def get_for_update(self, run_id: str) -> AgentRunRecord:
+        row = await self._fetch_one(
+            "SELECT * FROM agent_runs WHERE id = %s FOR UPDATE",
+            (_uuid(run_id),),
+            missing=f"unknown run: {run_id}",
+        )
+        return _run(row)
+
     async def update_snapshot(self, run_id: str, snapshot: RunSnapshot) -> AgentRunRecord:
         row = await self._fetch_one(
             """
@@ -684,6 +714,27 @@ class _RunRepository(_PostgresRepository):
             missing=f"unknown run: {run_id}",
         )
         return _run(row)
+
+    async def has_active_for_conversation(
+        self, conversation_id: str, *, excluding_run_id: str | None = None
+    ) -> bool:
+        row = await self._fetch_one(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM agent_runs
+                WHERE conversation_id = %s
+                  AND status IN ('queued', 'running', 'waiting')
+                  AND (%s::uuid IS NULL OR id <> %s::uuid)
+            ) AS active
+            """,
+            (
+                _uuid(conversation_id),
+                _uuid(excluding_run_id) if excluding_run_id else None,
+                _uuid(excluding_run_id) if excluding_run_id else None,
+            ),
+        )
+        return bool(row["active"])
 
 
 class _OperationRepository(_PostgresRepository):
@@ -805,7 +856,11 @@ class _ApprovalRepository(_PostgresRepository):
                 approval.request_hash,
                 approval.status,
                 _jsonb(approval.request_payload),
-                _jsonb(approval.decision_payload) if approval.decision_payload else None,
+                (
+                    _jsonb(approval.decision_payload)
+                    if approval.decision_payload is not None
+                    else None
+                ),
                 approval.created_at,
                 approval.updated_at,
             ),
@@ -828,7 +883,11 @@ class _ApprovalRepository(_PostgresRepository):
             """,
             (
                 approval.status,
-                _jsonb(approval.decision_payload) if approval.decision_payload else None,
+                (
+                    _jsonb(approval.decision_payload)
+                    if approval.decision_payload is not None
+                    else None
+                ),
                 _uuid(approval.id),
             ),
         )
@@ -1034,34 +1093,36 @@ class _ToolCallRepository(_PostgresRepository):
         await self._execute(
             """
             INSERT INTO tool_call_records
-                (id, organization_id, run_id, call_id, tool_name, idempotency_key,
-                 request_fingerprint, payload, result_payload, created_at, updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                (id, organization_id, cluster_id, run_id, call_id, tool_name,
+                 idempotency_key, request_fingerprint, payload, result_payload,
+                 created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 _uuid(record.id),
                 _uuid(record.organization_id),
+                _uuid(record.cluster_id),
                 _uuid(record.run_id) if record.run_id else None,
                 record.call_id,
                 record.tool_name,
                 record.idempotency_key,
                 record.request_fingerprint,
                 _jsonb(record.payload),
-                _jsonb(record.result_payload) if record.result_payload else None,
+                _jsonb(record.result_payload) if record.result_payload is not None else None,
                 record.created_at,
                 record.updated_at,
             ),
         )
 
     async def get_by_idempotency_key(
-        self, organization_id: str, idempotency_key: str
+        self, organization_id: str, cluster_id: str, idempotency_key: str
     ) -> ToolCallRecord | None:
         rows = await self._fetch_all(
             """
             SELECT * FROM tool_call_records
-            WHERE organization_id = %s AND idempotency_key = %s
+            WHERE organization_id = %s AND cluster_id = %s AND idempotency_key = %s
             """,
-            (_uuid(organization_id), idempotency_key),
+            (_uuid(organization_id), _uuid(cluster_id), idempotency_key),
         )
         return _tool_call(rows[0]) if rows else None
 
@@ -1069,7 +1130,7 @@ class _ToolCallRepository(_PostgresRepository):
         await self._execute(
             "UPDATE tool_call_records SET result_payload = %s WHERE id = %s",
             (
-                _jsonb(record.result_payload) if record.result_payload else None,
+                _jsonb(record.result_payload) if record.result_payload is not None else None,
                 _uuid(record.id),
             ),
         )
@@ -1077,10 +1138,11 @@ class _ToolCallRepository(_PostgresRepository):
 
 class _AuditRepository(_PostgresRepository):
     async def append(self, event: AuditEvent) -> AuditEventRecord:
-        payload = cast(
+        raw_payload = cast(
             Mapping[str, object],
             event.model_dump(mode="json", warnings="none", fallback=str),
         )
+        payload = _safe_audit_payload(raw_payload)
         record = AuditEventRecord(
             id=_id(),
             organization_id=event.call.actor.organization_id,
@@ -1119,6 +1181,17 @@ class _AuditRepository(_PostgresRepository):
             (_uuid(organization_id),),
         )
         return tuple(_audit_event(row) for row in rows)
+
+
+def _safe_audit_payload(payload: Mapping[str, object]) -> Mapping[str, object]:
+    redacted = json.loads(Redactor().redact(payload).text)
+    if not isinstance(redacted, Mapping):
+        raise TypeError("redacted audit payload must remain an object")
+    bounded = JsonBounder(_AUDIT_JSON_BOUNDS).bound(redacted)
+    fitted, _ = fit_json_bytes(bounded, max_bytes=_MAX_AUDIT_PAYLOAD_BYTES)
+    if not isinstance(fitted, Mapping):
+        raise TypeError("bounded audit payload must remain an object")
+    return {str(key): item for key, item in fitted.items()}
 
 
 class PostgresRepositories:
@@ -1302,6 +1375,7 @@ def _tool_call(row: DictRow) -> ToolCallRecord:
     return ToolCallRecord(
         id=str(row["id"]),
         organization_id=str(row["organization_id"]),
+        cluster_id=str(row["cluster_id"]),
         run_id=str(row["run_id"]) if row["run_id"] else None,
         call_id=cast(str, row["call_id"]),
         tool_name=cast(str, row["tool_name"]),

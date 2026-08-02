@@ -17,7 +17,11 @@ from tianji_ops_agent.evidence.bounds import (
     JsonBounds,
     bound_text,
 )
-from tianji_ops_agent.evidence.store import EvidenceStore
+from tianji_ops_agent.evidence.store import (
+    EvidenceStoreLike,
+    put_evidence,
+    read_redacted_evidence,
+)
 
 _REQUIRED_CHANGE_FIELDS = ("id", "cluster", "workload", "occurred_at")
 _RESERVED_CHANGE_FIELDS = frozenset((*_REQUIRED_CHANGE_FIELDS, "summary"))
@@ -30,7 +34,7 @@ class ChangeEvidenceAdapter:
         self,
         *,
         fixtures: Sequence[Mapping[str, object]],
-        evidence_store: EvidenceStore,
+        evidence_store: EvidenceStoreLike,
         max_results: int = 100,
         max_nested_items: int = 1_000,
         max_mapping_items: int = 100,
@@ -111,7 +115,8 @@ class ChangeEvidenceAdapter:
                 retryable=False,
                 summary="Change evidence fixtures are invalid.",
             )
-        evidence_ref = self._evidence_store.put(
+        evidence_ref = await put_evidence(
+            self._evidence_store,
             source="change",
             content=matches,
             locator="change://fixtures",
@@ -122,7 +127,9 @@ class ChangeEvidenceAdapter:
                 "end": end_at.isoformat(),
             },
         )
-        evidence_truncated = self._evidence_store.read_redacted(evidence_ref).truncated
+        evidence_truncated = (
+            await read_redacted_evidence(self._evidence_store, evidence_ref)
+        ).truncated
         return _bounded_change_result(
             safe_value,
             evidence_ref=evidence_ref,

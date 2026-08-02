@@ -86,6 +86,14 @@ class EvidenceRepository(Protocol):
     def get(self, uri: str) -> StoredEvidence: ...
 
 
+class AsyncEvidenceRepository(Protocol):
+    """Non-blocking persistence seam for async application adapters."""
+
+    async def add(self, record: StoredEvidence) -> None: ...
+
+    async def get(self, uri: str) -> StoredEvidence: ...
+
+
 class InMemoryEvidenceRepository:
     """Deterministic repository for the MVP control plane and unit tests."""
 
@@ -105,6 +113,9 @@ class InMemoryEvidenceRepository:
 
     def uris(self) -> tuple[str, ...]:
         return tuple(sorted(self._records))
+
+    def remove(self, uri: str) -> None:
+        self._records.pop(uri, None)
 
 
 class EvidenceStore:
@@ -192,17 +203,7 @@ class EvidenceStore:
     def read_redacted(self, evidence: EvidenceRef | str) -> RedactedEvidence:
         """Read the Agent-safe evidence view without exposing ciphertext or raw content."""
         uri = evidence.uri if isinstance(evidence, EvidenceRef) else evidence
-        record = self._repository.get(uri)
-        query_snapshot = thaw_json_value(record.query)
-        if not isinstance(query_snapshot, Mapping):
-            raise TypeError("stored evidence query must remain an object")
-        return RedactedEvidence(
-            ref=record.ref,
-            locator=record.locator,
-            query=freeze_json_mapping(query_snapshot),
-            excerpt=record.excerpt,
-            truncated=record.truncated,
-        )
+        return _redacted_evidence(self._repository.get(uri))
 
     def redact_for_agent(self, value: object) -> object:
         """Return a JSON-safe redacted value for bounded tool result construction."""
@@ -235,6 +236,121 @@ class EvidenceStore:
         nonce = os.urandom(12)
         ciphertext = AESGCM(key).encrypt(nonce, raw, uri.encode("utf-8"))
         return ciphertext, EncryptionMetadata(key_id=config.key_id, nonce=nonce)
+
+
+class AsyncEvidenceStore:
+    """Async PostgreSQL-compatible evidence storage with the same safety transforms."""
+
+    def __init__(
+        self,
+        repository: AsyncEvidenceRepository,
+        redactor: Redactor,
+        *,
+        max_excerpt_bytes: int = 16_384,
+        max_locator_bytes: int = 2_048,
+        max_query_bytes: int = 8_192,
+        max_metadata_items: int = 256,
+        max_metadata_mapping_items: int = 64,
+        max_metadata_depth: int = 8,
+        max_metadata_string_bytes: int = 1_024,
+        redaction_version: str = "redactor-v1",
+        raw_retention: Mapping[EvidenceSource, RawRetentionConfig] | None = None,
+    ) -> None:
+        self._repository = repository
+        self._staging_repository = InMemoryEvidenceRepository()
+        self._builder = EvidenceStore(
+            self._staging_repository,
+            redactor,
+            max_excerpt_bytes=max_excerpt_bytes,
+            max_locator_bytes=max_locator_bytes,
+            max_query_bytes=max_query_bytes,
+            max_metadata_items=max_metadata_items,
+            max_metadata_mapping_items=max_metadata_mapping_items,
+            max_metadata_depth=max_metadata_depth,
+            max_metadata_string_bytes=max_metadata_string_bytes,
+            redaction_version=redaction_version,
+            raw_retention=raw_retention,
+        )
+
+    async def put(
+        self,
+        *,
+        source: EvidenceSource,
+        content: object,
+        locator: str,
+        query: Mapping[str, object] | None = None,
+        captured_at: datetime | None = None,
+    ) -> EvidenceRef:
+        ref = self._builder.put(
+            source=source,
+            content=content,
+            locator=locator,
+            query=query,
+            captured_at=captured_at,
+        )
+        record = self._staging_repository.get(ref.uri)
+        try:
+            await self._repository.add(record)
+        finally:
+            self._staging_repository.remove(ref.uri)
+        return ref
+
+    async def read_redacted(self, evidence: EvidenceRef | str) -> RedactedEvidence:
+        uri = evidence.uri if isinstance(evidence, EvidenceRef) else evidence
+        return _redacted_evidence(await self._repository.get(uri))
+
+    def redact_for_agent(self, value: object) -> object:
+        return self._builder.redact_for_agent(value)
+
+
+type EvidenceStoreLike = EvidenceStore | AsyncEvidenceStore
+
+
+async def put_evidence(
+    store: EvidenceStoreLike,
+    *,
+    source: EvidenceSource,
+    content: object,
+    locator: str,
+    query: Mapping[str, object] | None = None,
+    captured_at: datetime | None = None,
+) -> EvidenceRef:
+    if isinstance(store, AsyncEvidenceStore):
+        return await store.put(
+            source=source,
+            content=content,
+            locator=locator,
+            query=query,
+            captured_at=captured_at,
+        )
+    return store.put(
+        source=source,
+        content=content,
+        locator=locator,
+        query=query,
+        captured_at=captured_at,
+    )
+
+
+async def read_redacted_evidence(
+    store: EvidenceStoreLike, evidence: EvidenceRef | str
+) -> RedactedEvidence:
+    if isinstance(store, AsyncEvidenceStore):
+        return await store.read_redacted(evidence)
+    return store.read_redacted(evidence)
+
+
+def _redacted_evidence(record: StoredEvidence) -> RedactedEvidence:
+    query_snapshot = thaw_json_value(record.query)
+    if not isinstance(query_snapshot, Mapping):
+        raise TypeError("stored evidence query must remain an object")
+    return RedactedEvidence(
+        ref=record.ref,
+        locator=record.locator,
+        query=freeze_json_mapping(query_snapshot),
+        excerpt=record.excerpt,
+        truncated=record.truncated,
+    )
 
 
 def _content_bytes(content: object) -> bytes:

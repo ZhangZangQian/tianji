@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from copy import deepcopy
@@ -12,8 +13,10 @@ from tianji_ops_agent.agent.events import (
     BudgetConsumption,
     RunFinished,
     RunStarted,
+    ToolCallCompleted,
     ToolCallProposed,
 )
+from tianji_ops_agent.agent.events import RunFailed as AgentRunFailed
 from tianji_ops_agent.domain.reducer import InvalidTransition
 from tianji_ops_agent.domain.states import ConversationStatus, RunSnapshot
 from tianji_ops_agent.sessions.repository import (
@@ -42,6 +45,9 @@ class _ConversationRepository:
     async def get(self, conversation_id: str) -> ConversationRecord:
         return self.records[conversation_id]
 
+    async def get_for_update(self, conversation_id: str) -> ConversationRecord:
+        return self.records[conversation_id]
+
     async def add(self, conversation: ConversationRecord) -> None:
         self.records[conversation.id] = conversation
 
@@ -62,6 +68,9 @@ class _RunRepository:
     async def get(self, run_id: str) -> AgentRunRecord:
         return self.records[run_id]
 
+    async def get_for_update(self, run_id: str) -> AgentRunRecord:
+        return self.records[run_id]
+
     async def add(self, run: AgentRunRecord) -> None:
         self.actions.append("run.add")
         self.records[run.id] = run
@@ -72,6 +81,17 @@ class _RunRepository:
         updated = current.with_snapshot(snapshot)
         self.records[run_id] = updated
         return updated
+
+    async def has_active_for_conversation(
+        self, conversation_id: str, *, excluding_run_id: str | None = None
+    ) -> bool:
+        active_statuses = {"queued", "running", "waiting"}
+        return any(
+            record.conversation_id == conversation_id
+            and record.id != excluding_run_id
+            and record.status.value in active_statuses
+            for record in self.records.values()
+        )
 
 
 class _OperationRepository:
@@ -199,6 +219,32 @@ async def test_finished_chat_returns_conversation_to_idle(
     assert conversation.status is ConversationStatus.IDLE
 
 
+async def test_conversation_stays_active_until_its_last_active_run_finishes(
+    session_service: SessionService, repositories: _MemoryRepositories
+) -> None:
+    """Would fail if finishing one of several runs incorrectly idled the Conversation."""
+    first = await session_service.create_run(conversation_id="conv-1", input_text="first")
+    second = await session_service.create_run(conversation_id="conv-1", input_text="second")
+    await session_service.apply_agent_event(first.id, RunStarted(run_id=first.id))
+    await session_service.apply_agent_event(second.id, RunStarted(run_id=second.id))
+
+    await session_service.apply_agent_event(
+        first.id,
+        RunFinished(outcome="responded", consumed_budget=_budget()),
+    )
+
+    conversation = await repositories.conversations.get("conv-1")
+    assert conversation.status is ConversationStatus.ACTIVE
+
+    await session_service.apply_agent_event(
+        second.id,
+        RunFinished(outcome="responded", consumed_budget=_budget()),
+    )
+
+    conversation = await repositories.conversations.get("conv-1")
+    assert conversation.status is ConversationStatus.IDLE
+
+
 async def test_skill_helper_tool_does_not_create_operation(
     session_service: SessionService, repositories: _MemoryRepositories
 ) -> None:
@@ -217,6 +263,314 @@ async def test_skill_helper_tool_does_not_create_operation(
 
     assert stored.snapshot.operation is None
     assert await repositories.operations.for_run(run.id) is None
+
+
+async def test_second_operations_tool_reuses_the_existing_operation(
+    session_service: SessionService, repositories: _MemoryRepositories
+) -> None:
+    """Would fail if every real tool call tried to create a second Operation."""
+    run = await session_service.create_run(conversation_id="conv-1", input_text="inspect")
+    await session_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    first = await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-1",
+            tool_name="resource_query",
+            arguments={"kind": "Pod"},
+        ),
+    )
+
+    stored = await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-2",
+            tool_name="telemetry_query",
+            arguments={"expression": "up"},
+        ),
+    )
+
+    operation = await repositories.operations.for_run(run.id)
+    assert stored.snapshot.operation == first.snapshot.operation
+    assert operation is not None and operation.snapshot == stored.snapshot.operation
+
+
+async def test_successful_mutation_result_advances_operation_to_executing(
+    session_service: SessionService,
+) -> None:
+    """Would fail if completed governed mutations never advanced the Operation lifecycle."""
+    run = await session_service.create_run(conversation_id="conv-1", input_text="scale api")
+    await session_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-change",
+            tool_name="resource_change",
+            arguments={"operation": "scale", "replicas": 2},
+        ),
+    )
+
+    stored = await session_service.apply_agent_event(
+        run.id,
+        ToolCallCompleted(
+            call_id="call-change",
+            tool_name="resource_change",
+            result={"status": "success", "summary": "workload scaled"},
+        ),
+    )
+
+    assert stored.snapshot.operation is not None
+    assert stored.snapshot.operation.status.value == "executing"
+
+
+async def test_second_successful_mutation_reuses_executing_operation(
+    session_service: SessionService,
+) -> None:
+    """Would fail if a normal multi-step mutation tried to restart the lifecycle transition."""
+    run = await session_service.create_run(conversation_id="conv-1", input_text="repair api")
+    await session_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    for index in (1, 2):
+        await session_service.apply_agent_event(
+            run.id,
+            ToolCallProposed(
+                call_id=f"call-change-{index}",
+                tool_name="resource_change",
+                arguments={"operation": "scale", "replicas": index + 1},
+            ),
+        )
+        stored = await session_service.apply_agent_event(
+            run.id,
+            ToolCallCompleted(
+                call_id=f"call-change-{index}",
+                tool_name="resource_change",
+                result={"status": "success", "summary": "workload changed"},
+            ),
+        )
+
+    assert stored.snapshot.operation is not None
+    assert stored.snapshot.operation.status.value == "executing"
+
+
+async def test_post_mutation_evidence_requires_explicit_verified_closure(
+    session_service: SessionService, repositories: _MemoryRepositories
+) -> None:
+    """Would fail if an arbitrary evidence-bearing query could self-certify Verified."""
+    run = await session_service.create_run(conversation_id="conv-1", input_text="scale api")
+    await session_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-change",
+            tool_name="resource_change",
+            arguments={"operation": "scale", "replicas": 2},
+        ),
+    )
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallCompleted(
+            call_id="call-change",
+            tool_name="resource_change",
+            result={"status": "success", "summary": "workload scaled"},
+        ),
+    )
+
+    verifying = await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-verify",
+            tool_name="telemetry_query",
+            arguments={"expression": "up"},
+        ),
+    )
+    assert verifying.snapshot.operation is not None
+    assert verifying.snapshot.operation.status.value == "verifying"
+
+    observed = await session_service.apply_agent_event(
+        run.id,
+        ToolCallCompleted(
+            call_id="call-verify",
+            tool_name="telemetry_query",
+            result={
+                "status": "success",
+                "summary": "workload is healthy",
+                "evidence_refs": [{"uri": "evidence://prometheus/after-change"}],
+            },
+        ),
+    )
+
+    assert observed.snapshot.operation is not None
+    assert observed.snapshot.operation.status.value == "verifying"
+    operation = await repositories.operations.for_run(run.id)
+    assert operation is not None
+
+    stored = await session_service.close_operation(
+        operation.id,
+        outcome="verified",
+        evidence_references=("evidence://prometheus/after-change",),
+    )
+    assert stored.outcome is not None and stored.outcome.value == "verified"
+
+
+async def test_change_history_query_does_not_start_post_mutation_verification(
+    session_service: SessionService,
+) -> None:
+    """Would fail if historical change evidence were mistaken for current-state verification."""
+    run = await session_service.create_run(conversation_id="conv-1", input_text="scale api")
+    await session_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-change",
+            tool_name="resource_change",
+            arguments={"operation": "scale", "replicas": 2},
+        ),
+    )
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallCompleted(
+            call_id="call-change",
+            tool_name="resource_change",
+            result={"status": "success", "summary": "workload scaled"},
+        ),
+    )
+
+    stored = await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-history",
+            tool_name="change_query",
+            arguments={"workload": "api"},
+        ),
+    )
+
+    assert stored.snapshot.operation is not None
+    assert stored.snapshot.operation.status.value == "executing"
+
+
+async def test_completed_read_only_run_closes_operation_as_investigated(
+    session_service: SessionService,
+) -> None:
+    """Would fail if a successful investigation left its Operation open."""
+    run = await session_service.create_run(conversation_id="conv-1", input_text="inspect")
+    await session_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-query",
+            tool_name="telemetry_query",
+            arguments={"expression": "up"},
+        ),
+    )
+
+    stored = await session_service.apply_agent_event(
+        run.id,
+        RunFinished(outcome="completed", consumed_budget=_budget()),
+    )
+
+    assert stored.snapshot.operation is not None
+    assert stored.snapshot.operation.status.value == "closed"
+    assert stored.snapshot.operation.outcome is not None
+    assert stored.snapshot.operation.outcome.value == "investigated"
+
+
+async def test_completed_mutation_run_closes_operation_as_executed(
+    session_service: SessionService,
+) -> None:
+    """Would fail if a successful mutation were recorded as only an investigation."""
+    run = await session_service.create_run(conversation_id="conv-1", input_text="scale api")
+    await session_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-change",
+            tool_name="resource_change",
+            arguments={"operation": "scale", "replicas": 2},
+        ),
+    )
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallCompleted(
+            call_id="call-change",
+            tool_name="resource_change",
+            result={"status": "success", "summary": "workload scaled"},
+        ),
+    )
+
+    stored = await session_service.apply_agent_event(
+        run.id,
+        RunFinished(outcome="completed", consumed_budget=_budget()),
+    )
+
+    assert stored.snapshot.operation is not None
+    assert stored.snapshot.operation.outcome is not None
+    assert stored.snapshot.operation.outcome.value == "executed"
+
+
+async def test_unproven_verification_closes_operation_as_inconclusive(
+    session_service: SessionService,
+) -> None:
+    """Would fail if merely starting verification could imply a successful outcome."""
+    run = await session_service.create_run(conversation_id="conv-1", input_text="scale api")
+    await session_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-change",
+            tool_name="resource_change",
+            arguments={"operation": "scale", "replicas": 2},
+        ),
+    )
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallCompleted(
+            call_id="call-change",
+            tool_name="resource_change",
+            result={"status": "success", "summary": "workload scaled"},
+        ),
+    )
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-verify",
+            tool_name="telemetry_query",
+            arguments={"expression": "up"},
+        ),
+    )
+
+    stored = await session_service.apply_agent_event(
+        run.id,
+        RunFinished(outcome="completed", consumed_budget=_budget()),
+    )
+
+    assert stored.snapshot.operation is not None
+    assert stored.snapshot.operation.outcome is not None
+    assert stored.snapshot.operation.outcome.value == "inconclusive"
+
+
+async def test_failed_operational_run_closes_operation_as_inconclusive(
+    session_service: SessionService,
+) -> None:
+    """Would fail if a failed Run left its Operation open or implied success."""
+    run = await session_service.create_run(conversation_id="conv-1", input_text="inspect")
+    await session_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-query",
+            tool_name="telemetry_query",
+            arguments={"expression": "up"},
+        ),
+    )
+
+    stored = await session_service.apply_agent_event(
+        run.id,
+        AgentRunFailed(error="provider unavailable", consumed_budget=_budget()),
+    )
+
+    assert stored.status.value == "failed"
+    assert stored.snapshot.operation is not None
+    assert stored.snapshot.operation.status.value == "closed"
+    assert stored.snapshot.operation.outcome is not None
+    assert stored.snapshot.operation.outcome.value == "inconclusive"
 
 
 async def test_agent_event_is_appended_before_snapshot_update(
@@ -296,3 +650,81 @@ async def test_handle_input_records_input_before_creating_run(
     assert repositories.actions[:2] == ["event.append", "run.add"]
     events = await repositories.application_events.for_aggregate(run.id)
     assert [event.event_type for event in events] == ["input_received"]
+
+
+async def test_input_is_redacted_before_run_and_event_persistence(
+    session_service: SessionService, repositories: _MemoryRepositories
+) -> None:
+    """Would fail if credential-shaped user input reached either persistence representation."""
+    marker = "fixture-bearer-value"
+
+    run = await session_service.handle_input(
+        conversation_id="conv-1",
+        input_text=f"Authorization: Bearer {marker}",
+    )
+
+    stored = await repositories.runs.get(run.id)
+    events = await repositories.application_events.for_aggregate(run.id)
+    persisted = f"{stored.input_text} {events[0].payload}"
+    assert marker not in persisted
+    assert "[REDACTED]" in persisted
+
+
+async def test_agent_event_is_redacted_and_bounded_before_persistence(
+    session_service: SessionService, repositories: _MemoryRepositories
+) -> None:
+    """Would fail if an arbitrary ToolResult persisted credentials or an unbounded envelope."""
+    marker = "fixture-result-value"
+    run = await session_service.create_run(conversation_id="conv-1", input_text="inspect")
+    await session_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallCompleted(
+            call_id="call-result",
+            result={
+                "authorization": marker,
+                "items": ["x" * 4_096 for _ in range(40)],
+            },
+        ),
+    )
+
+    events = await repositories.application_events.for_aggregate(run.id)
+    payload = events[-1].payload
+    serialized = json.dumps(payload, separators=(",", ":"), sort_keys=True)
+    assert marker not in serialized
+    assert "[REDACTED]" in serialized
+    assert len(serialized.encode("utf-8")) <= 65_536
+    assert payload["type"] == "tool_call_completed"
+    assert payload["call_id"] == "call-result"
+    assert payload["tool_name"] is None
+
+
+async def test_oversized_input_is_deterministically_bounded(
+    session_service: SessionService, repositories: _MemoryRepositories
+) -> None:
+    """Would fail if one input could create an unbounded run row or event payload."""
+    run = await session_service.create_run(
+        conversation_id="conv-1",
+        input_text="x" * 32_768,
+    )
+
+    events = await repositories.application_events.for_aggregate(run.id)
+    assert len(run.input_text.encode("utf-8")) <= 16_384
+    assert len(str(events[0].payload["input_text"]).encode("utf-8")) <= 16_384
+
+
+async def test_operation_evidence_is_redacted_before_snapshot_persistence(
+    session_service: SessionService, operational_run: _OperationalRun
+) -> None:
+    """Would fail if evidence references bypassed the session persistence boundary."""
+    marker = "fixture-evidence-value"
+
+    stored = await session_service.close_operation(
+        operational_run.operation_id,
+        outcome="investigated",
+        evidence_references=(f"Authorization: Bearer {marker}",),
+    )
+
+    assert marker not in stored.snapshot.evidence_references[0]
+    assert "[REDACTED]" in stored.snapshot.evidence_references[0]

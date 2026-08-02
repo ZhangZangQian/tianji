@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import cast
 
@@ -10,6 +11,7 @@ from tianji_ops_agent.agent.events import (
     ApprovalNeeded,
     RunFinished,
     RunStarted,
+    ToolCallCompleted,
     ToolCallProposed,
 )
 from tianji_ops_agent.agent.events import (
@@ -22,14 +24,19 @@ from tianji_ops_agent.domain.states import (
     DomainEvent,
     ModelFinished,
     ModelStarted,
+    MutationStarted,
     OperationClosed,
     OperationOutcome,
+    OperationStatus,
     OperationToolCalled,
     RunFailed,
     RunOutcome,
     RunSnapshot,
     RunStatus,
+    VerificationStarted,
 )
+from tianji_ops_agent.evidence.bounds import JsonBounder, JsonBounds, bound_text, fit_json_bytes
+from tianji_ops_agent.evidence.redaction import Redactor
 from tianji_ops_agent.sessions.repository import (
     AgentRunRecord,
     ApplicationEventRecord,
@@ -40,13 +47,32 @@ from tianji_ops_agent.sessions.repository import (
 _OPERATION_TOOL_NAMES = frozenset(
     {"resource_query", "telemetry_query", "change_query", "resource_change", "shell_run"}
 )
+_MUTATION_TOOL_NAMES = frozenset({"resource_change", "shell_run"})
+_VERIFICATION_TOOL_NAMES = frozenset({"resource_query", "telemetry_query"})
+_MAX_PERSISTED_INPUT_BYTES = 16_384
+_MAX_EVENT_PAYLOAD_BYTES = 65_536
+_MAX_EVENT_ITEMS = 512
+_MAX_EVENT_MAPPING_ITEMS = 128
+_MAX_EVENT_DEPTH = 8
+_MAX_EVENT_STRING_BYTES = 8_192
+_MAX_EVIDENCE_REFERENCES = 64
+_MAX_EVIDENCE_REFERENCE_BYTES = 512
+_PERSISTED_EVENT_ENVELOPE_FIELDS = frozenset(
+    {"type", "run_id", "call_id", "tool_name", "outcome", "conversation_id"}
+)
 
 
 class SessionService:
     """Persist event history and derived snapshots in one database transaction."""
 
-    def __init__(self, repositories: SessionRepositories) -> None:
+    def __init__(
+        self,
+        repositories: SessionRepositories,
+        *,
+        redactor: Redactor | None = None,
+    ) -> None:
         self._repositories = repositories
+        self._redactor = redactor or Redactor()
 
     @property
     def repositories(self) -> SessionRepositories:
@@ -57,16 +83,21 @@ class SessionService:
         return await self.create_run(conversation_id=conversation_id, input_text=input_text)
 
     async def create_run(self, *, conversation_id: str, input_text: str) -> AgentRunRecord:
-        run = AgentRunRecord.new(conversation_id=conversation_id, input_text=input_text)
+        safe_input = _sanitize_text(
+            self._redactor,
+            input_text,
+            max_bytes=_MAX_PERSISTED_INPUT_BYTES,
+        )
+        run = AgentRunRecord.new(conversation_id=conversation_id, input_text=safe_input)
         incoming = ApplicationEventRecord.new(
             aggregate_type="agent_run",
             aggregate_id=run.id,
             event_type="input_received",
-            payload={"conversation_id": conversation_id, "input_text": input_text},
+            payload={"conversation_id": conversation_id, "input_text": safe_input},
         )
         async with self._repositories.transaction() as repositories:
             await repositories.application_events.append(incoming)
-            await repositories.conversations.get(conversation_id)
+            await repositories.conversations.get_for_update(conversation_id)
             await repositories.runs.add(run)
             await repositories.conversations.update_status(
                 conversation_id, status=ConversationStatus.ACTIVE
@@ -79,12 +110,16 @@ class SessionService:
             aggregate_type="agent_run",
             aggregate_id=run_id,
             event_type=event.type,
-            payload=_event_payload(event),
+            payload=_event_payload(self._redactor, event),
         )
         async with self._repositories.transaction() as repositories:
+            current = await repositories.runs.get_for_update(run_id)
             await repositories.application_events.append(incoming)
-            current = await repositories.runs.get(run_id)
-            next_snapshot = _reduce_agent_event(current.snapshot, event, run_id=run_id)
+            next_snapshot = _reduce_agent_event(
+                current.snapshot,
+                event,
+                run_id=run_id,
+            )
             if next_snapshot == current.snapshot:
                 return current
             stored = await repositories.runs.update_snapshot(run_id, next_snapshot)
@@ -94,9 +129,15 @@ class SessionService:
                 RunStatus.FAILED,
                 RunStatus.CANCELLED,
             }:
-                await repositories.conversations.update_status(
-                    current.conversation_id, ConversationStatus.IDLE
+                await repositories.conversations.get_for_update(current.conversation_id)
+                has_other_active_run = await repositories.runs.has_active_for_conversation(
+                    current.conversation_id,
+                    excluding_run_id=current.id,
                 )
+                if not has_other_active_run:
+                    await repositories.conversations.update_status(
+                        current.conversation_id, ConversationStatus.IDLE
+                    )
             return stored
 
     async def close_operation(
@@ -108,22 +149,30 @@ class SessionService:
     ) -> OperationRecord:
         """Close one operation through the reducer, requiring evidence for Verified."""
         operation_outcome = OperationOutcome(outcome)
+        safe_evidence_references = tuple(
+            _sanitize_text(
+                self._redactor,
+                reference,
+                max_bytes=_MAX_EVIDENCE_REFERENCE_BYTES,
+            )
+            for reference in evidence_references[:_MAX_EVIDENCE_REFERENCES]
+        )
         event = OperationClosed(
             outcome=operation_outcome,
-            evidence_references=evidence_references,
+            evidence_references=safe_evidence_references,
         )
         async with self._repositories.transaction() as repositories:
             operation = await repositories.operations.get(operation_id)
-            run = await repositories.runs.get(operation.run_id)
+            run = await repositories.runs.get_for_update(operation.run_id)
             await repositories.application_events.append(
                 ApplicationEventRecord.new(
                     aggregate_type="agent_run",
                     aggregate_id=run.id,
                     event_type="operation_closed",
-                    payload=_domain_event_payload(event),
+                    payload=_domain_event_payload(self._redactor, event),
                 )
             )
-            if operation_outcome is OperationOutcome.VERIFIED and not evidence_references:
+            if operation_outcome is OperationOutcome.VERIFIED and not safe_evidence_references:
                 raise InvalidTransition("verified operation requires verification evidence")
             next_snapshot = reduce_run(run.snapshot, event)
             await repositories.runs.update_snapshot(run.id, next_snapshot)
@@ -135,17 +184,85 @@ class SessionService:
             return stored
 
 
-def _event_payload(event: AgentEvent) -> Mapping[str, object]:
+def _event_payload(redactor: Redactor, event: AgentEvent) -> Mapping[str, object]:
     payload = event.model_dump(mode="json", warnings="none", fallback=str)
-    return cast(Mapping[str, object], payload)
+    return _sanitize_payload(redactor, cast(Mapping[str, object], payload))
 
 
-def _domain_event_payload(event: DomainEvent) -> Mapping[str, object]:
+def _domain_event_payload(redactor: Redactor, event: DomainEvent) -> Mapping[str, object]:
     payload = event.model_dump(mode="json", warnings="none", fallback=str)
-    return cast(Mapping[str, object], payload)
+    return _sanitize_payload(redactor, cast(Mapping[str, object], payload))
 
 
-def _reduce_agent_event(state: RunSnapshot, event: AgentEvent, *, run_id: str) -> RunSnapshot:
+def _sanitize_text(redactor: Redactor, value: str, *, max_bytes: int) -> str:
+    redacted = json.loads(redactor.redact(value).text)
+    if not isinstance(redacted, str):
+        raise TypeError("redacted persisted text must remain a string")
+    bounded, _ = bound_text(redacted, max_bytes=max_bytes)
+    return bounded
+
+
+def _sanitize_payload(redactor: Redactor, payload: Mapping[str, object]) -> Mapping[str, object]:
+    redacted = json.loads(redactor.redact(payload).text)
+    if not isinstance(redacted, Mapping):
+        raise TypeError("redacted application event payload must remain an object")
+    bounder = JsonBounder(
+        JsonBounds(
+            max_total_items=_MAX_EVENT_ITEMS,
+            max_mapping_items=_MAX_EVENT_MAPPING_ITEMS,
+            max_depth=_MAX_EVENT_DEPTH,
+            max_string_bytes=_MAX_EVENT_STRING_BYTES,
+        )
+    )
+    protected = {
+        str(key): item
+        for key, item in redacted.items()
+        if str(key) in _PERSISTED_EVENT_ENVELOPE_FIELDS
+    }
+    variable = {
+        str(key): item
+        for key, item in redacted.items()
+        if str(key) not in _PERSISTED_EVENT_ENVELOPE_FIELDS
+    }
+    bounded = bounder.bound(variable)
+    fitted = _fit_payload_with_protected_fields(protected, bounded)
+    if not isinstance(fitted, Mapping):
+        raise TypeError("bounded application event payload must remain an object")
+    return {str(key): item for key, item in fitted.items()}
+
+
+def _fit_payload_with_protected_fields(
+    protected: Mapping[str, object], variable: object
+) -> Mapping[str, object]:
+    protected_size = len(
+        json.dumps(protected, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    )
+    budget = max(2, _MAX_EVENT_PAYLOAD_BYTES - protected_size - 1)
+    fitted_variable, _ = fit_json_bytes(variable, max_bytes=budget)
+    if not isinstance(fitted_variable, Mapping):
+        fitted_variable = {}
+    combined = {**fitted_variable, **protected}
+    serialized_size = len(
+        json.dumps(combined, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    )
+    if serialized_size <= _MAX_EVENT_PAYLOAD_BYTES:
+        return combined
+    fitted_variable, _ = fit_json_bytes(
+        fitted_variable,
+        max_bytes=max(2, budget - (serialized_size - _MAX_EVENT_PAYLOAD_BYTES)),
+    )
+    return {
+        **(fitted_variable if isinstance(fitted_variable, Mapping) else {}),
+        **protected,
+    }
+
+
+def _reduce_agent_event(
+    state: RunSnapshot,
+    event: AgentEvent,
+    *,
+    run_id: str,
+) -> RunSnapshot:
     if isinstance(event, RunStarted):
         if event.run_id != run_id:
             raise InvalidTransition("RunStarted ID does not match the persisted run")
@@ -153,23 +270,69 @@ def _reduce_agent_event(state: RunSnapshot, event: AgentEvent, *, run_id: str) -
     if isinstance(event, ToolCallProposed):
         if event.tool_name not in _OPERATION_TOOL_NAMES:
             return state
+        if state.operation is not None:
+            if (
+                state.operation.status is OperationStatus.EXECUTING
+                and event.tool_name in _VERIFICATION_TOOL_NAMES
+            ):
+                return reduce_run(state, VerificationStarted())
+            return state
         return reduce_run(state, OperationToolCalled(tool_name=event.tool_name))
+    if isinstance(event, ToolCallCompleted):
+        if (
+            event.tool_name in _MUTATION_TOOL_NAMES
+            and _tool_result_status(event.result) == "success"
+        ):
+            if state.operation is None or state.operation.status is OperationStatus.EXECUTING:
+                return state
+            return reduce_run(state, MutationStarted())
+        return state
     if isinstance(event, ApprovalNeeded):
         return reduce_run(state, ApprovalRequested())
     if isinstance(event, RunFinished):
         next_state = state
-        if state.operation is not None and event.outcome in {"escalated", "inconclusive"}:
-            operation_outcome = (
-                OperationOutcome.ESCALATED
-                if event.outcome == "escalated"
-                else OperationOutcome.INCONCLUSIVE
-            )
+        if state.operation is not None and state.operation.status is not OperationStatus.CLOSED:
+            operation_outcome = _terminal_operation_outcome(state.operation.status, event.outcome)
             next_state = reduce_run(next_state, OperationClosed(outcome=operation_outcome))
         run_outcome = RunOutcome.RESPONDED if event.outcome == "responded" else RunOutcome.COMPLETED
         return reduce_run(next_state, ModelFinished(outcome=run_outcome))
     if isinstance(event, AgentRunFailed):
-        return reduce_run(state, RunFailed())
+        next_state = state
+        if state.operation is not None and state.operation.status is not OperationStatus.CLOSED:
+            next_state = reduce_run(
+                next_state,
+                OperationClosed(outcome=OperationOutcome.INCONCLUSIVE),
+            )
+        return reduce_run(next_state, RunFailed())
     return state
+
+
+def _terminal_operation_outcome(status: OperationStatus, run_outcome: str) -> OperationOutcome:
+    if run_outcome == "escalated":
+        return OperationOutcome.ESCALATED
+    if run_outcome == "inconclusive" or status is OperationStatus.VERIFYING:
+        return OperationOutcome.INCONCLUSIVE
+    if status is OperationStatus.EXECUTING:
+        return OperationOutcome.EXECUTED
+    return OperationOutcome.INVESTIGATED
+
+
+def _tool_result_status(result: object) -> str | None:
+    value = _tool_result_mapping(result)
+    if value is None:
+        return None
+    status = value.get("status")
+    return status if isinstance(status, str) else None
+
+
+def _tool_result_mapping(result: object) -> Mapping[str, object] | None:
+    value = result
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            return None
+    return cast(Mapping[str, object], value) if isinstance(value, Mapping) else None
 
 
 async def _sync_operation(

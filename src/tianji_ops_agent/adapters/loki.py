@@ -14,7 +14,11 @@ from tianji_ops_agent.adapters._safe_results import (
     tool_result_json_size,
 )
 from tianji_ops_agent.domain.models import EvidenceRef, ToolResult
-from tianji_ops_agent.evidence.store import EvidenceStore
+from tianji_ops_agent.evidence.store import (
+    EvidenceStoreLike,
+    put_evidence,
+    read_redacted_evidence,
+)
 
 
 class LokiAdapter:
@@ -27,7 +31,7 @@ class LokiAdapter:
         base_url: str,
         auth_headers: Mapping[str, str],
         timeout: float,
-        evidence_store: EvidenceStore,
+        evidence_store: EvidenceStoreLike,
         max_streams: int = 100,
         max_lines: int = 200,
         max_labels: int = 1_000,
@@ -103,13 +107,16 @@ class LokiAdapter:
         )
         if not isinstance(safe_value, list):
             raise TypeError("redacted Loki streams must remain a list")
-        evidence_ref = self._evidence_store.put(
+        evidence_ref = await put_evidence(
+            self._evidence_store,
             source="loki",
             content=response.content,
             locator=f"{self._base_url}/loki/api/v1/query_range",
             query={"expression": expression, "start": start, "end": end},
         )
-        evidence_truncated = self._evidence_store.read_redacted(evidence_ref).truncated
+        evidence_truncated = (
+            await read_redacted_evidence(self._evidence_store, evidence_ref)
+        ).truncated
         return _bounded_loki_result(
             safe_value,
             evidence_ref=evidence_ref,
@@ -207,9 +214,7 @@ def _bounded_loki_result(
     byte_truncated = False
     while True:
         line_count = sum(
-            len(stream.get("values", []))
-            for stream in streams
-            if isinstance(stream, Mapping)
+            len(stream.get("values", [])) for stream in streams if isinstance(stream, Mapping)
         )
         truncated = already_truncated or byte_truncated
         result = ToolResult.succeeded(

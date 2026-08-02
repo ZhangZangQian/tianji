@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -9,10 +12,17 @@ from uuid import uuid4
 import psycopg
 import pytest
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-from psycopg.errors import RaiseException, UniqueViolation
+from psycopg import sql
+from psycopg.errors import ForeignKeyViolation, RaiseException, UniqueViolation
 
+from tianji_ops_agent.adapters.change_evidence import ChangeEvidenceAdapter
 from tianji_ops_agent.agent.checkpoint import create_async_postgres_checkpointer
-from tianji_ops_agent.agent.events import BudgetConsumption, RunFinished
+from tianji_ops_agent.agent.events import (
+    BudgetConsumption,
+    RunFinished,
+    RunStarted,
+    ToolCallProposed,
+)
 from tianji_ops_agent.domain.models import (
     Actor,
     AuditEvent,
@@ -23,7 +33,12 @@ from tianji_ops_agent.domain.models import (
     ToolCall,
 )
 from tianji_ops_agent.domain.reducer import InvalidTransition
-from tianji_ops_agent.evidence.store import EncryptionMetadata, StoredEvidence
+from tianji_ops_agent.evidence.redaction import Redactor
+from tianji_ops_agent.evidence.store import (
+    AsyncEvidenceStore,
+    EncryptionMetadata,
+    StoredEvidence,
+)
 from tianji_ops_agent.sessions.repository import AgentRunRecord, ConversationRecord
 from tianji_ops_agent.sessions.service import SessionService
 from tianji_ops_agent.storage.postgres import PostgresDatabase
@@ -47,7 +62,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.fixture(scope="session")
 async def database() -> AsyncIterator[PostgresDatabase]:
-    database = PostgresDatabase.from_dsn(DATABASE_URL, min_size=1, max_size=4)
+    database = PostgresDatabase.from_dsn(DATABASE_URL, min_size=4, max_size=4)
     try:
         await database.open()
     except psycopg.OperationalError as exc:
@@ -59,33 +74,7 @@ async def database() -> AsyncIterator[PostgresDatabase]:
 
 @pytest.fixture
 async def repositories(database: PostgresDatabase) -> AsyncIterator[PostgresRepositories]:
-    repositories = PostgresRepositories(database)
-    await _clear_application_data(database)
-    yield repositories
-    await _clear_application_data(database)
-
-
-async def _clear_application_data(database: PostgresDatabase) -> None:
-    await database.execute(
-        """
-        TRUNCATE TABLE
-            audit_events,
-            evidence,
-            skill_assignments,
-            installed_skills,
-            approvals,
-            incidents,
-            operations,
-            tool_call_records,
-            agent_runs,
-            conversations,
-            clusters,
-            environments,
-            application_events,
-            organizations
-        RESTART IDENTITY CASCADE
-        """
-    )
+    yield PostgresRepositories(database)
 
 
 async def _organization(repositories: PostgresRepositories) -> str:
@@ -93,6 +82,16 @@ async def _organization(repositories: PostgresRepositories) -> str:
         slug=f"org-{uuid4().hex}", name="Integration Organization"
     )
     return organization.id
+
+
+async def _cluster(repositories: PostgresRepositories, organization_id: str) -> str:
+    cluster = ClusterRecord.new(
+        organization_id=organization_id,
+        external_id=f"cluster-{uuid4()}",
+        name="integration-cluster",
+    )
+    await repositories.clusters.add(cluster)
+    return cluster.id
 
 
 async def test_migrations_create_every_application_owned_aggregate_table(
@@ -123,6 +122,117 @@ async def test_migrations_create_every_application_owned_aggregate_table(
         "application_events",
         "tool_call_records",
     }.issubset(set(table_names))
+
+
+class _RollbackFreshMigration(Exception):
+    pass
+
+
+async def test_migrations_apply_to_a_fresh_schema(database: PostgresDatabase) -> None:
+    """Would fail if fresh-install DDL diverged from the idempotent upgrade migration."""
+    schema_name = f"migration_verify_{uuid4().hex}"
+
+    with pytest.raises(_RollbackFreshMigration):
+        async with database.transaction() as connection:
+            await connection.execute(
+                sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema_name))
+            )
+            await connection.execute(
+                sql.SQL("SET LOCAL search_path TO {}").format(sql.Identifier(schema_name))
+            )
+            for migration_path in sorted((PROJECT_ROOT / "migrations").glob("*.sql")):
+                await connection.execute(
+                    migration_path.read_text(encoding="utf-8"),
+                    prepare=False,
+                )
+            cursor = await connection.execute(
+                """
+                SELECT conname
+                FROM pg_constraint
+                WHERE connamespace = %s::regnamespace
+                """,
+                (schema_name,),
+            )
+            constraint_names = {row["conname"] for row in await cursor.fetchall()}
+            assert {
+                "clusters_organization_environment_fkey",
+                "incidents_organization_conversation_fkey",
+                "skill_assignments_organization_skill_fkey",
+                "tool_call_records_organization_cluster_fkey",
+            }.issubset(constraint_names)
+            raise _RollbackFreshMigration
+
+
+async def test_hardening_migration_upgrades_the_legacy_schema_shape(
+    database: PostgresDatabase,
+) -> None:
+    """Would fail if upgrades retained nullable cluster scope or unvalidated tenant FKs."""
+    schema_name = f"migration_upgrade_{uuid4().hex}"
+
+    with pytest.raises(_RollbackFreshMigration):
+        async with database.transaction() as connection:
+            await connection.execute(
+                sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema_name))
+            )
+            await connection.execute(
+                sql.SQL("SET LOCAL search_path TO {}").format(sql.Identifier(schema_name))
+            )
+            for migration_name in ("001_initial.sql", "002_evidence_and_audit.sql"):
+                await connection.execute(
+                    (PROJECT_ROOT / "migrations" / migration_name).read_text(encoding="utf-8"),
+                    prepare=False,
+                )
+            await connection.execute(
+                """
+                ALTER TABLE clusters DROP CONSTRAINT clusters_organization_environment_fkey;
+                ALTER TABLE incidents DROP CONSTRAINT incidents_organization_conversation_fkey;
+                ALTER TABLE skill_assignments
+                    DROP CONSTRAINT skill_assignments_organization_skill_fkey;
+                ALTER TABLE tool_call_records
+                    DROP CONSTRAINT tool_call_records_organization_cluster_fkey;
+                ALTER TABLE tool_call_records DROP COLUMN cluster_id CASCADE;
+                ALTER TABLE tool_call_records
+                    ADD CONSTRAINT tool_call_records_organization_id_idempotency_key_key
+                    UNIQUE (organization_id, idempotency_key);
+                """,
+                prepare=False,
+            )
+            await connection.execute(
+                (PROJECT_ROOT / "migrations" / "003_task_10_hardening.sql").read_text(
+                    encoding="utf-8"
+                ),
+                prepare=False,
+            )
+            nullable_cursor = await connection.execute(
+                """
+                SELECT is_nullable
+                FROM information_schema.columns
+                WHERE table_schema = %s
+                  AND table_name = 'tool_call_records'
+                  AND column_name = 'cluster_id'
+                """,
+                (schema_name,),
+            )
+            assert (await nullable_cursor.fetchone())["is_nullable"] == "NO"  # type: ignore[index]
+            validation_cursor = await connection.execute(
+                """
+                SELECT conname, convalidated
+                FROM pg_constraint
+                WHERE connamespace = %s::regnamespace
+                  AND conname IN (
+                      'clusters_organization_environment_fkey',
+                      'incidents_organization_conversation_fkey',
+                      'skill_assignments_organization_skill_fkey',
+                      'tool_call_records_organization_cluster_fkey'
+                  )
+                """,
+                (schema_name,),
+            )
+            validations = {
+                row["conname"]: row["convalidated"] for row in await validation_cursor.fetchall()
+            }
+            assert validations and all(validations.values())
+            raise _RollbackFreshMigration
 
 
 async def test_conversation_round_trips_uuid_and_timestamps(
@@ -210,31 +320,64 @@ async def test_incident_repository_finds_and_updates_existing_incident(
     assert stored.payload == {"status": "resolved"}
 
 
-async def test_tool_idempotency_key_is_unique_within_organization(
+async def test_tool_idempotency_key_is_scoped_by_organization_and_cluster(
     repositories: PostgresRepositories,
 ) -> None:
-    """Would fail if the same mutation key could be claimed twice."""
+    """Would fail if a replay key collided across clusters or duplicated within one cluster."""
     organization_id = await _organization(repositories)
+    first_cluster = ClusterRecord.new(
+        organization_id=organization_id,
+        external_id=f"cluster-a-{uuid4()}",
+        name="cluster-a",
+    )
+    second_cluster = ClusterRecord.new(
+        organization_id=organization_id,
+        external_id=f"cluster-b-{uuid4()}",
+        name="cluster-b",
+    )
+    await repositories.clusters.add(first_cluster)
+    await repositories.clusters.add(second_cluster)
     first = ToolCallRecord.new(
         organization_id=organization_id,
+        cluster_id=first_cluster.id,
         call_id="call-1",
         tool_name="resource_change",
-        idempotency_key="run-1:call-1",
+        idempotency_key="shared-key",
         request_fingerprint="a" * 64,
+        payload={"resource": "deployment/payments"},
+    )
+    other_cluster = ToolCallRecord.new(
+        organization_id=organization_id,
+        cluster_id=second_cluster.id,
+        call_id="call-2",
+        tool_name="resource_change",
+        idempotency_key="shared-key",
+        request_fingerprint="b" * 64,
         payload={"resource": "deployment/payments"},
     )
     duplicate = ToolCallRecord.new(
         organization_id=organization_id,
-        call_id="call-2",
+        cluster_id=first_cluster.id,
+        call_id="call-3",
         tool_name="resource_change",
-        idempotency_key=first.idempotency_key,
-        request_fingerprint="b" * 64,
+        idempotency_key="shared-key",
+        request_fingerprint="c" * 64,
         payload={"resource": "deployment/payments"},
     )
     await repositories.tool_calls.add(first)
+    await repositories.tool_calls.add(other_cluster)
 
     with pytest.raises(UniqueViolation):
         await repositories.tool_calls.add(duplicate)
+
+    stored_first = await repositories.tool_calls.get_by_idempotency_key(
+        organization_id, first_cluster.id, "shared-key"
+    )
+    stored_second = await repositories.tool_calls.get_by_idempotency_key(
+        organization_id, second_cluster.id, "shared-key"
+    )
+    assert stored_first is not None and stored_first.id == first.id
+    assert stored_second is not None and stored_second.id == other_cluster.id
 
 
 async def test_tool_call_repository_reads_and_updates_idempotent_result(
@@ -242,8 +385,10 @@ async def test_tool_call_repository_reads_and_updates_idempotent_result(
 ) -> None:
     """Would fail if a safe replay could not recover the original tool result."""
     organization_id = await _organization(repositories)
+    cluster_id = await _cluster(repositories, organization_id)
     record = ToolCallRecord.new(
         organization_id=organization_id,
+        cluster_id=cluster_id,
         call_id="call-1",
         tool_name="resource_change",
         idempotency_key="run-2:call-1",
@@ -254,9 +399,72 @@ async def test_tool_call_repository_reads_and_updates_idempotent_result(
 
     await repositories.tool_calls.update(record.with_result({"status": "success"}))
 
-    stored = await repositories.tool_calls.get_by_idempotency_key(organization_id, "run-2:call-1")
+    stored = await repositories.tool_calls.get_by_idempotency_key(
+        organization_id, cluster_id, "run-2:call-1"
+    )
     assert stored is not None
     assert stored.result_payload == {"status": "success"}
+
+
+async def test_empty_optional_json_objects_remain_distinct_from_sql_null(
+    repositories: PostgresRepositories,
+) -> None:
+    """Would fail if repository truthiness checks collapsed a present `{}` into NULL."""
+    organization_id = await _organization(repositories)
+    cluster_id = await _cluster(repositories, organization_id)
+    conversation = ConversationRecord.new(organization_id=organization_id)
+    await repositories.conversations.add(conversation)
+    run = AgentRunRecord.new(conversation_id=conversation.id, input_text="approve")
+    await repositories.runs.add(run)
+
+    added_approval = ApprovalRecord.new(
+        run_id=run.id,
+        request_hash="1" * 64,
+        request_payload={"rule_id": "change.medium"},
+    ).with_decision(status="approved", decision_payload={})
+    updated_approval = ApprovalRecord.new(
+        run_id=run.id,
+        request_hash="2" * 64,
+        request_payload={"rule_id": "change.medium"},
+    )
+    added_tool_call = ToolCallRecord.new(
+        organization_id=organization_id,
+        cluster_id=cluster_id,
+        call_id="call-empty-add",
+        tool_name="resource_change",
+        idempotency_key="empty-add",
+        request_fingerprint="3" * 64,
+        payload={"resource": "deployment/api"},
+    ).with_result({})
+    updated_tool_call = ToolCallRecord.new(
+        organization_id=organization_id,
+        cluster_id=cluster_id,
+        call_id="call-empty-update",
+        tool_name="resource_change",
+        idempotency_key="empty-update",
+        request_fingerprint="4" * 64,
+        payload={"resource": "deployment/api"},
+    )
+
+    await repositories.approvals.add(added_approval)
+    await repositories.approvals.add(updated_approval)
+    await repositories.approvals.update(
+        updated_approval.with_decision(status="approved", decision_payload={})
+    )
+    await repositories.tool_calls.add(added_tool_call)
+    await repositories.tool_calls.add(updated_tool_call)
+    await repositories.tool_calls.update(updated_tool_call.with_result({}))
+
+    stored_added_tool_call = await repositories.tool_calls.get_by_idempotency_key(
+        organization_id, cluster_id, "empty-add"
+    )
+    stored_updated_tool_call = await repositories.tool_calls.get_by_idempotency_key(
+        organization_id, cluster_id, "empty-update"
+    )
+    assert (await repositories.approvals.get(added_approval.id)).decision_payload == {}
+    assert (await repositories.approvals.get(updated_approval.id)).decision_payload == {}
+    assert stored_added_tool_call is not None and stored_added_tool_call.result_payload == {}
+    assert stored_updated_tool_call is not None and stored_updated_tool_call.result_payload == {}
 
 
 async def test_approval_and_skill_repositories_round_trip_mutable_assignments(
@@ -309,6 +517,104 @@ async def test_approval_and_skill_repositories_round_trip_mutable_assignments(
     assert stored_assignments[0].enabled is False
 
 
+async def test_cluster_rejects_environment_owned_by_another_organization(
+    repositories: PostgresRepositories, database: PostgresDatabase
+) -> None:
+    """Would fail if duplicated cluster ownership could disagree with its Environment."""
+    cluster_organization_id = await _organization(repositories)
+    environment_organization_id = await _organization(repositories)
+    environment = EnvironmentRecord.new(
+        organization_id=environment_organization_id,
+        name=f"foreign-environment-{uuid4()}",
+    )
+    await repositories.environments.add(environment)
+    invalid = ClusterRecord.new(
+        organization_id=cluster_organization_id,
+        environment_id=environment.id,
+        external_id=f"foreign-cluster-{uuid4()}",
+        name="foreign-cluster",
+    )
+
+    with pytest.raises(ForeignKeyViolation):
+        async with database.transaction() as connection:
+            transactional = PostgresRepositories(database, connection)
+            await transactional.clusters.add(invalid)
+            raise AssertionError("cross-organization Environment link was accepted")
+
+
+async def test_incident_rejects_conversation_owned_by_another_organization(
+    repositories: PostgresRepositories, database: PostgresDatabase
+) -> None:
+    """Would fail if duplicated Incident ownership could disagree with its Conversation."""
+    incident_organization_id = await _organization(repositories)
+    conversation_organization_id = await _organization(repositories)
+    conversation = ConversationRecord.new(organization_id=conversation_organization_id)
+    await repositories.conversations.add(conversation)
+    invalid = IncidentRecord.new(
+        organization_id=incident_organization_id,
+        conversation_id=conversation.id,
+        fingerprint=f"foreign-conversation-{uuid4()}",
+        payload={"status": "firing"},
+    )
+
+    with pytest.raises(ForeignKeyViolation):
+        async with database.transaction() as connection:
+            transactional = PostgresRepositories(database, connection)
+            await transactional.incidents.add(invalid)
+            raise AssertionError("cross-organization Conversation link was accepted")
+
+
+async def test_skill_assignment_rejects_skill_owned_by_another_organization(
+    repositories: PostgresRepositories, database: PostgresDatabase
+) -> None:
+    """Would fail if one tenant could assign another tenant's installed Skill."""
+    assignment_organization_id = await _organization(repositories)
+    skill_organization_id = await _organization(repositories)
+    skill = InstalledSkillRecord.new(
+        organization_id=skill_organization_id,
+        name=f"foreign-skill-{uuid4()}",
+        version="1.0.0",
+        digest=uuid4().hex * 2,
+        content_root="/opt/tianji/skills/foreign",
+    )
+    await repositories.installed_skills.add(skill)
+    invalid = SkillAssignmentRecord.new(
+        organization_id=assignment_organization_id,
+        installed_skill_id=skill.id,
+        agent_profile="default",
+    )
+
+    with pytest.raises(ForeignKeyViolation):
+        async with database.transaction() as connection:
+            transactional = PostgresRepositories(database, connection)
+            await transactional.skill_assignments.add(invalid)
+            raise AssertionError("cross-organization Skill assignment was accepted")
+
+
+async def test_tool_call_rejects_cluster_owned_by_another_organization(
+    repositories: PostgresRepositories, database: PostgresDatabase
+) -> None:
+    """Would fail if idempotency ownership could disagree with the target Cluster."""
+    call_organization_id = await _organization(repositories)
+    cluster_organization_id = await _organization(repositories)
+    cluster_id = await _cluster(repositories, cluster_organization_id)
+    invalid = ToolCallRecord.new(
+        organization_id=call_organization_id,
+        cluster_id=cluster_id,
+        call_id="cross-tenant-call",
+        tool_name="resource_change",
+        idempotency_key=f"cross-tenant-{uuid4()}",
+        request_fingerprint="5" * 64,
+        payload={"resource": "deployment/api"},
+    )
+
+    with pytest.raises(ForeignKeyViolation):
+        async with database.transaction() as connection:
+            transactional = PostgresRepositories(database, connection)
+            await transactional.tool_calls.add(invalid)
+            raise AssertionError("cross-organization Cluster link was accepted")
+
+
 async def test_postgres_transaction_rolls_back_append_first_invalid_transition(
     repositories: PostgresRepositories,
 ) -> None:
@@ -340,6 +646,167 @@ async def test_postgres_transaction_rolls_back_append_first_invalid_transition(
     assert await repositories.application_events.for_aggregate(run.id) == events_before
 
 
+class _ConcurrentReadBarrier:
+    def __init__(self) -> None:
+        self.first_read = asyncio.Event()
+        self.release = asyncio.Event()
+        self._reads = 0
+        self._lock = asyncio.Lock()
+
+    async def after_unlocked_read(self) -> None:
+        async with self._lock:
+            self._reads += 1
+            self.first_read.set()
+            if self._reads == 2:
+                self.release.set()
+        await self.release.wait()
+
+
+class _CoordinatedRunRepository:
+    def __init__(self, inner: object, barrier: _ConcurrentReadBarrier) -> None:
+        self._inner = inner
+        self._barrier = barrier
+
+    async def get(self, run_id: str) -> AgentRunRecord:
+        record = await self._inner.get(run_id)  # type: ignore[attr-defined]
+        await self._barrier.after_unlocked_read()
+        return record
+
+    async def get_for_update(self, run_id: str) -> AgentRunRecord:
+        record = await self._inner.get_for_update(run_id)  # type: ignore[attr-defined]
+        self._barrier.first_read.set()
+        return record
+
+    async def add(self, run: AgentRunRecord) -> None:
+        await self._inner.add(run)  # type: ignore[attr-defined]
+
+    async def update_snapshot(self, run_id: str, snapshot: object) -> AgentRunRecord:
+        return await self._inner.update_snapshot(run_id, snapshot)  # type: ignore[attr-defined]
+
+    async def has_active_for_conversation(
+        self, conversation_id: str, *, excluding_run_id: str | None = None
+    ) -> bool:
+        return await self._inner.has_active_for_conversation(  # type: ignore[attr-defined]
+            conversation_id,
+            excluding_run_id=excluding_run_id,
+        )
+
+
+class _CoordinatedTransaction:
+    def __init__(self, inner: object, barrier: _ConcurrentReadBarrier) -> None:
+        self.conversations = inner.conversations  # type: ignore[attr-defined]
+        self.runs = _CoordinatedRunRepository(inner.runs, barrier)  # type: ignore[attr-defined]
+        self.operations = inner.operations  # type: ignore[attr-defined]
+        self.application_events = inner.application_events  # type: ignore[attr-defined]
+
+
+class _CoordinatedRepositories:
+    def __init__(self, inner: PostgresRepositories, barrier: _ConcurrentReadBarrier) -> None:
+        self._inner = inner
+        self._barrier = barrier
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[_CoordinatedTransaction]:
+        async with self._inner.transaction() as transaction:
+            yield _CoordinatedTransaction(transaction, self._barrier)
+
+
+async def test_concurrent_agent_events_reduce_against_serialized_run_state(
+    repositories: PostgresRepositories,
+) -> None:
+    """Would fail if two transactions could overwrite snapshots derived from one stale read."""
+    organization_id = await _organization(repositories)
+    conversation = ConversationRecord.new(organization_id=organization_id)
+    await repositories.conversations.add(conversation)
+    setup_service = SessionService(repositories)
+    run = await setup_service.create_run(conversation_id=conversation.id, input_text="inspect")
+    await setup_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+
+    barrier = _ConcurrentReadBarrier()
+    service = SessionService(_CoordinatedRepositories(repositories, barrier))  # type: ignore[arg-type]
+    tool_task = asyncio.create_task(
+        service.apply_agent_event(
+            run.id,
+            ToolCallProposed(
+                call_id="call-concurrent",
+                tool_name="telemetry_query",
+                arguments={"query": "up"},
+            ),
+        )
+    )
+    await asyncio.wait_for(barrier.first_read.wait(), timeout=1.0)
+    finish_task = asyncio.create_task(
+        service.apply_agent_event(
+            run.id,
+            RunFinished(
+                outcome="completed",
+                consumed_budget=BudgetConsumption(
+                    model_turns=1,
+                    tool_calls=1,
+                    concurrent_tool_calls=1,
+                    elapsed_seconds=0.1,
+                    estimated_model_cost=0.0,
+                ),
+            ),
+        )
+    )
+    await asyncio.gather(tool_task, finish_task)
+
+    stored = await repositories.runs.get(run.id)
+    operation = await repositories.operations.for_run(run.id)
+    event_types = [
+        event.event_type for event in await repositories.application_events.for_aggregate(run.id)
+    ]
+    assert event_types[-2:] == ["tool_call_proposed", "run_finished"]
+    assert stored.status.value == "finished"
+    assert stored.snapshot.operation is not None
+    assert operation is not None and operation.snapshot == stored.snapshot.operation
+
+
+async def test_postgres_conversation_idles_only_after_its_last_active_run(
+    repositories: PostgresRepositories,
+) -> None:
+    """Would fail if the active-run query or transactional status update diverged in PostgreSQL."""
+    organization_id = await _organization(repositories)
+    conversation = ConversationRecord.new(organization_id=organization_id)
+    await repositories.conversations.add(conversation)
+    service = SessionService(repositories)
+    first = await service.create_run(conversation_id=conversation.id, input_text="first")
+    second = await service.create_run(conversation_id=conversation.id, input_text="second")
+    await service.apply_agent_event(first.id, RunStarted(run_id=first.id))
+    await service.apply_agent_event(second.id, RunStarted(run_id=second.id))
+
+    await service.apply_agent_event(
+        first.id,
+        RunFinished(
+            outcome="responded",
+            consumed_budget=BudgetConsumption(
+                model_turns=1,
+                tool_calls=0,
+                concurrent_tool_calls=0,
+                elapsed_seconds=0.1,
+                estimated_model_cost=0.0,
+            ),
+        ),
+    )
+    assert (await repositories.conversations.get(conversation.id)).status.value == "active"
+
+    await service.apply_agent_event(
+        second.id,
+        RunFinished(
+            outcome="responded",
+            consumed_budget=BudgetConsumption(
+                model_turns=1,
+                tool_calls=0,
+                concurrent_tool_calls=0,
+                elapsed_seconds=0.1,
+                estimated_model_cost=0.0,
+            ),
+        ),
+    )
+    assert (await repositories.conversations.get(conversation.id)).status.value == "idle"
+
+
 async def test_evidence_round_trips_without_plaintext_raw_content(
     repositories: PostgresRepositories,
 ) -> None:
@@ -368,16 +835,52 @@ async def test_evidence_round_trips_without_plaintext_raw_content(
     assert b"diagnostic excerpt" not in (stored.encrypted_raw or b"")
 
 
+async def test_change_adapter_persists_through_async_postgres_evidence_store(
+    repositories: PostgresRepositories,
+) -> None:
+    """Would fail if the existing evidence abstraction could not use PostgreSQL asynchronously."""
+    marker = "fixture-change-value"
+    store = AsyncEvidenceStore(repositories.evidence, Redactor(), max_excerpt_bytes=512)
+    adapter = ChangeEvidenceAdapter(
+        fixtures=(
+            {
+                "id": "change-1",
+                "cluster": "cluster-a",
+                "workload": "checkout",
+                "occurred_at": "2026-08-01T00:05:00+00:00",
+                "summary": f"token={marker}",
+            },
+        ),
+        evidence_store=store,
+    )
+
+    result = await adapter.search(
+        cluster="cluster-a",
+        workload="checkout",
+        start="2026-08-01T00:00:00+00:00",
+        end="2026-08-01T00:10:00+00:00",
+    )
+
+    assert result.status == "success"
+    evidence = await store.read_redacted(result.evidence_refs[0])
+    assert marker not in evidence.excerpt
+    assert "[REDACTED]" in evidence.excerpt
+
+
 async def test_audit_repository_exposes_append_only_api_and_database_enforces_it(
     repositories: PostgresRepositories, database: PostgresDatabase
 ) -> None:
     """Would fail if audit history could be rewritten or deleted."""
     organization_id = await _organization(repositories)
+    marker = "audit-bearer-secret"
     event = AuditEvent(
         call=ToolCall(
             id="call-audit",
             name="telemetry_query",
-            arguments={"query": "up"},
+            arguments={
+                "authorization": f"Bearer {marker}",
+                "items": ["x" * 4_096 for _ in range(40)],
+            },
             actor=Actor(id="actor-1", organization_id=organization_id, roles=frozenset({"viewer"})),
             scope=Scope(organization_id=organization_id),
         ),
@@ -391,9 +894,13 @@ async def test_audit_repository_exposes_append_only_api_and_database_enforces_it
         ),
     )
     stored = await repositories.audit.append(event)
+    serialized_payload = json.dumps(stored.payload, separators=(",", ":"), sort_keys=True)
 
     assert not hasattr(repositories.audit, "update")
     assert not hasattr(repositories.audit, "delete")
+    assert marker not in serialized_payload
+    assert "[REDACTED]" in serialized_payload
+    assert len(serialized_payload.encode("utf-8")) <= 65_536
     assert [record.id for record in await repositories.audit.for_organization(organization_id)] == [
         stored.id
     ]
@@ -402,6 +909,11 @@ async def test_audit_repository_exposes_append_only_api_and_database_enforces_it
             "UPDATE audit_events SET event_type = 'rewritten' WHERE id = %s",
             (stored.id,),
         )
+    with pytest.raises(RaiseException, match="append-only"):
+        await database.execute("TRUNCATE audit_events")
+    assert [record.id for record in await repositories.audit.for_organization(organization_id)] == [
+        stored.id
+    ]
 
 
 async def test_checkpoint_factory_uses_official_postgres_saver(

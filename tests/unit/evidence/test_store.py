@@ -11,10 +11,39 @@ from pydantic import ValidationError
 from tianji_ops_agent.domain.models import EvidenceRef, thaw_json_value
 from tianji_ops_agent.evidence.redaction import Redactor
 from tianji_ops_agent.evidence.store import (
+    AsyncEvidenceStore,
     EvidenceStore,
     InMemoryEvidenceRepository,
     RawRetentionConfig,
+    StoredEvidence,
 )
+
+
+class _AsyncEvidenceRepository:
+    def __init__(self) -> None:
+        self.records: dict[str, StoredEvidence] = {}
+
+    async def add(self, record: StoredEvidence) -> None:
+        self.records[record.ref.uri] = record
+
+    async def get(self, uri: str) -> StoredEvidence:
+        return self.records[uri]
+
+
+async def test_async_store_releases_transient_staging_after_persistence() -> None:
+    """Would fail if async evidence traffic accumulated a duplicate in-memory repository."""
+    repository = _AsyncEvidenceRepository()
+    store = AsyncEvidenceStore(repository, Redactor())
+
+    evidence_ref = await store.put(
+        source="loki",
+        content={"message": "bounded"},
+        locator="loki://cluster-a/payments",
+    )
+
+    assert evidence_ref.uri in repository.records
+    with pytest.raises(KeyError):
+        store._staging_repository.get(evidence_ref.uri)
 
 
 def test_store_returns_only_a_bounded_redacted_excerpt_by_default() -> None:
@@ -132,9 +161,7 @@ def test_store_returns_deeply_immutable_defensive_metadata_snapshots() -> None:
     """Would fail if one reader could mutate nested metadata observed by another reader."""
     repository = InMemoryEvidenceRepository()
     store = EvidenceStore(repository, Redactor())
-    query: dict[str, object] = {
-        "filters": [{"namespace": "payments", "token": "original-secret"}]
-    }
+    query: dict[str, object] = {"filters": [{"namespace": "payments", "token": "original-secret"}]}
 
     evidence_ref = store.put(
         source="kubernetes",
@@ -263,9 +290,7 @@ def test_evidence_reference_rejects_json_escape_expanding_strings(
 
 def _max_container_depth(value: object, depth: int = 0) -> int:
     if isinstance(value, Mapping):
-        return max(
-            [depth, *(_max_container_depth(item, depth + 1) for item in value.values())]
-        )
+        return max([depth, *(_max_container_depth(item, depth + 1) for item in value.values())])
     if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
         return max([depth, *(_max_container_depth(item, depth + 1) for item in value)])
     return depth
