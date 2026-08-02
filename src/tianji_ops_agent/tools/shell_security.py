@@ -6,6 +6,10 @@ import re
 import shlex
 from collections.abc import Sequence
 from pathlib import PurePath
+from typing import Literal
+
+from pydantic import ValidationError
+from pydantic_core import InitErrorDetails
 
 from tianji_ops_agent.evidence.redaction import Redactor, sensitive_key_kind
 
@@ -108,6 +112,31 @@ def validate_shell_payload(
         raise ValueError("shell script exceeds the maximum size")
     if _argv_contains_credentials(command) or _script_contains_credentials(script):
         raise ValueError("shell payload contains prohibited credential material")
+
+
+def sanitize_shell_validation_error(
+    error: ValidationError,
+    *,
+    model_name: str,
+    input_type: Literal["python", "json"] = "python",
+) -> ValidationError:
+    """Rebuild a shell-schema error without retaining rejected input values."""
+    line_errors: list[InitErrorDetails] = []
+    for detail in error.errors(include_url=False, include_input=False):
+        line_error = InitErrorDetails(
+            type=detail["type"],
+            loc=detail["loc"],
+            input=None,
+        )
+        if context := detail.get("ctx"):
+            line_error["ctx"] = context
+        line_errors.append(line_error)
+    return ValidationError.from_exception_data(
+        model_name,
+        line_errors,
+        input_type=input_type,
+        hide_input=True,
+    )
 
 
 def _argv_contains_credentials(command: Sequence[str]) -> bool:

@@ -5,9 +5,17 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping
 from enum import Enum
-from typing import Literal, Protocol, cast
+from typing import Any, Literal, Protocol, Self, cast
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+from pydantic.config import ExtraValues
 
 from tianji_ops_agent.domain.models import (
     Actor,
@@ -18,7 +26,10 @@ from tianji_ops_agent.domain.models import (
     ToolResult,
 )
 from tianji_ops_agent.tools.registry import ToolRegistry, ToolSpec
-from tianji_ops_agent.tools.shell_security import validate_shell_payload
+from tianji_ops_agent.tools.shell_security import (
+    sanitize_shell_validation_error,
+    validate_shell_payload,
+)
 
 _BUILTIN_NAMES = frozenset(
     {
@@ -90,6 +101,8 @@ class ShellClassification(str, Enum):
 
 
 class ShellRunInput(StrictToolInput):
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+
     command: tuple[str, ...]
     namespace: str = Field(
         min_length=1,
@@ -100,6 +113,42 @@ class ShellRunInput(StrictToolInput):
     script: str | None = None
     script_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     timeout_seconds: int = Field(default=60, ge=1, le=900)
+
+    def __init__(self, /, **data: Any) -> None:
+        try:
+            super().__init__(**data)
+        except ValidationError as error:
+            raise sanitize_shell_validation_error(
+                error,
+                model_name=type(self).__name__,
+            ) from None
+
+    @classmethod
+    def model_validate_json(
+        cls,
+        json_data: str | bytes | bytearray,
+        *,
+        strict: bool | None = None,
+        extra: ExtraValues | None = None,
+        context: Any | None = None,
+        by_alias: bool | None = None,
+        by_name: bool | None = None,
+    ) -> Self:
+        try:
+            return super().model_validate_json(
+                json_data,
+                strict=strict,
+                extra=extra,
+                context=context,
+                by_alias=by_alias,
+                by_name=by_name,
+            )
+        except ValidationError as error:
+            raise sanitize_shell_validation_error(
+                error,
+                model_name=cls.__name__,
+                input_type="json",
+            ) from None
 
     @field_validator("command", mode="before")
     @classmethod

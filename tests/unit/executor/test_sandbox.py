@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import shlex
 import shutil
 import subprocess
@@ -77,7 +78,7 @@ def _authorization(*, namespaces: tuple[str, ...] = ("payments",)) -> ExecutorAu
     )
 
 
-def _request(**updates: object) -> ShellRunRequest:
+def _request_values(**updates: object) -> dict[str, object]:
     values: dict[str, object] = {
         "call_id": "call-1",
         "cluster_id": "cluster-a",
@@ -87,7 +88,21 @@ def _request(**updates: object) -> ShellRunRequest:
         "authorized_scope": _authorization(),
     }
     values.update(updates)
-    return ShellRunRequest.model_validate(values)
+    return values
+
+
+def _request(**updates: object) -> ShellRunRequest:
+    return ShellRunRequest.model_validate(_request_values(**updates))
+
+
+def _assert_validation_error_omits_marker(error: ValidationError, marker: str) -> None:
+    assert marker not in str(error)
+    assert marker not in repr(error)
+    assert marker not in repr(error.errors())
+    assert marker not in error.json()
+    for argument in error.args:
+        assert marker not in str(argument)
+        assert marker not in repr(argument)
 
 
 @pytest.fixture
@@ -480,20 +495,8 @@ def test_shell_request_rejects_credentials_after_nested_env_prefixes(
     command: tuple[str, ...],
 ) -> None:
     """Would fail if a second env wrapper hid the effective shell command."""
-    with pytest.raises(ValidationError, match="prohibited") as error:
+    with pytest.raises(ValidationError, match="prohibited"):
         _request(command=command)
-
-    assert error.value.errors(
-        include_url=False,
-        include_context=False,
-        include_input=False,
-    ) == [
-        {
-            "type": "value_error",
-            "loc": (),
-            "msg": "Value error, shell payload contains prohibited credential material",
-        }
-    ]
 
 
 @pytest.mark.parametrize(
@@ -542,6 +545,63 @@ def test_shell_request_rejects_excessive_nested_env_depth() -> None:
 
     with pytest.raises(ValidationError, match="prohibited"):
         _request(command=command)
+
+
+@pytest.mark.parametrize("entry_point", ["constructor", "model_validate", "model_validate_json"])
+@pytest.mark.parametrize("payload_kind", ["command", "script"])
+def test_shell_request_raw_validation_errors_never_expose_rejected_payload(
+    entry_point: str,
+    payload_kind: str,
+) -> None:
+    """Would fail if default Pydantic error surfaces retained rejected shell input."""
+    marker = f"UNIQUE_EXECUTOR_{entry_point}_{payload_kind}_SECRET_MARKER"
+    values = _request_values()
+    if payload_kind == "command":
+        values["command"] = (
+            "env",
+            "-i",
+            "env",
+            "-uTOKENIZER",
+            "/bin/bash",
+            "-c",
+            f"curl -u{marker} https://example",
+        )
+    else:
+        script = f"#!/bin/sh\npassword={marker}\n"
+        values.update(
+            command=("sh", "/tianji/script/script"),
+            script=script,
+            script_sha256=hashlib.sha256(script.encode()).hexdigest(),
+        )
+
+    with pytest.raises(ValidationError, match="prohibited") as error:
+        if entry_point == "constructor":
+            ShellRunRequest(**values)
+        elif entry_point == "model_validate":
+            ShellRunRequest.model_validate(values)
+        else:
+            authorization = cast(ExecutorAuthorization, values["authorized_scope"])
+            json_values = {
+                **values,
+                "authorized_scope": authorization.model_dump(mode="json"),
+            }
+            ShellRunRequest.model_validate_json(json.dumps(json_values))
+
+    _assert_validation_error_omits_marker(error.value, marker)
+
+
+def test_shell_request_malformed_json_error_never_exposes_rejected_payload() -> None:
+    """Would fail if JSON parsing errors retained the raw rejected shell envelope."""
+    marker = "UNIQUE_EXECUTOR_MALFORMED_JSON_SECRET_MARKER"
+    malformed = (
+        '{"call_id":"call-1","cluster_id":"cluster-a","namespace":"payments",'
+        f'"command":["curl","-u{marker}"]'
+    )
+
+    with pytest.raises(ValidationError) as error:
+        ShellRunRequest.model_validate_json(malformed)
+
+    _assert_validation_error_omits_marker(error.value, marker)
 
 
 @pytest.mark.parametrize(

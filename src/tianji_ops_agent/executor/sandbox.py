@@ -6,10 +6,11 @@ import asyncio
 import hashlib
 import json
 import re
-from typing import Annotated, Protocol, Self
+from typing import Annotated, Any, Protocol, Self
 
 from kubernetes_asyncio import client as kubernetes_client
-from pydantic import ConfigDict, Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic.config import ExtraValues
 
 from tianji_ops_agent.domain.models import SnapshotModel, ToolResult
 from tianji_ops_agent.evidence.bounds import bound_text
@@ -17,6 +18,7 @@ from tianji_ops_agent.evidence.redaction import Redactor
 from tianji_ops_agent.executor.protocol import ExecutorAuthorization
 from tianji_ops_agent.tools.shell_security import (
     MAX_SHELL_SCRIPT_BYTES,
+    sanitize_shell_validation_error,
     validate_shell_payload,
 )
 
@@ -47,7 +49,7 @@ class ShellExecutionOutput(SnapshotModel):
 class ShellRunRequest(SnapshotModel):
     """Credential-free, namespace-scoped argv request accepted by the Executor."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
     call_id: str = Field(min_length=1, max_length=128)
     cluster_id: str = Field(min_length=1, max_length=128)
@@ -61,6 +63,42 @@ class ShellRunRequest(SnapshotModel):
         le=_MAX_TIMEOUT_SECONDS,
     )
     authorized_scope: ExecutorAuthorization
+
+    def __init__(self, /, **data: Any) -> None:
+        try:
+            super().__init__(**data)
+        except ValidationError as error:
+            raise sanitize_shell_validation_error(
+                error,
+                model_name=type(self).__name__,
+            ) from None
+
+    @classmethod
+    def model_validate_json(
+        cls,
+        json_data: str | bytes | bytearray,
+        *,
+        strict: bool | None = None,
+        extra: ExtraValues | None = None,
+        context: Any | None = None,
+        by_alias: bool | None = None,
+        by_name: bool | None = None,
+    ) -> Self:
+        try:
+            return super().model_validate_json(
+                json_data,
+                strict=strict,
+                extra=extra,
+                context=context,
+                by_alias=by_alias,
+                by_name=by_name,
+            )
+        except ValidationError as error:
+            raise sanitize_shell_validation_error(
+                error,
+                model_name=cls.__name__,
+                input_type="json",
+            ) from None
 
     @field_validator("command", mode="before")
     @classmethod

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -8,6 +9,7 @@ from typing import Any, cast
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from tianji_ops_agent.adapters.cluster_gateway import ClusterGateway, ClusterTokenBinding
 from tianji_ops_agent.domain.models import (
@@ -23,7 +25,11 @@ from tianji_ops_agent.domain.models import (
 from tianji_ops_agent.executor.client import KubernetesRequestHandler
 from tianji_ops_agent.executor.protocol import ExecuteRequest, ExecuteResult, ExecutorHello
 from tianji_ops_agent.executor.sandbox import ShellExecutionOutput, ShellSandbox
-from tianji_ops_agent.tools.builtins import BuiltInToolSet, ShellClassification
+from tianji_ops_agent.tools.builtins import (
+    BuiltInToolSet,
+    ShellClassification,
+    ShellRunInput,
+)
 from tianji_ops_agent.tools.gateway import ToolGateway
 from tianji_ops_agent.tools.policy import DefaultPolicyEngine
 from tianji_ops_agent.tools.registry import ToolRegistry
@@ -174,6 +180,16 @@ def _call(name: str, arguments: Mapping[str, object]) -> ToolCall:
             namespaces=("payments",),
         ),
     )
+
+
+def _assert_validation_error_omits_marker(error: ValidationError, marker: str) -> None:
+    assert marker not in str(error)
+    assert marker not in repr(error)
+    assert marker not in repr(error.errors())
+    assert marker not in error.json()
+    for argument in error.args:
+        assert marker not in str(argument)
+        assert marker not in repr(argument)
 
 
 def test_builtin_tool_names_are_stable() -> None:
@@ -819,6 +835,61 @@ async def test_agent_schema_rejects_excessive_nested_env_depth() -> None:
     assert isinstance(result, ToolResult)
     assert result.error_code == "invalid_arguments"
     assert cluster.calls == []
+
+
+@pytest.mark.parametrize("entry_point", ["constructor", "model_validate", "model_validate_json"])
+@pytest.mark.parametrize("payload_kind", ["command", "script"])
+def test_shell_input_raw_validation_errors_never_expose_rejected_payload(
+    entry_point: str,
+    payload_kind: str,
+) -> None:
+    """Would fail if Agent schema errors serialized rejected command or script input."""
+    marker = f"UNIQUE_AGENT_{entry_point}_{payload_kind}_SECRET_MARKER"
+    values: dict[str, object] = {
+        "namespace": "payments",
+        "classification": "read_only",
+        "command": ("id", "-u"),
+    }
+    if payload_kind == "command":
+        values["command"] = (
+            "env",
+            "-i",
+            "env",
+            "-uTOKENIZER",
+            "/bin/bash",
+            "-c",
+            f"curl -u{marker} https://example",
+        )
+    else:
+        script = f"#!/bin/sh\npassword={marker}\n"
+        values.update(
+            command=("sh", "/tianji/script/script"),
+            script=script,
+            script_sha256=hashlib.sha256(script.encode()).hexdigest(),
+        )
+
+    with pytest.raises(ValidationError, match="prohibited") as error:
+        if entry_point == "constructor":
+            ShellRunInput(**values)
+        elif entry_point == "model_validate":
+            ShellRunInput.model_validate(values)
+        else:
+            ShellRunInput.model_validate_json(json.dumps(values))
+
+    _assert_validation_error_omits_marker(error.value, marker)
+
+
+def test_shell_input_malformed_json_error_never_exposes_rejected_payload() -> None:
+    """Would fail if Agent JSON parsing errors retained a rejected shell envelope."""
+    marker = "UNIQUE_AGENT_MALFORMED_JSON_SECRET_MARKER"
+    malformed = (
+        f'{{"namespace":"payments","classification":"read_only","command":["curl","-u{marker}"]'
+    )
+
+    with pytest.raises(ValidationError) as error:
+        ShellRunInput.model_validate_json(malformed)
+
+    _assert_validation_error_omits_marker(error.value, marker)
 
 
 async def test_shell_requires_explicit_namespace_even_when_scope_has_choices() -> None:
