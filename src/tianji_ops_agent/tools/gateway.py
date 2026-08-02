@@ -7,6 +7,7 @@ from typing import Protocol, cast
 
 from pydantic import BaseModel, ValidationError
 
+from tianji_ops_agent.approvals.service import ApprovalGrant
 from tianji_ops_agent.domain.models import (
     Actor,
     ApprovalRequest,
@@ -85,7 +86,12 @@ class ToolGateway:
         self._impact_calculator = impact_calculator or DefaultImpactCalculator()
         self._retry_budget = retry_budget
 
-    async def execute(self, call: ToolCall) -> GatewayResult:
+    async def execute(
+        self,
+        call: ToolCall,
+        *,
+        approval_grant: ApprovalGrant | None = None,
+    ) -> GatewayResult:
         """Execute the fixed governance path, stopping safely at any failed gate."""
         registered = self._registry.lookup(call.name)
         if registered is None:
@@ -149,7 +155,11 @@ class ToolGateway:
                 impact=impact,
             )
         )
-        blocked = await self._blocked_result(canonical_call, decision)
+        blocked = await self._blocked_result(
+            canonical_call,
+            decision,
+            approval_grant=approval_grant,
+        )
         if blocked is not None:
             return blocked
 
@@ -200,6 +210,8 @@ class ToolGateway:
         self,
         call: ToolCall,
         decision: PolicyDecision,
+        *,
+        approval_grant: ApprovalGrant | None,
     ) -> ApprovalRequest | PolicyDenied | None:
         if decision.action is PolicyAction.ALLOW:
             return None
@@ -209,6 +221,8 @@ class ToolGateway:
                 call=call,
                 decision=decision,
             )
+            if approval_grant is not None and approval_grant.request == request:
+                return None
             await self._audit(
                 call,
                 outcome="waiting_approval",

@@ -19,8 +19,13 @@ type QueryParameters = Sequence[object] | Mapping[str, object] | None
 class PostgresDatabase:
     """Own an async pool configured for both repositories and LangGraph."""
 
-    def __init__(self, pool: DictConnectionPool) -> None:
+    def __init__(
+        self,
+        pool: DictConnectionPool,
+        resume_lock_pool: DictConnectionPool,
+    ) -> None:
         self.pool = pool
+        self.resume_lock_pool = resume_lock_pool
 
     @classmethod
     def from_dsn(
@@ -42,17 +47,37 @@ class PostgresDatabase:
             max_size=max_size,
             open=False,
         )
-        return cls(pool)
+        resume_lock_pool: DictConnectionPool = AsyncConnectionPool(
+            conninfo=dsn,
+            connection_class=AsyncConnection,
+            kwargs={"autocommit": True, "row_factory": dict_row},
+            min_size=min_size,
+            max_size=max_size,
+            open=False,
+        )
+        return cls(pool, resume_lock_pool)
 
     async def open(self) -> None:
         await self.pool.open(wait=True)
+        try:
+            await self.resume_lock_pool.open(wait=True)
+        except BaseException:
+            await self.pool.close()
+            raise
 
     async def close(self) -> None:
+        await self.resume_lock_pool.close()
         await self.pool.close()
 
     @asynccontextmanager
     async def connection(self) -> AsyncIterator[DictConnection]:
         async with self.pool.connection() as connection:
+            yield connection
+
+    @asynccontextmanager
+    async def resume_lock_connection(self) -> AsyncIterator[DictConnection]:
+        """Check out a bounded connection reserved for advisory resume locks."""
+        async with self.resume_lock_pool.connection() as connection:
             yield connection
 
     @asynccontextmanager

@@ -12,6 +12,7 @@ from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
 from deepagents.backends.protocol import BackendProtocol
 from deepagents.middleware.filesystem import FilesystemPermission
+from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
@@ -21,6 +22,7 @@ from langchain_core.messages import (
 )
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.types import Interrupt
 
 from tianji_ops_agent.agent.budget import BudgetExceeded, BudgetTracker, RunBudget
 from tianji_ops_agent.agent.events import (
@@ -33,9 +35,14 @@ from tianji_ops_agent.agent.events import (
     ToolCallCompleted,
     ToolCallProposed,
 )
-from tianji_ops_agent.agent.middleware import RedactingModelMiddleware
+from tianji_ops_agent.agent.middleware import ApprovalMiddleware, RedactingModelMiddleware
 from tianji_ops_agent.agent.model_gateway import ModelGateway
 from tianji_ops_agent.agent.prompts import build_system_prompt
+from tianji_ops_agent.approvals.service import (
+    ApprovalService,
+    CheckpointBinding,
+    PreparedApproval,
+)
 from tianji_ops_agent.domain.states import OperationSnapshot
 from tianji_ops_agent.evidence.redaction import Redactor
 from tianji_ops_agent.skills.registry import SkillRegistry
@@ -50,6 +57,7 @@ class RunContext:
     agent_profile: str
     model_profile: str
     operation: OperationSnapshot | None = None
+    operation_id: str | None = None
     budget: RunBudget = field(default_factory=RunBudget)
 
 
@@ -84,7 +92,10 @@ class AgentRuntime(Protocol):
 
 ToolProvider = Callable[[RunContext], Sequence[BaseTool | Callable[..., object] | dict[str, Any]]]
 WorkspaceFactory = Callable[[RunContext], BackendProtocol | None]
-MiddlewareFactory = Callable[[RunContext, BudgetTracker], Sequence[RedactingModelMiddleware]]
+MiddlewareFactory = Callable[
+    [RunContext, BudgetTracker],
+    Sequence[AgentMiddleware[Any, Any]],
+]
 ModelTurnCostEstimator = Callable[[RunContext], float]
 
 
@@ -102,6 +113,7 @@ class DeepAgentRuntime:
         middleware_factory: MiddlewareFactory | None = None,
         model_turn_cost_estimator: ModelTurnCostEstimator | None = None,
         redactor: Redactor | None = None,
+        approval_service: ApprovalService | None = None,
     ) -> None:
         self._model_gateway = model_gateway
         self._skill_registry = skill_registry
@@ -111,6 +123,7 @@ class DeepAgentRuntime:
         self._redactor = redactor or Redactor()
         self._middleware_factory = middleware_factory or self._default_middleware
         self._model_turn_cost_estimator = model_turn_cost_estimator or (lambda _: 0.0)
+        self._approval_service = approval_service
 
     async def run(self, context: RunContext, input: TextInput) -> AsyncIterator[AgentEvent]:
         """Run one text input and yield only stable application events."""
@@ -138,20 +151,29 @@ class DeepAgentRuntime:
             stream_input = {"messages": [HumanMessage(content=input.text)]}
             config = {"configurable": {"thread_id": context.run_id}}
             streaming_agent = cast(Any, agent)
+            interrupted = False
             async for chunk in streaming_agent.astream(
                 stream_input,
                 stream_mode=["messages", "updates", "custom"],
                 subgraphs=True,
                 config=config,
             ):
-                for event in self._translate_chunk(
+                interrupt_events = await self._approval_interrupt_events(chunk, context)
+                if interrupt_events is not None:
+                    interrupted = True
+                    for interrupt_event in interrupt_events:
+                        yield interrupt_event
+                    continue
+                for translated_event in self._translate_chunk(
                     chunk,
                     tracker,
                     proposed_calls,
                     pending_tool_calls,
                     evidence,
                 ):
-                    yield event
+                    yield translated_event
+            if interrupted:
+                return
             tracker.check()
             yield RunFinished(
                 outcome="responded" if context.operation is None else "completed",
@@ -173,14 +195,63 @@ class DeepAgentRuntime:
 
     def _default_middleware(
         self, context: RunContext, tracker: BudgetTracker
-    ) -> Sequence[RedactingModelMiddleware]:
-        return (
+    ) -> Sequence[AgentMiddleware[Any, Any]]:
+        middleware: list[AgentMiddleware[Any, Any]] = [
             RedactingModelMiddleware(
                 self._redactor,
                 tracker,
                 estimated_cost=self._model_turn_cost_estimator(context),
-            ),
-        )
+            )
+        ]
+        if self._approval_service is not None:
+            middleware.append(
+                ApprovalMiddleware(
+                    self._approval_service,
+                    run_id=context.run_id,
+                    operation_id=context.operation_id,
+                )
+            )
+        return tuple(middleware)
+
+    async def _approval_interrupt_events(
+        self,
+        chunk: object,
+        context: RunContext,
+    ) -> list[ApprovalNeeded] | None:
+        if not isinstance(chunk, tuple) or len(chunk) != 3:
+            return None
+        _, stream_mode, data = chunk
+        if stream_mode != "updates" or not isinstance(data, Mapping) or "__interrupt__" not in data:
+            return None
+        interrupts = _interrupt_sequence(data["__interrupt__"])
+        events: list[ApprovalNeeded] = []
+        for item in interrupts:
+            if self._approval_service is None:
+                events.append(ApprovalNeeded(request=item.value))
+                continue
+            prepared = PreparedApproval.model_validate(item.value)
+            checkpoint = CheckpointBinding(
+                thread_id=context.run_id,
+                checkpoint_namespace="",
+                interrupt_id=item.id,
+            )
+            approval = await self._approval_service.request(
+                prepared,
+                run_id=context.run_id,
+                operation_id=context.operation_id,
+                checkpoint=checkpoint,
+            )
+            events.append(
+                ApprovalNeeded(
+                    request={
+                        "approval_id": approval.id,
+                        "status": approval.status,
+                        **approval.request_payload,
+                    },
+                    persisted=True,
+                )
+            )
+        return events
 
     def _translate_chunk(
         self,
@@ -201,8 +272,6 @@ class DeepAgentRuntime:
                 pending_tool_calls,
                 evidence,
             )
-        if stream_mode == "updates" and isinstance(data, Mapping) and "__interrupt__" in data:
-            return [ApprovalNeeded(request=data["__interrupt__"])]
         return []
 
     def _translate_message_data(
@@ -386,6 +455,17 @@ def _parse_tool_arguments(value: str) -> dict[str, object]:
     if isinstance(parsed, dict):
         return parsed
     return {"value": parsed}
+
+
+def _interrupt_sequence(value: object) -> tuple[Interrupt, ...]:
+    if isinstance(value, Interrupt):
+        return (value,)
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+        interrupts = tuple(item for item in value if isinstance(item, Interrupt))
+        if len(interrupts) != len(value):
+            raise TypeError("LangGraph interrupt update contained an invalid item")
+        return interrupts
+    raise TypeError("LangGraph interrupt update did not contain interrupts")
 
 
 def _skill_backend(skill_roots: Sequence[Path]) -> BackendProtocol:

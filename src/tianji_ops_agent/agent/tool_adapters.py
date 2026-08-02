@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 from langchain_core.tools import BaseTool, InjectedToolCallId, StructuredTool
 from pydantic import BaseModel, create_model
 
+from tianji_ops_agent.agent.middleware import current_approval_grant
 from tianji_ops_agent.domain.models import Actor, Scope, ToolCall
 from tianji_ops_agent.tools.gateway import ToolGateway
 from tianji_ops_agent.tools.registry import ToolSpec
@@ -51,7 +52,8 @@ def _build_tool_adapter(
                 scope=context.scope,
                 source=context.source,
                 policy_profile=context.policy_profile,
-            )
+            ),
+            approval_grant=current_approval_grant(),
         )
         return result.model_dump(mode="json")
 

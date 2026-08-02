@@ -17,6 +17,9 @@ from tianji_ops_agent.agent.events import (
 from tianji_ops_agent.agent.events import (
     RunFailed as AgentRunFailed,
 )
+from tianji_ops_agent.agent.events import (
+    RunResumed as AgentRunResumed,
+)
 from tianji_ops_agent.domain.reducer import InvalidTransition, reduce_run
 from tianji_ops_agent.domain.states import (
     ApprovalRequested,
@@ -122,39 +125,52 @@ class SessionService:
 
     async def apply_agent_event(self, run_id: str, event: AgentEvent) -> AgentRunRecord:
         """Append an AgentEvent, reduce it, and persist the resulting snapshots atomically."""
+        async with self._repositories.transaction() as repositories:
+            return await self.apply_agent_event_in_transaction(repositories, run_id, event)
+
+    async def apply_agent_event_in_transaction(
+        self,
+        repositories: SessionRepositories,
+        run_id: str,
+        event: AgentEvent,
+    ) -> AgentRunRecord:
+        """Apply an AgentEvent inside a transaction owned by a larger workflow."""
+        if isinstance(event, ApprovalNeeded) and event.persisted:
+            current = await repositories.runs.get_for_update(run_id)
+            if current.status is RunStatus.WAITING:
+                return current
         incoming = ApplicationEventRecord.new(
             aggregate_type="agent_run",
             aggregate_id=run_id,
             event_type=event.type,
             payload=_event_payload(self._redactor, event),
         )
-        async with self._repositories.transaction() as repositories:
-            current = await repositories.runs.get_for_update(run_id)
-            await repositories.application_events.append(incoming)
-            next_snapshot = _reduce_agent_event(
-                current.snapshot,
-                event,
-                run_id=run_id,
+        current = await repositories.runs.get_for_update(run_id)
+        await repositories.application_events.append(incoming)
+        next_snapshot = _reduce_agent_event(
+            current.snapshot,
+            event,
+            run_id=run_id,
+        )
+        if next_snapshot == current.snapshot:
+            return current
+        stored = await repositories.runs.update_snapshot(run_id, next_snapshot)
+        await _sync_operation(repositories, current.snapshot, next_snapshot)
+        if next_snapshot.status in {
+            RunStatus.FINISHED,
+            RunStatus.FAILED,
+            RunStatus.CANCELLED,
+        }:
+            await repositories.conversations.get_for_update(current.conversation_id)
+            has_other_active_run = await repositories.runs.has_active_for_conversation(
+                current.conversation_id,
+                excluding_run_id=current.id,
             )
-            if next_snapshot == current.snapshot:
-                return current
-            stored = await repositories.runs.update_snapshot(run_id, next_snapshot)
-            await _sync_operation(repositories, current.snapshot, next_snapshot)
-            if next_snapshot.status in {
-                RunStatus.FINISHED,
-                RunStatus.FAILED,
-                RunStatus.CANCELLED,
-            }:
-                await repositories.conversations.get_for_update(current.conversation_id)
-                has_other_active_run = await repositories.runs.has_active_for_conversation(
-                    current.conversation_id,
-                    excluding_run_id=current.id,
+            if not has_other_active_run:
+                await repositories.conversations.update_status(
+                    current.conversation_id, ConversationStatus.IDLE
                 )
-                if not has_other_active_run:
-                    await repositories.conversations.update_status(
-                        current.conversation_id, ConversationStatus.IDLE
-                    )
-            return stored
+        return stored
 
     async def close_operation(
         self,
@@ -331,7 +347,11 @@ def _reduce_agent_event(
             return reduce_run(state, MutationStarted())
         return state
     if isinstance(event, ApprovalNeeded):
+        if state.status is RunStatus.WAITING:
+            return state
         return reduce_run(state, ApprovalRequested())
+    if isinstance(event, AgentRunResumed):
+        return reduce_run(state, RunResumed())
     if isinstance(event, RunFinished):
         next_state = state
         if state.operation is not None and state.operation.status is not OperationStatus.CLOSED:

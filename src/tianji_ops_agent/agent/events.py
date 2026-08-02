@@ -2,6 +2,8 @@
 
 from typing import Literal
 
+from pydantic import Field
+
 from tianji_ops_agent.domain.models import DomainModel
 
 
@@ -38,6 +40,12 @@ class ToolCallCompleted(AgentEvent):
 class ApprovalNeeded(AgentEvent):
     type: Literal["approval_needed"] = "approval_needed"
     request: object
+    persisted: bool = Field(default=False, exclude=True)
+
+
+class RunResumed(AgentEvent):
+    type: Literal["run_resumed"] = "run_resumed"
+    approval_id: str
 
 
 class BudgetConsumption(DomainModel):

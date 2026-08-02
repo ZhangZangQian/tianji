@@ -1,20 +1,25 @@
-from collections.abc import Iterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain_core.tools import tool
+from langgraph.types import Interrupt
 from pydantic import Field
 
 from tianji_ops_agent.agent.budget import RunBudget
+from tianji_ops_agent.agent.events import ApprovalNeeded
 from tianji_ops_agent.agent.model_gateway import ModelGateway
 from tianji_ops_agent.agent.prompts import build_system_prompt
 from tianji_ops_agent.agent.runtime import DeepAgentRuntime, RunContext, TextInput
+from tianji_ops_agent.approvals.service import CheckpointBinding, PreparedApproval
 from tianji_ops_agent.domain.states import OperationSnapshot, OperationStatus
 from tianji_ops_agent.skills.registry import SkillRegistry
+from tianji_ops_agent.storage.repositories import ApprovalRecord
 
 
 class CapturingChatModel(BaseChatModel):
@@ -467,3 +472,122 @@ def test_operation_prompt_requires_evidence_based_final_contract() -> None:
     )
     assert all(section in prompt.lower() for section in required_sections)
     assert "toolresult" in prompt.lower()
+
+
+class _InterruptingAgent:
+    def __init__(self, prepared: PreparedApproval) -> None:
+        self.prepared = prepared
+
+    async def astream(self, *args: object, **kwargs: object) -> AsyncIterator[object]:
+        del args, kwargs
+        yield (
+            (),
+            "updates",
+            {
+                "__interrupt__": (
+                    Interrupt(
+                        self.prepared.model_dump(mode="json"),
+                        id="interrupt-runtime",
+                    ),
+                )
+            },
+        )
+
+
+class _RuntimeApprovalService:
+    def __init__(self, prepared: PreparedApproval) -> None:
+        self.prepared = prepared
+        self.calls: list[tuple[str, str | None, CheckpointBinding]] = []
+
+    def prepare(self, request: object) -> PreparedApproval:
+        del request
+        return self.prepared
+
+    async def request(
+        self,
+        prepared: PreparedApproval,
+        *,
+        run_id: str,
+        operation_id: str | None,
+        checkpoint: CheckpointBinding,
+        **kwargs: object,
+    ) -> ApprovalRecord:
+        del kwargs
+        assert prepared == self.prepared
+        self.calls.append((run_id, operation_id, checkpoint))
+        return ApprovalRecord.new(
+            approval_id="00000000-0000-0000-0000-000000000040",
+            run_id=run_id,
+            operation_id=operation_id,
+            organization_id=prepared.organization_id,
+            request_hash=prepared.request_hash,
+            request_payload=prepared.public_payload,
+            expires_at=prepared.expires_at,
+            checkpoint_thread_id=checkpoint.thread_id,
+            checkpoint_namespace=checkpoint.checkpoint_namespace,
+            interrupt_id=checkpoint.interrupt_id,
+        )
+
+
+async def test_runtime_persists_exact_interrupt_binding_and_stops_without_finish(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """Would fail if ApprovalNeeded lacked its interrupt ID or an interrupted run finished."""
+    prepared = PreparedApproval(
+        request_hash="a" * 64,
+        organization_id="org-1",
+        expires_at=datetime(2026, 8, 2, 12, 10, tzinfo=UTC),
+        public_payload={
+            "call_id": "call-1",
+            "tool_name": "resource_change",
+            "rule_id": "test.require_approval",
+        },
+    )
+    approvals = _RuntimeApprovalService(prepared)
+    captured_middleware: list[object] = []
+
+    def fake_create_deep_agent(**kwargs: object) -> _InterruptingAgent:
+        middleware = kwargs["middleware"]
+        assert isinstance(middleware, Sequence)
+        captured_middleware.extend(middleware)
+        return _InterruptingAgent(prepared)
+
+    monkeypatch.setattr(
+        "tianji_ops_agent.agent.runtime.create_deep_agent",
+        fake_create_deep_agent,
+    )
+    runtime = DeepAgentRuntime(
+        model_gateway=FakeModelGateway(CapturingChatModel(responses=iter(()))),
+        skill_registry=SkillRegistry(tmp_path),
+        tool_provider=lambda _: (),
+        checkpointer=True,
+        approval_service=cast(Any, approvals),
+    )
+    context = replace(
+        _run_context("00000000-0000-0000-0000-000000000020"),
+        operation=OperationSnapshot(
+            tool_name="resource_change",
+            status=OperationStatus.INVESTIGATING,
+        ),
+        operation_id="00000000-0000-0000-0000-000000000030",
+    )
+
+    events = [event async for event in runtime.run(context, TextInput(text="delete api"))]
+
+    assert [event.type for event in events] == ["run_started", "approval_needed"]
+    assert approvals.calls == [
+        (
+            context.run_id,
+            context.operation_id,
+            CheckpointBinding(
+                thread_id=context.run_id,
+                checkpoint_namespace="",
+                interrupt_id="interrupt-runtime",
+            ),
+        )
+    ]
+    approval_event = cast(ApprovalNeeded, events[-1])
+    public_request = cast(Mapping[str, object], approval_event.request)
+    assert public_request["approval_id"] == "00000000-0000-0000-0000-000000000040"
+    assert any(getattr(item, "name", None) == "tianji_approval" for item in captured_middleware)

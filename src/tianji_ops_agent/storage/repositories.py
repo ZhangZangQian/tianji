@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -319,6 +320,12 @@ class ApprovalRecord:
     decision_payload: Mapping[str, object] | None
     created_at: datetime
     updated_at: datetime
+    organization_id: str | None
+    expires_at: datetime | None
+    checkpoint_thread_id: str | None
+    checkpoint_namespace: str
+    interrupt_id: str | None
+    resumed_at: datetime | None
 
     @classmethod
     def new(
@@ -329,6 +336,11 @@ class ApprovalRecord:
         request_payload: Mapping[str, object],
         operation_id: str | None = None,
         approval_id: str | None = None,
+        organization_id: str | None = None,
+        expires_at: datetime | None = None,
+        checkpoint_thread_id: str | None = None,
+        checkpoint_namespace: str = "",
+        interrupt_id: str | None = None,
     ) -> ApprovalRecord:
         now = _now()
         return cls(
@@ -341,6 +353,12 @@ class ApprovalRecord:
             decision_payload=None,
             created_at=now,
             updated_at=now,
+            organization_id=organization_id,
+            expires_at=expires_at,
+            checkpoint_thread_id=checkpoint_thread_id,
+            checkpoint_namespace=checkpoint_namespace,
+            interrupt_id=interrupt_id,
+            resumed_at=None,
         )
 
     def with_decision(
@@ -352,6 +370,12 @@ class ApprovalRecord:
             decision_payload=dict(decision_payload),
             updated_at=_now(),
         )
+
+    def with_resumed(self, resumed_at: datetime) -> ApprovalRecord:
+        return replace(self, resumed_at=resumed_at, updated_at=_now())
+
+    def with_status(self, status: str) -> ApprovalRecord:
+        return replace(self, status=status, updated_at=_now())
 
 
 @dataclass(frozen=True)
@@ -556,6 +580,22 @@ class ApprovalRepository(Protocol):
 
     async def get(self, approval_id: str) -> ApprovalRecord: ...
 
+    async def get_for_update(self, approval_id: str) -> ApprovalRecord: ...
+
+    async def find_by_checkpoint_binding(
+        self,
+        checkpoint_thread_id: str,
+        checkpoint_namespace: str,
+        interrupt_id: str,
+    ) -> ApprovalRecord | None: ...
+
+    async def has_pending_for_run(
+        self,
+        run_id: str,
+        *,
+        excluding_approval_id: str,
+    ) -> bool: ...
+
     async def update(self, approval: ApprovalRecord) -> None: ...
 
 
@@ -621,6 +661,8 @@ class RepositoryBundle(Protocol):
     audit: AuditRepository
 
     def transaction(self) -> AbstractAsyncContextManager[RepositoryBundle]: ...
+
+    def resume_lock(self, run_id: str) -> AbstractAsyncContextManager[None]: ...
 
 
 class _PostgresRepository:
@@ -1096,17 +1138,47 @@ class _IncidentRepository(_PostgresRepository):
 
 class _ApprovalRepository(_PostgresRepository):
     async def add(self, approval: ApprovalRecord) -> None:
+        if (
+            approval.organization_id is None
+            or approval.expires_at is None
+            or approval.checkpoint_thread_id is None
+            or approval.interrupt_id is None
+        ):
+            row = await self._fetch_one(
+                """
+                SELECT conversation.organization_id
+                FROM agent_runs AS run
+                JOIN conversations AS conversation ON conversation.id = run.conversation_id
+                WHERE run.id = %s
+                """,
+                (_uuid(approval.run_id),),
+                missing=f"unknown approval run: {approval.run_id}",
+            )
+            approval = replace(
+                approval,
+                organization_id=(approval.organization_id or str(row["organization_id"])),
+                expires_at=approval.expires_at or approval.created_at,
+                checkpoint_thread_id=(approval.checkpoint_thread_id or approval.run_id),
+                checkpoint_namespace=(
+                    approval.checkpoint_namespace
+                    if approval.checkpoint_thread_id is not None
+                    else "legacy"
+                ),
+                interrupt_id=approval.interrupt_id or approval.id,
+            )
         await self._execute(
             """
             INSERT INTO approvals
-                (id, run_id, operation_id, request_hash, status, request_payload,
-                 decision_payload, created_at, updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                (id, run_id, operation_id, organization_id, request_hash, status,
+                 request_payload, decision_payload, expires_at, checkpoint_thread_id,
+                 checkpoint_namespace, interrupt_id, resumed_at, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 _uuid(approval.id),
                 _uuid(approval.run_id),
                 _uuid(approval.operation_id) if approval.operation_id else None,
+                _uuid(approval.organization_id) if approval.organization_id else None,
                 approval.request_hash,
                 approval.status,
                 _jsonb(approval.request_payload),
@@ -1115,6 +1187,11 @@ class _ApprovalRepository(_PostgresRepository):
                     if approval.decision_payload is not None
                     else None
                 ),
+                approval.expires_at,
+                approval.checkpoint_thread_id,
+                approval.checkpoint_namespace,
+                approval.interrupt_id,
+                approval.resumed_at,
                 approval.created_at,
                 approval.updated_at,
             ),
@@ -1128,11 +1205,56 @@ class _ApprovalRepository(_PostgresRepository):
         )
         return _approval(row)
 
+    async def get_for_update(self, approval_id: str) -> ApprovalRecord:
+        row = await self._fetch_one(
+            "SELECT * FROM approvals WHERE id = %s FOR UPDATE",
+            (_uuid(approval_id),),
+            missing=f"unknown approval: {approval_id}",
+        )
+        return _approval(row)
+
+    async def find_by_checkpoint_binding(
+        self,
+        checkpoint_thread_id: str,
+        checkpoint_namespace: str,
+        interrupt_id: str,
+    ) -> ApprovalRecord | None:
+        rows = await self._fetch_all(
+            """
+            SELECT * FROM approvals
+            WHERE checkpoint_thread_id = %s
+              AND checkpoint_namespace = %s
+              AND interrupt_id = %s
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            (checkpoint_thread_id, checkpoint_namespace, interrupt_id),
+        )
+        return _approval(rows[0]) if rows else None
+
+    async def has_pending_for_run(
+        self,
+        run_id: str,
+        *,
+        excluding_approval_id: str,
+    ) -> bool:
+        rows = await self._fetch_all(
+            """
+            SELECT 1 FROM approvals
+            WHERE run_id = %s
+              AND status = 'pending'
+              AND id <> %s
+            LIMIT 1
+            """,
+            (_uuid(run_id), _uuid(excluding_approval_id)),
+        )
+        return bool(rows)
+
     async def update(self, approval: ApprovalRecord) -> None:
         await self._execute(
             """
             UPDATE approvals
-            SET status = %s, decision_payload = %s
+            SET status = %s, decision_payload = %s, resumed_at = %s
             WHERE id = %s
             """,
             (
@@ -1142,6 +1264,7 @@ class _ApprovalRepository(_PostgresRepository):
                     if approval.decision_payload is not None
                     else None
                 ),
+                approval.resumed_at,
                 _uuid(approval.id),
             ),
         )
@@ -1679,6 +1802,27 @@ class PostgresRepositories:
         async with self._database.transaction() as connection:
             yield PostgresRepositories(self._database, connection)
 
+    @asynccontextmanager
+    async def resume_lock(self, run_id: str) -> AsyncIterator[None]:
+        """Serialize checkpoint resume for one run across processes and instances."""
+        while True:
+            async with self._database.resume_lock_connection() as connection:
+                cursor = await connection.execute(
+                    "SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS acquired",
+                    (run_id,),
+                )
+                row = await cursor.fetchone()
+                if row is not None and bool(row["acquired"]):
+                    try:
+                        yield
+                    finally:
+                        await connection.execute(
+                            "SELECT pg_advisory_unlock(hashtextextended(%s, 0))",
+                            (run_id,),
+                        )
+                    return
+            await asyncio.sleep(0.01)
+
 
 def _organization(row: DictRow) -> OrganizationRecord:
     return OrganizationRecord(
@@ -1801,6 +1945,12 @@ def _approval(row: DictRow) -> ApprovalRecord:
         decision_payload=_mapping(decision) if decision is not None else None,
         created_at=cast(datetime, row["created_at"]),
         updated_at=cast(datetime, row["updated_at"]),
+        organization_id=(str(row["organization_id"]) if row["organization_id"] else None),
+        expires_at=cast(datetime | None, row["expires_at"]),
+        checkpoint_thread_id=cast(str | None, row["checkpoint_thread_id"]),
+        checkpoint_namespace=cast(str, row["checkpoint_namespace"]),
+        interrupt_id=cast(str | None, row["interrupt_id"]),
+        resumed_at=cast(datetime | None, row["resumed_at"]),
     )
 
 

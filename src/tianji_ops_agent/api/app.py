@@ -7,6 +7,8 @@ from fastapi import FastAPI
 
 from tianji_ops_agent.api.routes_alerts import AlertRouteServices
 from tianji_ops_agent.api.routes_alerts import router as alerts_router
+from tianji_ops_agent.api.routes_approvals import ApprovalRouteServices
+from tianji_ops_agent.api.routes_approvals import router as approvals_router
 from tianji_ops_agent.config import Settings, get_settings
 from tianji_ops_agent.incidents.service import (
     IncidentIngestionConfig,
@@ -23,6 +25,7 @@ def create_app(
     *,
     repositories: RepositoryBundle | None = None,
     incident_config: IncidentIngestionConfig | None = None,
+    approval_services: ApprovalRouteServices | None = None,
 ) -> FastAPI:
     resolved = settings or get_settings()
     resolved_incident_config = incident_config or IncidentIngestionConfig(
@@ -49,9 +52,12 @@ def create_app(
             await database.close()
 
     app = FastAPI(title="Tianji Operations Agent", lifespan=lifespan)
+    if approval_services is not None:
+        app.state.approval_route_services = approval_services
     if repositories is not None:
         _bind_alert_services(app, repositories, config=resolved_incident_config)
     app.include_router(alerts_router)
+    app.include_router(approvals_router)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

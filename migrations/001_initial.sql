@@ -113,12 +113,21 @@ CREATE TABLE IF NOT EXISTS approvals (
     id uuid PRIMARY KEY,
     run_id uuid NOT NULL REFERENCES agent_runs(id) ON DELETE RESTRICT,
     operation_id uuid REFERENCES operations(id) ON DELETE RESTRICT,
+    organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
     request_hash text NOT NULL,
-    status text NOT NULL DEFAULT 'pending',
+    status text NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'approved', 'rejected', 'expired')),
     request_payload jsonb NOT NULL,
     decision_payload jsonb,
+    expires_at timestamptz NOT NULL,
+    checkpoint_thread_id text NOT NULL,
+    checkpoint_namespace text NOT NULL DEFAULT '',
+    interrupt_id text NOT NULL,
+    resumed_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now()
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT approvals_organization_fkey
+        FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE RESTRICT
 );
 
 CREATE TABLE IF NOT EXISTS installed_skills (
