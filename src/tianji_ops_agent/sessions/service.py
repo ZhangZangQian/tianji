@@ -31,6 +31,7 @@ from tianji_ops_agent.domain.states import (
     OperationToolCalled,
     RunFailed,
     RunOutcome,
+    RunResumed,
     RunSnapshot,
     RunStatus,
     VerificationStarted,
@@ -55,6 +56,7 @@ _MAX_EVENT_ITEMS = 512
 _MAX_EVENT_MAPPING_ITEMS = 128
 _MAX_EVENT_DEPTH = 8
 _MAX_EVENT_STRING_BYTES = 8_192
+_MAX_EVENT_ENVELOPE_STRING_BYTES = 512
 _MAX_EVIDENCE_REFERENCES = 64
 _MAX_EVIDENCE_REFERENCE_BYTES = 512
 _PERSISTED_EVENT_ENVELOPE_FIELDS = frozenset(
@@ -203,6 +205,7 @@ def _sanitize_text(redactor: Redactor, value: str, *, max_bytes: int) -> str:
 
 
 def _sanitize_payload(redactor: Redactor, payload: Mapping[str, object]) -> Mapping[str, object]:
+    raw_protected = _validated_event_envelope(payload)
     redacted = json.loads(redactor.redact(payload).text)
     if not isinstance(redacted, Mapping):
         raise TypeError("redacted application event payload must remain an object")
@@ -214,11 +217,10 @@ def _sanitize_payload(redactor: Redactor, payload: Mapping[str, object]) -> Mapp
             max_string_bytes=_MAX_EVENT_STRING_BYTES,
         )
     )
-    protected = {
-        str(key): item
-        for key, item in redacted.items()
-        if str(key) in _PERSISTED_EVENT_ENVELOPE_FIELDS
-    }
+    protected = _validated_event_envelope(redacted)
+    for key, value in raw_protected.items():
+        if protected.get(key) != value:
+            raise ValueError(f"event envelope field {key} cannot be changed by redaction")
     variable = {
         str(key): item
         for key, item in redacted.items()
@@ -229,6 +231,21 @@ def _sanitize_payload(redactor: Redactor, payload: Mapping[str, object]) -> Mapp
     if not isinstance(fitted, Mapping):
         raise TypeError("bounded application event payload must remain an object")
     return {str(key): item for key, item in fitted.items()}
+
+
+def _validated_event_envelope(payload: Mapping[str, object]) -> Mapping[str, object]:
+    protected: dict[str, object] = {}
+    for raw_key, value in payload.items():
+        key = str(raw_key)
+        if key not in _PERSISTED_EVENT_ENVELOPE_FIELDS:
+            continue
+        if isinstance(value, str):
+            if len(value.encode("utf-8")) > _MAX_EVENT_ENVELOPE_STRING_BYTES:
+                raise ValueError(f"event envelope field {key} exceeds the byte limit")
+        elif value is not None:
+            raise TypeError(f"event envelope field {key} must be a string or null")
+        protected[key] = value
+    return protected
 
 
 def _fit_payload_with_protected_fields(
@@ -242,19 +259,31 @@ def _fit_payload_with_protected_fields(
     if not isinstance(fitted_variable, Mapping):
         fitted_variable = {}
     combined = {**fitted_variable, **protected}
-    serialized_size = len(
-        json.dumps(combined, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    )
+    serialized_size = _canonical_json_size(combined)
     if serialized_size <= _MAX_EVENT_PAYLOAD_BYTES:
         return combined
     fitted_variable, _ = fit_json_bytes(
         fitted_variable,
         max_bytes=max(2, budget - (serialized_size - _MAX_EVENT_PAYLOAD_BYTES)),
     )
-    return {
+    combined = {
         **(fitted_variable if isinstance(fitted_variable, Mapping) else {}),
         **protected,
     }
+    if _canonical_json_size(combined) > _MAX_EVENT_PAYLOAD_BYTES:
+        raise ValueError("application event payload exceeds the global byte limit")
+    return combined
+
+
+def _canonical_json_size(value: object) -> int:
+    return len(
+        json.dumps(
+            value,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+    )
 
 
 def _reduce_agent_event(
@@ -298,6 +327,8 @@ def _reduce_agent_event(
         return reduce_run(next_state, ModelFinished(outcome=run_outcome))
     if isinstance(event, AgentRunFailed):
         next_state = state
+        if next_state.status is RunStatus.WAITING:
+            next_state = reduce_run(next_state, RunResumed())
         if state.operation is not None and state.operation.status is not OperationStatus.CLOSED:
             next_state = reduce_run(
                 next_state,

@@ -13,13 +13,25 @@ from uuid import UUID, uuid4
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 
-from tianji_ops_agent.domain.models import AuditEvent, thaw_json_value
+from tianji_ops_agent.domain.models import (
+    ApprovalRequest,
+    AuditEvent,
+    PolicyDenied,
+    ToolResult,
+    thaw_json_value,
+)
 from tianji_ops_agent.domain.states import (
     ConversationStatus,
     OperationSnapshot,
     RunSnapshot,
 )
-from tianji_ops_agent.evidence.bounds import JsonBounder, JsonBounds, fit_json_bytes
+from tianji_ops_agent.evidence.bounds import (
+    JsonBounder,
+    JsonBounds,
+    bound_text,
+    fit_json_bytes,
+    serialized_json_size,
+)
 from tianji_ops_agent.evidence.redaction import Redactor
 from tianji_ops_agent.evidence.store import (
     EncryptionMetadata,
@@ -39,6 +51,7 @@ from tianji_ops_agent.sessions.repository import (
 from tianji_ops_agent.storage.postgres import DictConnection, PostgresDatabase, QueryParameters
 
 _MAX_AUDIT_PAYLOAD_BYTES = 65_536
+_MAX_AUDIT_GOVERNANCE_STRING_BYTES = 512
 _AUDIT_JSON_BOUNDS = JsonBounds(
     max_total_items=512,
     max_mapping_items=128,
@@ -1184,14 +1197,202 @@ class _AuditRepository(_PostgresRepository):
 
 
 def _safe_audit_payload(payload: Mapping[str, object]) -> Mapping[str, object]:
+    raw = _copy_audit_payload(payload)
+    raw_event = AuditEvent.model_validate(raw)
+    _validate_audit_governance_strings(raw, raw_event)
+    raw_governance = _audit_governance_payload(raw, raw_event)
     redacted = json.loads(Redactor().redact(payload).text)
-    if not isinstance(redacted, Mapping):
+    if not isinstance(redacted, dict):
         raise TypeError("redacted audit payload must remain an object")
-    bounded = JsonBounder(_AUDIT_JSON_BOUNDS).bound(redacted)
-    fitted, _ = fit_json_bytes(bounded, max_bytes=_MAX_AUDIT_PAYLOAD_BYTES)
-    if not isinstance(fitted, Mapping):
-        raise TypeError("bounded audit payload must remain an object")
-    return {str(key): item for key, item in fitted.items()}
+    event = AuditEvent.model_validate(redacted)
+    variable_fields = _audit_variable_fields(redacted, event)
+    _validate_audit_governance_strings(redacted, event)
+    if _audit_governance_payload(redacted, event) != raw_governance:
+        raise ValueError("audit governance fields cannot be changed by redaction")
+    for parent, key, kind in variable_fields:
+        parent[key] = _bound_audit_variable(parent[key], kind=kind)
+    while serialized_json_size(redacted) > _MAX_AUDIT_PAYLOAD_BYTES:
+        shrinkable = max(
+            variable_fields,
+            key=lambda field: _audit_variable_size(field[0][field[1]]),
+            default=None,
+        )
+        if shrinkable is None:
+            raise ValueError("mandatory audit governance payload exceeds byte limit")
+        parent, key, kind = shrinkable
+        shrunk = _shrink_audit_variable(parent[key], kind=kind)
+        if shrunk == parent[key]:
+            variable_fields.remove(shrinkable)
+            continue
+        parent[key] = shrunk
+    AuditEvent.model_validate(redacted)
+    return redacted
+
+
+def _copy_audit_payload(payload: Mapping[str, object]) -> dict[str, object]:
+    copied = json.loads(
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    )
+    if not isinstance(copied, dict):
+        raise TypeError("audit payload must remain an object")
+    return cast(dict[str, object], copied)
+
+
+def _audit_governance_payload(payload: dict[str, object], event: AuditEvent) -> dict[str, object]:
+    governance = _copy_audit_payload(payload)
+    for parent, key, kind in _audit_variable_fields(governance, event):
+        parent[key] = _empty_audit_variable(kind)
+    return governance
+
+
+def _empty_audit_variable(kind: str) -> object:
+    if kind == "mapping":
+        return {}
+    if kind == "text":
+        return ""
+    if kind in {"list", "string_list"}:
+        return []
+    raise ValueError(f"unknown audit variable kind: {kind}")
+
+
+def _audit_variable_fields(
+    payload: dict[str, object], event: AuditEvent
+) -> list[tuple[dict[str, object], str, str]]:
+    call = _audit_object(payload, "call")
+    fields = _tool_call_variable_fields(call)
+    decision = payload.get("decision")
+    if decision is not None:
+        fields.append((_audit_dict(decision, name="decision"), "reason", "text"))
+    result = _audit_object(payload, "result")
+    if isinstance(event.result, ToolResult):
+        fields.extend(
+            (
+                (result, "summary", "text"),
+                (result, "data", "mapping"),
+                (result, "evidence_refs", "list"),
+                (result, "warnings", "string_list"),
+            )
+        )
+    elif isinstance(event.result, ApprovalRequest):
+        nested_call = _audit_object(result, "call")
+        fields.extend(_tool_call_variable_fields(nested_call))
+        fields.append((_audit_object(result, "decision"), "reason", "text"))
+    elif isinstance(event.result, PolicyDenied):
+        fields.append((result, "reason", "text"))
+    return fields
+
+
+def _tool_call_variable_fields(
+    call: dict[str, object],
+) -> list[tuple[dict[str, object], str, str]]:
+    return [
+        (call, "arguments", "mapping"),
+        (_audit_object(call, "actor"), "roles", "string_list"),
+        (_audit_object(call, "scope"), "namespaces", "string_list"),
+    ]
+
+
+def _validate_audit_governance_strings(payload: dict[str, object], event: AuditEvent) -> None:
+    call = _audit_object(payload, "call")
+    _validate_tool_call_governance_strings(call)
+    _validate_audit_strings(payload, ("outcome", "recorded_at"))
+    decision = payload.get("decision")
+    if decision is not None:
+        _validate_audit_strings(
+            _audit_dict(decision, name="decision"), ("action", "risk", "rule_id")
+        )
+    result = _audit_object(payload, "result")
+    if isinstance(event.result, ToolResult):
+        _validate_audit_strings(result, ("status",), optional=("error_code",))
+    elif isinstance(event.result, ApprovalRequest):
+        _validate_audit_strings(result, ("id",))
+        _validate_tool_call_governance_strings(_audit_object(result, "call"))
+        _validate_audit_strings(_audit_object(result, "decision"), ("action", "risk", "rule_id"))
+    elif isinstance(event.result, PolicyDenied):
+        _validate_audit_strings(result, ("call_id", "tool_name", "rule_id", "risk"))
+
+
+def _validate_tool_call_governance_strings(call: dict[str, object]) -> None:
+    _validate_audit_strings(call, ("id", "name", "source", "policy_profile"))
+    _validate_audit_strings(_audit_object(call, "actor"), ("id", "organization_id"))
+    _validate_audit_strings(
+        _audit_object(call, "scope"),
+        ("organization_id",),
+        optional=("environment", "cluster"),
+    )
+
+
+def _validate_audit_strings(
+    value: dict[str, object],
+    required: tuple[str, ...],
+    *,
+    optional: tuple[str, ...] = (),
+) -> None:
+    for key in required + optional:
+        item = value.get(key)
+        if key in optional and item is None:
+            continue
+        if not isinstance(item, str):
+            raise TypeError(f"audit governance field {key!r} must be a string")
+        if len(item.encode("utf-8")) > _MAX_AUDIT_GOVERNANCE_STRING_BYTES:
+            raise ValueError(f"audit governance field {key!r} exceeds byte limit")
+
+
+def _bound_audit_variable(value: object, *, kind: str) -> object:
+    if kind == "mapping":
+        bounded = JsonBounder(_AUDIT_JSON_BOUNDS).bound(value)
+        if not isinstance(bounded, dict):
+            raise TypeError("audit variable mapping must remain an object")
+        return bounded
+    if kind == "text":
+        if not isinstance(value, str):
+            raise TypeError("audit variable text must remain a string")
+        return bound_text(value, max_bytes=_AUDIT_JSON_BOUNDS.max_string_bytes)[0]
+    if kind in {"list", "string_list"}:
+        if not isinstance(value, list):
+            raise TypeError("audit variable sequence must remain a list")
+        bounded_items = value[: _AUDIT_JSON_BOUNDS.max_total_items]
+        if kind == "string_list":
+            if not all(isinstance(item, str) for item in bounded_items):
+                raise TypeError("audit variable string sequence must contain strings")
+            return [
+                bound_text(item, max_bytes=_AUDIT_JSON_BOUNDS.max_string_bytes)[0]
+                for item in bounded_items
+            ]
+        return bounded_items
+    raise ValueError(f"unknown audit variable kind: {kind}")
+
+
+def _shrink_audit_variable(value: object, *, kind: str) -> object:
+    if kind == "mapping":
+        current_size = serialized_json_size(value)
+        fitted, _ = fit_json_bytes(value, max_bytes=max(2, current_size // 2))
+        if not isinstance(fitted, dict):
+            raise TypeError("fitted audit variable mapping must remain an object")
+        return fitted
+    if kind == "text":
+        if not isinstance(value, str):
+            raise TypeError("audit variable text must remain a string")
+        return bound_text(value, max_bytes=max(1, len(value.encode("utf-8")) // 2))[0]
+    if kind in {"list", "string_list"}:
+        if not isinstance(value, list):
+            raise TypeError("audit variable sequence must remain a list")
+        return value[: len(value) // 2]
+    raise ValueError(f"unknown audit variable kind: {kind}")
+
+
+def _audit_variable_size(value: object) -> int:
+    return serialized_json_size(value)
+
+
+def _audit_object(parent: dict[str, object], key: str) -> dict[str, object]:
+    return _audit_dict(parent.get(key), name=key)
+
+
+def _audit_dict(value: object, *, name: str) -> dict[str, object]:
+    if not isinstance(value, dict):
+        raise TypeError(f"audit field {name!r} must remain an object")
+    return cast(dict[str, object], value)
 
 
 class PostgresRepositories:

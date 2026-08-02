@@ -18,11 +18,13 @@ from psycopg.errors import ForeignKeyViolation, RaiseException, UniqueViolation
 from tianji_ops_agent.adapters.change_evidence import ChangeEvidenceAdapter
 from tianji_ops_agent.agent.checkpoint import create_async_postgres_checkpointer
 from tianji_ops_agent.agent.events import (
+    ApprovalNeeded,
     BudgetConsumption,
     RunFinished,
     RunStarted,
     ToolCallProposed,
 )
+from tianji_ops_agent.agent.events import RunFailed as AgentRunFailed
 from tianji_ops_agent.domain.models import (
     Actor,
     AuditEvent,
@@ -31,6 +33,7 @@ from tianji_ops_agent.domain.models import (
     RiskLevel,
     Scope,
     ToolCall,
+    ToolResult,
 )
 from tianji_ops_agent.domain.reducer import InvalidTransition
 from tianji_ops_agent.evidence.redaction import Redactor
@@ -646,6 +649,53 @@ async def test_postgres_transaction_rolls_back_append_first_invalid_transition(
     assert await repositories.application_events.for_aggregate(run.id) == events_before
 
 
+async def test_postgres_failed_waiting_approval_run_commits_coherent_terminal_state(
+    repositories: PostgresRepositories,
+) -> None:
+    """Would fail if WaitingApproval failure rolled back its durable terminal event."""
+    organization_id = await _organization(repositories)
+    conversation = ConversationRecord.new(organization_id=organization_id)
+    await repositories.conversations.add(conversation)
+    service = SessionService(repositories)
+    run = await service.create_run(conversation_id=conversation.id, input_text="restart api")
+    await service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    await service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-waiting-failure",
+            tool_name="resource_change",
+            arguments={"operation": "scale", "replicas": 2},
+        ),
+    )
+    waiting = await service.apply_agent_event(
+        run.id,
+        ApprovalNeeded(request={"approval_id": "approval-postgres"}),
+    )
+    assert waiting.status.value == "waiting"
+
+    stored = await service.apply_agent_event(
+        run.id,
+        AgentRunFailed(
+            error="approval channel failed",
+            consumed_budget=BudgetConsumption(
+                model_turns=1,
+                tool_calls=1,
+                concurrent_tool_calls=1,
+                elapsed_seconds=0.1,
+                estimated_model_cost=0.0,
+            ),
+        ),
+    )
+
+    operation = await repositories.operations.for_run(run.id)
+    events = await repositories.application_events.for_aggregate(run.id)
+    assert events[-1].event_type == "run_failed"
+    assert stored.status.value == "failed"
+    assert (await repositories.conversations.get(conversation.id)).status.value == "idle"
+    assert operation is not None and operation.status.value == "closed"
+    assert operation.outcome is not None and operation.outcome.value == "inconclusive"
+
+
 class _ConcurrentReadBarrier:
     def __init__(self) -> None:
         self.first_read = asyncio.Event()
@@ -901,6 +951,13 @@ async def test_audit_repository_exposes_append_only_api_and_database_enforces_it
     assert marker not in serialized_payload
     assert "[REDACTED]" in serialized_payload
     assert len(serialized_payload.encode("utf-8")) <= 65_536
+    replayed = AuditEvent.model_validate(stored.payload)
+    assert replayed.outcome == event.outcome
+    assert replayed.call.id == event.call.id
+    assert replayed.call.name == event.call.name
+    assert isinstance(replayed.result, PolicyDenied)
+    assert replayed.result.rule_id == event.result.rule_id
+    assert replayed.result.risk == event.result.risk
     assert [record.id for record in await repositories.audit.for_organization(organization_id)] == [
         stored.id
     ]
@@ -914,6 +971,134 @@ async def test_audit_repository_exposes_append_only_api_and_database_enforces_it
     assert [record.id for record in await repositories.audit.for_organization(organization_id)] == [
         stored.id
     ]
+
+
+async def test_audit_repository_preserves_tool_result_contract_while_fitting_variable_data(
+    repositories: PostgresRepositories,
+) -> None:
+    """Would fail if fitting a ToolResult erased its mandatory outcome contract."""
+    organization_id = await _organization(repositories)
+    event = AuditEvent(
+        call=ToolCall(
+            id="call-audit-result",
+            name="telemetry_query",
+            arguments={"items": ["x" * 4_096 for _ in range(40)]},
+            actor=Actor(id="actor-1", organization_id=organization_id),
+            scope=Scope(organization_id=organization_id),
+        ),
+        outcome="completed",
+        result=ToolResult.failed(
+            error_code="provider.timeout",
+            retryable=True,
+            summary="provider failed " + ("s" * 10_000),
+            data={"samples": ["y" * 4_096 for _ in range(40)]},
+            warnings=("retry exhausted " + ("w" * 10_000),),
+        ),
+    )
+
+    stored = await repositories.audit.append(event)
+    replayed = AuditEvent.model_validate(stored.payload)
+    serialized_payload = json.dumps(stored.payload, separators=(",", ":"), sort_keys=True)
+
+    assert replayed.outcome == event.outcome
+    assert replayed.call.id == event.call.id
+    assert isinstance(replayed.result, ToolResult)
+    assert replayed.result.status == event.result.status
+    assert replayed.result.retryable is event.result.retryable
+    assert replayed.result.error_code == event.result.error_code
+    assert len(serialized_payload.encode("utf-8")) <= 65_536
+
+
+async def test_audit_repository_rejects_oversized_governance_identifier_without_persistence(
+    repositories: PostgresRepositories,
+) -> None:
+    """Would fail if fitting silently truncated a governance identifier into a collision."""
+    organization_id = await _organization(repositories)
+    event = AuditEvent(
+        call=ToolCall(
+            id="x" * 513,
+            name="telemetry_query",
+            arguments={},
+            actor=Actor(id="actor-1", organization_id=organization_id),
+            scope=Scope(organization_id=organization_id),
+        ),
+        outcome="denied",
+        result=PolicyDenied(
+            call_id="x" * 513,
+            tool_name="telemetry_query",
+            rule_id="test.denied",
+            reason="test policy denial",
+            risk=RiskLevel.HIGH,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="governance field 'id' exceeds byte limit"):
+        await repositories.audit.append(event)
+
+    assert await repositories.audit.for_organization(organization_id) == ()
+
+
+@pytest.mark.parametrize("secret_suffix", ["A" * 1_000, "B" * 1_000])
+async def test_audit_redaction_cannot_collapse_distinct_oversized_governance_identifiers(
+    secret_suffix: str,
+    repositories: PostgresRepositories,
+) -> None:
+    """Would fail if redaction shortened distinct oversized governance IDs before validation."""
+    organization_id = await _organization(repositories)
+    call_id = f"Bearer {secret_suffix}"
+    event = AuditEvent(
+        call=ToolCall(
+            id=call_id,
+            name="telemetry_query",
+            arguments={},
+            actor=Actor(id="actor-1", organization_id=organization_id),
+            scope=Scope(organization_id=organization_id),
+        ),
+        outcome="denied",
+        result=PolicyDenied(
+            call_id=call_id,
+            tool_name="telemetry_query",
+            rule_id="test.denied",
+            reason="test policy denial",
+            risk=RiskLevel.HIGH,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="governance field 'id' exceeds byte limit"):
+        await repositories.audit.append(event)
+
+    assert await repositories.audit.for_organization(organization_id) == ()
+
+
+@pytest.mark.parametrize("call_id", ["Bearer distinct-token-a", "Bearer distinct-token-b"])
+async def test_audit_redaction_cannot_mutate_governance_identifier(
+    call_id: str,
+    repositories: PostgresRepositories,
+) -> None:
+    """Would fail if sensitive-looking governance IDs normalized into one stored identity."""
+    organization_id = await _organization(repositories)
+    event = AuditEvent(
+        call=ToolCall(
+            id=call_id,
+            name="telemetry_query",
+            arguments={},
+            actor=Actor(id="actor-1", organization_id=organization_id),
+            scope=Scope(organization_id=organization_id),
+        ),
+        outcome="denied",
+        result=PolicyDenied(
+            call_id=call_id,
+            tool_name="telemetry_query",
+            rule_id="test.denied",
+            reason="test policy denial",
+            risk=RiskLevel.HIGH,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="governance fields cannot be changed by redaction"):
+        await repositories.audit.append(event)
+
+    assert await repositories.audit.for_organization(organization_id) == ()
 
 
 async def test_checkpoint_factory_uses_official_postgres_saver(

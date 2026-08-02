@@ -36,7 +36,9 @@ def reduce_run(state: RunSnapshot, event: DomainEvent) -> RunSnapshot:
         return state.model_copy(
             update={
                 "status": RunStatus.WAITING,
-                "operation": _with_operation_status(state.operation, OperationStatus.WAITING_APPROVAL),
+                "operation": _with_operation_status(
+                    state.operation, OperationStatus.WAITING_APPROVAL
+                ),
             }
         )
     if isinstance(event, RunResumed):
@@ -53,7 +55,9 @@ def reduce_run(state: RunSnapshot, event: DomainEvent) -> RunSnapshot:
         return state.model_copy(update={"status": RunStatus.CANCELLED})
     if isinstance(event, OperationToolCalled):
         _require(state.status is RunStatus.RUNNING and state.operation is None, state, event)
-        new_operation = OperationSnapshot(tool_name=event.tool_name, status=OperationStatus.INVESTIGATING)
+        new_operation = OperationSnapshot(
+            tool_name=event.tool_name, status=OperationStatus.INVESTIGATING
+        )
         return state.model_copy(update={"operation": new_operation})
     if isinstance(event, MutationStarted):
         _require(
@@ -67,7 +71,9 @@ def reduce_run(state: RunSnapshot, event: DomainEvent) -> RunSnapshot:
         assert operation_snapshot is not None
         return state.model_copy(
             update={
-                "operation": operation_snapshot.model_copy(update={"status": OperationStatus.EXECUTING})
+                "operation": operation_snapshot.model_copy(
+                    update={"status": OperationStatus.EXECUTING}
+                )
             }
         )
     if isinstance(event, VerificationStarted):
@@ -82,7 +88,9 @@ def reduce_run(state: RunSnapshot, event: DomainEvent) -> RunSnapshot:
         assert operation_snapshot is not None
         return state.model_copy(
             update={
-                "operation": operation_snapshot.model_copy(update={"status": OperationStatus.VERIFYING})
+                "operation": operation_snapshot.model_copy(
+                    update={"status": OperationStatus.VERIFYING}
+                )
             }
         )
     if isinstance(event, OperationClosed):
@@ -120,7 +128,11 @@ def reduce_run(state: RunSnapshot, event: DomainEvent) -> RunSnapshot:
 
 _ACTIVE_RUN_STATUSES = frozenset({RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.WAITING})
 _MUTATION_READY_OPERATION_STATUSES = frozenset(
-    {OperationStatus.INVESTIGATING, OperationStatus.WAITING_APPROVAL}
+    {
+        OperationStatus.INVESTIGATING,
+        OperationStatus.WAITING_APPROVAL,
+        OperationStatus.VERIFYING,
+    }
 )
 
 

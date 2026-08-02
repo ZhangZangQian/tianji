@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 import pytest
 
 from tianji_ops_agent.agent.events import (
+    ApprovalNeeded,
     BudgetConsumption,
     RunFinished,
     RunStarted,
@@ -446,6 +447,60 @@ async def test_change_history_query_does_not_start_post_mutation_verification(
     assert stored.snapshot.operation.status.value == "executing"
 
 
+async def test_successful_mutation_after_verification_returns_to_executing(
+    session_service: SessionService, repositories: _MemoryRepositories
+) -> None:
+    """Would fail if a corrective mutation after verification could not re-enter execution."""
+    run = await session_service.create_run(conversation_id="conv-1", input_text="repair api")
+    await session_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-change-1",
+            tool_name="resource_change",
+            arguments={"operation": "scale", "replicas": 2},
+        ),
+    )
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallCompleted(
+            call_id="call-change-1",
+            tool_name="resource_change",
+            result={"status": "success", "summary": "workload changed"},
+        ),
+    )
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-verify",
+            tool_name="telemetry_query",
+            arguments={"expression": "up"},
+        ),
+    )
+
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-change-2",
+            tool_name="resource_change",
+            arguments={"operation": "scale", "replicas": 3},
+        ),
+    )
+    stored = await session_service.apply_agent_event(
+        run.id,
+        ToolCallCompleted(
+            call_id="call-change-2",
+            tool_name="resource_change",
+            result={"status": "success", "summary": "corrective change completed"},
+        ),
+    )
+
+    events = await repositories.application_events.for_aggregate(run.id)
+    assert events[-1].event_type == "tool_call_completed"
+    assert stored.snapshot.operation is not None
+    assert stored.snapshot.operation.status.value == "executing"
+
+
 async def test_completed_read_only_run_closes_operation_as_investigated(
     session_service: SessionService,
 ) -> None:
@@ -573,6 +628,41 @@ async def test_failed_operational_run_closes_operation_as_inconclusive(
     assert stored.snapshot.operation.outcome.value == "inconclusive"
 
 
+async def test_failed_waiting_approval_run_reaches_coherent_terminal_state(
+    session_service: SessionService, repositories: _MemoryRepositories
+) -> None:
+    """Would fail if failure while WaitingApproval rolled back its terminal event."""
+    run = await session_service.create_run(conversation_id="conv-1", input_text="restart api")
+    await session_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-change",
+            tool_name="resource_change",
+            arguments={"operation": "scale", "replicas": 2},
+        ),
+    )
+    waiting = await session_service.apply_agent_event(
+        run.id,
+        ApprovalNeeded(request={"approval_id": "approval-1"}),
+    )
+    assert waiting.status.value == "waiting"
+
+    stored = await session_service.apply_agent_event(
+        run.id,
+        AgentRunFailed(error="approval channel failed", consumed_budget=_budget()),
+    )
+
+    conversation = await repositories.conversations.get("conv-1")
+    events = await repositories.application_events.for_aggregate(run.id)
+    operation = await repositories.operations.for_run(run.id)
+    assert events[-1].event_type == "run_failed"
+    assert stored.status.value == "failed"
+    assert conversation.status is ConversationStatus.IDLE
+    assert operation is not None and operation.status.value == "closed"
+    assert operation.outcome is not None and operation.outcome.value == "inconclusive"
+
+
 async def test_agent_event_is_appended_before_snapshot_update(
     session_service: SessionService, repositories: _MemoryRepositories
 ) -> None:
@@ -698,6 +788,105 @@ async def test_agent_event_is_redacted_and_bounded_before_persistence(
     assert payload["type"] == "tool_call_completed"
     assert payload["call_id"] == "call-result"
     assert payload["tool_name"] is None
+
+
+async def test_oversized_event_identifier_fails_closed_without_persistence(
+    session_service: SessionService, repositories: _MemoryRepositories
+) -> None:
+    """Would fail if a protected identifier could escape the global event byte cap."""
+    run = await session_service.create_run(conversation_id="conv-1", input_text="inspect")
+    await session_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    events_before = await repositories.application_events.for_aggregate(run.id)
+
+    with pytest.raises(ValueError, match="call_id"):
+        await session_service.apply_agent_event(
+            run.id,
+            ToolCallCompleted(
+                call_id="c" * 100_000,
+                tool_name="telemetry_query",
+                result={"status": "success"},
+            ),
+        )
+
+    assert await repositories.application_events.for_aggregate(run.id) == events_before
+
+
+@pytest.mark.parametrize("secret_suffix", ["A" * 1_000, "B" * 1_000])
+async def test_redaction_cannot_collapse_distinct_oversized_event_identifiers(
+    secret_suffix: str,
+    session_service: SessionService,
+    repositories: _MemoryRepositories,
+) -> None:
+    """Would fail if redaction shortened distinct oversized IDs before validation."""
+    run = await session_service.create_run(conversation_id="conv-1", input_text="inspect")
+    await session_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    events_before = await repositories.application_events.for_aggregate(run.id)
+
+    with pytest.raises(ValueError, match="call_id"):
+        await session_service.apply_agent_event(
+            run.id,
+            ToolCallCompleted(
+                call_id=f"Bearer {secret_suffix}",
+                tool_name="telemetry_query",
+                result={"status": "success"},
+            ),
+        )
+
+    assert await repositories.application_events.for_aggregate(run.id) == events_before
+
+
+@pytest.mark.parametrize("call_id", ["Bearer distinct-token-a", "Bearer distinct-token-b"])
+async def test_redaction_cannot_mutate_event_identifier(
+    call_id: str,
+    session_service: SessionService,
+    repositories: _MemoryRepositories,
+) -> None:
+    """Would fail if sensitive-looking IDs were normalized into one persisted identity."""
+    run = await session_service.create_run(conversation_id="conv-1", input_text="inspect")
+    await session_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    events_before = await repositories.application_events.for_aggregate(run.id)
+
+    with pytest.raises(ValueError, match="call_id"):
+        await session_service.apply_agent_event(
+            run.id,
+            ToolCallCompleted(
+                call_id=call_id,
+                tool_name="telemetry_query",
+                result={"status": "success"},
+            ),
+        )
+
+    assert await repositories.application_events.for_aggregate(run.id) == events_before
+
+
+async def test_model_validated_event_keeps_replay_envelope_within_canonical_byte_cap(
+    session_service: SessionService, repositories: _MemoryRepositories
+) -> None:
+    """Would fail if model-validation and constructor paths persisted different envelopes."""
+    run = await session_service.create_run(conversation_id="conv-1", input_text="inspect")
+    await session_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    event = ToolCallCompleted.model_validate(
+        {
+            "call_id": "call-model-validated",
+            "tool_name": "telemetry_query",
+            "result": {"items": ["x" * 4_096 for _ in range(40)]},
+        }
+    )
+
+    await session_service.apply_agent_event(run.id, event)
+
+    payload = (await repositories.application_events.for_aggregate(run.id))[-1].payload
+    canonical = json.dumps(
+        payload,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    replayed = ToolCallCompleted.model_validate(payload)
+    assert len(canonical) <= 65_536
+    assert replayed.type == event.type
+    assert replayed.call_id == event.call_id
+    assert replayed.tool_name == event.tool_name
 
 
 async def test_oversized_input_is_deterministically_bounded(
