@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Tianji Operations Agent</title>
+    <link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}">
+    <script src="{{ url_for('static', path='/app.js') }}" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">Tianji pilot</p>
+        <h1>Operations Agent Workbench</h1>
+      </div>
+      <label class="token-field">
+        Short-lived bearer token
+        <input id="token" type="password" autocomplete="off" placeholder="Paste token">
+      </label>
+    </header>
+
+    <main class="workbench">
+      <section class="chat-panel" aria-labelledby="conversation-heading">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Conversation</p>
+            <h2 id="conversation-heading">Messages</h2>
+          </div>
+          <span id="run-state" class="status-pill">No run</span>
+        </div>
+        <div id="messages" class="messages" aria-live="polite"></div>
+        <form id="composer" class="composer">
+          <label for="message">Ask about an incident or system</label>
+          <textarea id="message" rows="3" required placeholder="What changed in payments?"></textarea>
+          <div class="composer-actions">
+            <button id="cancel" class="button secondary" type="button" disabled>Cancel run</button>
+            <button class="button primary" type="submit">Send</button>
+          </div>
+        </form>
+      </section>
+
+      <aside class="activity-panel" aria-label="Run activity">
+        <section>
+          <p class="eyebrow">Agent activity</p>
+          <h2>Tool calls</h2>
+          <div id="tool-calls" class="card-list"></div>
+        </section>
+        <section>
+          <h2>Evidence</h2>
+          <div id="evidence" class="card-list"></div>
+        </section>
+        <section>
+          <h2>Approvals</h2>
+          <div id="approvals" class="card-list"></div>
+        </section>
+        <section>
+          <h2>Operation outcome</h2>
+          <div id="operation" class="outcome-card muted">No operation created.</div>
+        </section>
+      </aside>
+    </main>
+  </body>
+</html>

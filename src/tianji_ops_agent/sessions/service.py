@@ -32,6 +32,7 @@ from tianji_ops_agent.domain.states import (
     OperationOutcome,
     OperationStatus,
     OperationToolCalled,
+    RunCancelled,
     RunFailed,
     RunOutcome,
     RunResumed,
@@ -213,6 +214,46 @@ class SessionService:
                 raise InvalidTransition("operation disappeared while closing")
             stored = operation.with_snapshot(next_operation_snapshot)
             await repositories.operations.update(stored)
+            return stored
+
+    async def cancel_run(self, run_id: str) -> AgentRunRecord:
+        """Persist cancellation and close any in-flight Operation inconclusively."""
+        async with self._repositories.transaction() as repositories:
+            current = await repositories.runs.get_for_update(run_id)
+            if current.status in {
+                RunStatus.FINISHED,
+                RunStatus.FAILED,
+                RunStatus.CANCELLED,
+            }:
+                return current
+            next_snapshot = current.snapshot
+            if (
+                next_snapshot.operation is not None
+                and next_snapshot.operation.status is not OperationStatus.CLOSED
+            ):
+                next_snapshot = reduce_run(
+                    next_snapshot,
+                    OperationClosed(outcome=OperationOutcome.INCONCLUSIVE),
+                )
+            next_snapshot = reduce_run(next_snapshot, RunCancelled())
+            await repositories.application_events.append(
+                ApplicationEventRecord.new(
+                    aggregate_type="agent_run",
+                    aggregate_id=run_id,
+                    event_type="run_cancelled",
+                    payload={"type": "run_cancelled", "run_id": run_id},
+                )
+            )
+            stored = await repositories.runs.update_snapshot(run_id, next_snapshot)
+            await _sync_operation(repositories, current.snapshot, next_snapshot)
+            await repositories.conversations.get_for_update(current.conversation_id)
+            if not await repositories.runs.has_active_for_conversation(
+                current.conversation_id,
+                excluding_run_id=current.id,
+            ):
+                await repositories.conversations.update_status(
+                    current.conversation_id, ConversationStatus.IDLE
+                )
             return stored
 
 

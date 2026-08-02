@@ -18,6 +18,7 @@ from tianji_ops_agent.approvals.service import (
     ApprovalService,
     ApprovalUnauthorized,
 )
+from tianji_ops_agent.domain.models import Actor
 
 _MAX_DECISION_BODY_BYTES = 16_384
 _MAX_REASON_BYTES = 2_048
@@ -26,7 +27,7 @@ _MAX_REASON_BYTES = 2_048
 class ApprovalActorResolver(Protocol):
     """Resolve a trusted authenticated principal with explicit scope claims."""
 
-    async def resolve(self, request: Request) -> ApprovalPrincipal | None: ...
+    async def resolve(self, request: Request) -> Actor | ApprovalPrincipal | None: ...
 
 
 @dataclass(frozen=True)

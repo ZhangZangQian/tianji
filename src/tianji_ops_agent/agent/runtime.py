@@ -46,6 +46,7 @@ from tianji_ops_agent.approvals.service import (
     PreparedApproval,
     canonical_checkpoint_namespace,
 )
+from tianji_ops_agent.domain.models import Actor, Scope
 from tianji_ops_agent.domain.states import OperationSnapshot
 from tianji_ops_agent.evidence.redaction import Redactor
 from tianji_ops_agent.skills.registry import SkillRegistry
@@ -62,6 +63,14 @@ class RunContext:
     operation: OperationSnapshot | None = None
     operation_id: str | None = None
     budget: RunBudget = field(default_factory=RunBudget)
+    actor: Actor | None = None
+    target_scopes: tuple[Scope, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.actor is not None and self.actor.organization_id != self.org_id:
+            raise ValueError("run Actor organization must match RunContext organization")
+        if any(scope.organization_id != self.org_id for scope in self.target_scopes):
+            raise ValueError("run target scopes must match RunContext organization")
 
 
 @dataclass(frozen=True)

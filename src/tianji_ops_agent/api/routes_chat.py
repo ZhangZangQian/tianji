@@ -1,0 +1,377 @@
+"""Authenticated conversation, run, event-stream, and operation routes."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator, Mapping
+from contextlib import suppress
+from dataclasses import dataclass, field
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from starlette.responses import StreamingResponse
+
+from tianji_ops_agent.agent.runtime import AgentRuntime, RunContext, TextInput
+from tianji_ops_agent.api.dependencies import get_actor
+from tianji_ops_agent.domain.models import Actor, Scope
+from tianji_ops_agent.domain.states import RunStatus
+from tianji_ops_agent.sessions.repository import AgentRunRecord, ConversationRecord, OperationRecord
+from tianji_ops_agent.sessions.service import SessionService
+
+_TERMINAL_RUN_STATUSES = frozenset(
+    {RunStatus.FINISHED, RunStatus.FAILED, RunStatus.CANCELLED}
+)
+
+
+class ConversationScopeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    environment: str | None = None
+    cluster_ids: tuple[str, ...] = ()
+    namespaces: tuple[str, ...] = ()
+
+    @field_validator("environment", mode="after")
+    @classmethod
+    def normalize_environment(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("environment must not be blank")
+        return normalized
+
+    @field_validator("cluster_ids", "namespaces", mode="after")
+    @classmethod
+    def normalize_scope_list(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        normalized = tuple(value.strip() for value in values)
+        if any(not value for value in normalized):
+            raise ValueError("scope values must not be blank")
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("scope values must be unique")
+        return normalized
+
+
+class ConversationCreateInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scope: ConversationScopeInput = Field(default_factory=ConversationScopeInput)
+    title: str | None = Field(default=None, max_length=200)
+
+
+class MessageInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1, max_length=16_384)
+
+    @field_validator("text", mode="after")
+    @classmethod
+    def reject_blank_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("message must not be blank")
+        return value
+
+
+@dataclass
+class ChatRouteServices:
+    sessions: SessionService
+    runtime: AgentRuntime
+    agent_profile: str
+    model_profile: str
+    poll_interval_seconds: float = 0.05
+    active_tasks: dict[str, asyncio.Task[None]] = field(default_factory=dict)
+
+    def start(
+        self,
+        run: AgentRunRecord,
+        *,
+        actor: Actor,
+        target_scopes: tuple[Scope, ...],
+    ) -> None:
+        task = asyncio.create_task(
+            self._execute(run, actor=actor, target_scopes=target_scopes),
+            name=f"agent-run:{run.id}",
+        )
+        self.active_tasks[run.id] = task
+        task.add_done_callback(lambda _: self.active_tasks.pop(run.id, None))
+
+    async def _execute(
+        self,
+        run: AgentRunRecord,
+        *,
+        actor: Actor,
+        target_scopes: tuple[Scope, ...],
+    ) -> None:
+        operation = await self.sessions.repositories.operations.for_run(run.id)
+        context = RunContext(
+            run_id=run.id,
+            org_id=actor.organization_id,
+            agent_profile=self.agent_profile,
+            model_profile=self.model_profile,
+            operation=operation.snapshot if operation is not None else None,
+            operation_id=operation.id if operation is not None else None,
+            actor=actor,
+            target_scopes=target_scopes,
+        )
+        async for event in self.runtime.run(context, TextInput(text=run.input_text)):
+            await self.sessions.apply_agent_event(run.id, event)
+
+    async def cancel(self, run_id: str) -> AgentRunRecord:
+        task = self.active_tasks.get(run_id)
+        if task is not None and not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        return await self.sessions.cancel_run(run_id)
+
+
+router = APIRouter(prefix="/v1", tags=["chat"])
+
+
+@router.post("/conversations", status_code=status.HTTP_201_CREATED)
+async def create_conversation(
+    payload: ConversationCreateInput,
+    request: Request,
+    actor: Annotated[Actor, Depends(get_actor)],
+) -> dict[str, object]:
+    services = _services(request)
+    _authorize_scope(actor, payload.scope)
+    context = {"scope": payload.scope.model_dump(mode="json")}
+    conversation = ConversationRecord.new(
+        organization_id=actor.organization_id,
+        title=payload.title,
+        context=context,
+    )
+    await services.sessions.repositories.conversations.add(conversation)
+    return _conversation_response(conversation)
+
+
+@router.post(
+    "/conversations/{conversation_id}/messages",
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def submit_message(
+    conversation_id: str,
+    payload: MessageInput,
+    request: Request,
+    actor: Annotated[Actor, Depends(get_actor)],
+) -> dict[str, object]:
+    services = _services(request)
+    conversation = await _conversation_for_actor(services, conversation_id, actor)
+    run = await services.sessions.handle_input(
+        conversation_id=conversation.id,
+        input_text=payload.text,
+    )
+    services.start(
+        run,
+        actor=actor,
+        target_scopes=_target_scopes(actor.organization_id, conversation.context),
+    )
+    return _run_response(run)
+
+
+@router.get("/runs/{run_id}/events")
+async def run_events(
+    run_id: str,
+    request: Request,
+    actor: Annotated[Actor, Depends(get_actor)],
+) -> StreamingResponse:
+    services = _services(request)
+    await _run_for_actor(services, run_id, actor)
+    last_event_id = _last_event_id(request)
+    return StreamingResponse(
+        _stream_events(request, services, run_id, last_event_id),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/runs/{run_id}/cancel")
+async def cancel_run(
+    run_id: str,
+    request: Request,
+    actor: Annotated[Actor, Depends(get_actor)],
+) -> dict[str, object]:
+    services = _services(request)
+    run = await _run_for_actor(services, run_id, actor)
+    if run.status in _TERMINAL_RUN_STATUSES:
+        return _run_response(run)
+    cancelled = await services.cancel(run_id)
+    return _run_response(cancelled)
+
+
+@router.get("/operations/{operation_id}")
+async def get_operation(
+    operation_id: str,
+    request: Request,
+    actor: Annotated[Actor, Depends(get_actor)],
+) -> dict[str, object]:
+    services = _services(request)
+    try:
+        operation = await services.sessions.repositories.operations.get(operation_id)
+    except (KeyError, LookupError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Operation not found") from exc
+    await _run_for_actor(services, operation.run_id, actor)
+    return _operation_response(operation)
+
+
+def _services(request: Request) -> ChatRouteServices:
+    services = getattr(request.app.state, "chat_route_services", None)
+    if not isinstance(services, ChatRouteServices):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Chat service unavailable",
+        )
+    return services
+
+
+async def _conversation_for_actor(
+    services: ChatRouteServices, conversation_id: str, actor: Actor
+) -> ConversationRecord:
+    try:
+        conversation = await services.sessions.repositories.conversations.get(conversation_id)
+    except (KeyError, LookupError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found"
+        ) from exc
+    if conversation.organization_id != actor.organization_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+    return conversation
+
+
+async def _run_for_actor(
+    services: ChatRouteServices, run_id: str, actor: Actor
+) -> AgentRunRecord:
+    try:
+        run = await services.sessions.repositories.runs.get(run_id)
+    except (KeyError, LookupError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
+    await _conversation_for_actor(services, run.conversation_id, actor)
+    return run
+
+
+def _authorize_scope(actor: Actor, scope: ConversationScopeInput) -> None:
+    if "admin" in actor.roles:
+        return
+    if scope.environment is not None and not _claim_allows(
+        actor.roles, "environment", scope.environment
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+    if any(not _claim_allows(actor.roles, "cluster", cluster) for cluster in scope.cluster_ids):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+    if any(
+        not _claim_allows(actor.roles, "namespace", namespace) for namespace in scope.namespaces
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+
+
+def _claim_allows(roles: frozenset[str], dimension: str, value: str) -> bool:
+    return f"{dimension}:*" in roles or f"{dimension}:{value}" in roles
+
+
+def _target_scopes(
+    organization_id: str,
+    context: Mapping[str, object],
+) -> tuple[Scope, ...]:
+    raw_scope = context.get("scope", {})
+    scope = ConversationScopeInput.model_validate(raw_scope)
+    cluster_ids: tuple[str | None, ...] = scope.cluster_ids or (None,)
+    return tuple(
+        Scope(
+            organization_id=organization_id,
+            environment=scope.environment,
+            cluster=cluster_id,
+            namespaces=scope.namespaces,
+        )
+        for cluster_id in cluster_ids
+    )
+
+
+def _last_event_id(request: Request) -> int:
+    raw = request.headers.get("Last-Event-ID")
+    if raw is None:
+        return 0
+    try:
+        position = int(raw)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid Last-Event-ID",
+        ) from exc
+    if position < 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid Last-Event-ID",
+        )
+    return position
+
+
+async def _stream_events(
+    request: Request,
+    services: ChatRouteServices,
+    run_id: str,
+    last_position: int,
+) -> AsyncIterator[str]:
+    emitted = last_position
+    while True:
+        events = await services.sessions.repositories.application_events.for_aggregate(run_id)
+        for event in events:
+            if event.position is None or event.position <= emitted:
+                continue
+            payload = dict(event.payload)
+            payload.setdefault("type", event.event_type)
+            operation = await services.sessions.repositories.operations.for_run(run_id)
+            if operation is not None:
+                payload["operation"] = _operation_response(operation)
+            yield _sse_event(event.position, event.event_type, payload)
+            emitted = event.position
+        run = await services.sessions.repositories.runs.get(run_id)
+        if run.status in _TERMINAL_RUN_STATUSES and all(
+            event.position is None or event.position <= emitted for event in events
+        ):
+            return
+        if await request.is_disconnected():
+            return
+        await asyncio.sleep(services.poll_interval_seconds)
+
+
+def _sse_event(position: int, event_type: str, payload: Mapping[str, object]) -> str:
+    data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
+    return f"id: {position}\nevent: {event_type}\ndata: {data}\n\n"
+
+
+def _conversation_response(conversation: ConversationRecord) -> dict[str, object]:
+    scope = conversation.context.get("scope", {})
+    return {
+        "id": conversation.id,
+        "organization_id": conversation.organization_id,
+        "status": conversation.status.value,
+        "title": conversation.title,
+        "scope": scope,
+        "created_at": conversation.created_at.isoformat(),
+    }
+
+
+def _run_response(run: AgentRunRecord) -> dict[str, object]:
+    return {
+        "id": run.id,
+        "conversation_id": run.conversation_id,
+        "status": run.status.value,
+        "outcome": run.outcome.value if run.outcome is not None else None,
+        "created_at": run.created_at.isoformat(),
+    }
+
+
+def _operation_response(operation: OperationRecord) -> dict[str, object]:
+    return {
+        "id": operation.id,
+        "run_id": operation.run_id,
+        "tool_name": operation.tool_name,
+        "status": operation.status.value,
+        "outcome": operation.outcome.value if operation.outcome is not None else None,
+        "evidence_references": list(operation.snapshot.evidence_references),
+    }

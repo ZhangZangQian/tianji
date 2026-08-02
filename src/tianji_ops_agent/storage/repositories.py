@@ -648,6 +648,10 @@ class ClusterRepository(Protocol):
         self, organization_id: str, external_id: str
     ) -> ClusterRecord | None: ...
 
+    async def list_for_organization(
+        self, organization_id: str
+    ) -> tuple[ClusterRecord, ...]: ...
+
 
 class WebhookCredentialRepository(Protocol):
     async def add(self, credential: WebhookCredentialRecord) -> None: ...
@@ -922,6 +926,19 @@ class _ClusterRepository(_PostgresRepository):
             (_uuid(organization_id), external_id),
         )
         return _cluster(rows[0]) if rows else None
+
+    async def list_for_organization(
+        self, organization_id: str
+    ) -> tuple[ClusterRecord, ...]:
+        rows = await self._fetch_all(
+            """
+            SELECT * FROM clusters
+            WHERE organization_id = %s
+            ORDER BY name, id
+            """,
+            (_uuid(organization_id),),
+        )
+        return tuple(_cluster(row) for row in rows)
 
 
 class _WebhookCredentialRepository(_PostgresRepository):
