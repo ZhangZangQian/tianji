@@ -55,6 +55,12 @@ from tianji_ops_agent.storage.postgres import DictConnection, PostgresDatabase, 
 
 _MAX_AUDIT_PAYLOAD_BYTES = 65_536
 _MAX_AUDIT_GOVERNANCE_STRING_BYTES = 512
+WEBHOOK_CREDENTIAL_V1_HASH_ALGORITHM = "pbkdf2-hmac-sha256"
+WEBHOOK_CREDENTIAL_V1_HASH_BYTES = 32
+WEBHOOK_CREDENTIAL_V1_MAX_ITERATIONS = 1_200_000
+WEBHOOK_CREDENTIAL_V1_MAX_SALT_BYTES = 64
+WEBHOOK_CREDENTIAL_V1_MIN_ITERATIONS = 600_000
+WEBHOOK_CREDENTIAL_V1_MIN_SALT_BYTES = 16
 _AUDIT_JSON_BOUNDS = JsonBounds(
     max_total_items=512,
     max_mapping_items=128,
@@ -196,17 +202,29 @@ class WebhookCredentialRecord:
         credential_id: str | None = None,
         salt: bytes | None = None,
     ) -> WebhookCredentialRecord:
-        if iterations <= 0:
-            raise ValueError("webhook credential iterations must be positive")
+        if (
+            not WEBHOOK_CREDENTIAL_V1_MIN_ITERATIONS
+            <= iterations
+            <= (WEBHOOK_CREDENTIAL_V1_MAX_ITERATIONS)
+        ):
+            raise ValueError("webhook credential iterations are outside the v1 bounds")
         encoded_secret = secret.encode("utf-8")
-        credential_salt = salt or secrets.token_bytes(16)
+        credential_salt = salt if salt is not None else secrets.token_bytes(16)
+        if (
+            not WEBHOOK_CREDENTIAL_V1_MIN_SALT_BYTES
+            <= len(credential_salt)
+            <= (WEBHOOK_CREDENTIAL_V1_MAX_SALT_BYTES)
+        ):
+            raise ValueError("webhook credential salt is outside the v1 bounds")
         secret_hash = hashlib.pbkdf2_hmac("sha256", encoded_secret, credential_salt, iterations)
+        if len(secret_hash) != WEBHOOK_CREDENTIAL_V1_HASH_BYTES:
+            raise RuntimeError("PBKDF2-HMAC-SHA256 returned an unexpected verifier length")
         now = _now()
         return cls(
             id=credential_id or _id(),
             organization_id=organization_id,
             token_id=token_id,
-            hash_algorithm="pbkdf2-hmac-sha256",
+            hash_algorithm=WEBHOOK_CREDENTIAL_V1_HASH_ALGORITHM,
             hash_iterations=iterations,
             salt=credential_salt,
             secret_hash=secret_hash,
@@ -216,7 +234,7 @@ class WebhookCredentialRecord:
         )
 
     def verify_secret(self, secret: str) -> bool:
-        if self.hash_algorithm != "pbkdf2-hmac-sha256":
+        if not self.has_valid_v1_verifier_parameters():
             return False
         candidate = hashlib.pbkdf2_hmac(
             "sha256",
@@ -225,6 +243,21 @@ class WebhookCredentialRecord:
             self.hash_iterations,
         )
         return hmac.compare_digest(candidate, self.secret_hash)
+
+    def has_valid_v1_verifier_parameters(self) -> bool:
+        return (
+            self.hash_algorithm == WEBHOOK_CREDENTIAL_V1_HASH_ALGORITHM
+            and type(self.hash_iterations) is int
+            and WEBHOOK_CREDENTIAL_V1_MIN_ITERATIONS
+            <= self.hash_iterations
+            <= WEBHOOK_CREDENTIAL_V1_MAX_ITERATIONS
+            and isinstance(self.salt, bytes)
+            and WEBHOOK_CREDENTIAL_V1_MIN_SALT_BYTES
+            <= len(self.salt)
+            <= WEBHOOK_CREDENTIAL_V1_MAX_SALT_BYTES
+            and isinstance(self.secret_hash, bytes)
+            and len(self.secret_hash) == WEBHOOK_CREDENTIAL_V1_HASH_BYTES
+        )
 
 
 @dataclass(frozen=True)
@@ -509,6 +542,10 @@ class IncidentRepository(Protocol):
 
     async def find_latest_by_fingerprint(
         self, organization_id: str, fingerprint: str
+    ) -> IncidentRecord | None: ...
+
+    async def find_by_fingerprint_and_starts_at_for_update(
+        self, organization_id: str, fingerprint: str, starts_at: str
     ) -> IncidentRecord | None: ...
 
     async def update(self, incident: IncidentRecord) -> None: ...
@@ -1021,6 +1058,23 @@ class _IncidentRepository(_PostgresRepository):
             LIMIT 1
             """,
             (_uuid(organization_id), fingerprint),
+        )
+        return _incident(rows[0]) if rows else None
+
+    async def find_by_fingerprint_and_starts_at_for_update(
+        self, organization_id: str, fingerprint: str, starts_at: str
+    ) -> IncidentRecord | None:
+        rows = await self._fetch_all(
+            """
+            SELECT * FROM incidents
+            WHERE organization_id = %s
+              AND fingerprint = %s
+              AND payload ->> 'starts_at' = %s
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+            FOR UPDATE
+            """,
+            (_uuid(organization_id), fingerprint, starts_at),
         )
         return _incident(rows[0]) if rows else None
 

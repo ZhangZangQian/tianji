@@ -13,7 +13,7 @@ import psycopg
 import pytest
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg import sql
-from psycopg.errors import ForeignKeyViolation, RaiseException, UniqueViolation
+from psycopg.errors import CheckViolation, ForeignKeyViolation, RaiseException, UniqueViolation
 
 from tianji_ops_agent.adapters.change_evidence import ChangeEvidenceAdapter
 from tianji_ops_agent.agent.checkpoint import create_async_postgres_checkpointer
@@ -164,6 +164,10 @@ async def test_migrations_apply_to_a_fresh_schema(database: PostgresDatabase) ->
                 "skill_assignments_organization_skill_fkey",
                 "tool_call_records_organization_cluster_fkey",
                 "webhook_credentials_organization_fkey",
+                "webhook_credentials_hash_algorithm_check",
+                "webhook_credentials_hash_iterations_check",
+                "webhook_credentials_salt_length_check",
+                "webhook_credentials_secret_hash_length_check",
             }.issubset(constraint_names)
             index_cursor = await connection.execute(
                 """
@@ -327,6 +331,119 @@ async def test_alert_ingestion_migration_upgrades_and_reapplies_to_task10_schema
                         """,
                         (uuid4(), organization_id, "existing-active-fingerprint"),
                     )
+            raise _RollbackFreshMigration
+
+
+async def test_webhook_credential_hardening_migration_upgrades_and_reapplies(
+    database: PostgresDatabase,
+) -> None:
+    """Would fail if migration 005 retained dangerous stored PBKDF2 parameters."""
+    schema_name = f"credential_hardening_upgrade_{uuid4().hex}"
+
+    with pytest.raises(_RollbackFreshMigration):
+        async with database.transaction() as connection:
+            await connection.execute(
+                sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema_name))
+            )
+            await connection.execute(
+                sql.SQL("SET LOCAL search_path TO {}").format(sql.Identifier(schema_name))
+            )
+            for migration_name in (
+                "001_initial.sql",
+                "002_evidence_and_audit.sql",
+                "003_task_10_hardening.sql",
+                "004_alertmanager_ingestion.sql",
+            ):
+                await connection.execute(
+                    (PROJECT_ROOT / "migrations" / migration_name).read_text(encoding="utf-8"),
+                    prepare=False,
+                )
+            organization_id = uuid4()
+            credential_id = uuid4()
+            await connection.execute(
+                "INSERT INTO organizations (id, slug, name) VALUES (%s, %s, %s)",
+                (organization_id, f"credential-upgrade-{uuid4().hex}", "Credential Upgrade"),
+            )
+            await connection.execute(
+                """
+                INSERT INTO webhook_credentials
+                    (id, organization_id, token_id, hash_algorithm, hash_iterations,
+                     salt, secret_hash, status)
+                VALUES (%s, %s, %s, 'unsupported', 1, %s, %s, 'active')
+                """,
+                (credential_id, organization_id, "weak_token_id", b"x", b"y"),
+            )
+
+            migration = (
+                PROJECT_ROOT / "migrations" / "005_webhook_credential_hardening.sql"
+            ).read_text(encoding="utf-8")
+            await connection.execute(migration, prepare=False)
+            await connection.execute(migration, prepare=False)
+
+            row_cursor = await connection.execute(
+                """
+                SELECT status, hash_algorithm, hash_iterations,
+                       octet_length(salt) AS salt_length,
+                       octet_length(secret_hash) AS hash_length
+                FROM webhook_credentials
+                WHERE id = %s
+                """,
+                (credential_id,),
+            )
+            row = await row_cursor.fetchone()
+            assert row is not None
+            assert row["status"] == "revoked"
+            assert row["hash_algorithm"] == "pbkdf2-hmac-sha256"
+            assert row["hash_iterations"] == 600_000
+            assert row["salt_length"] == 16
+            assert row["hash_length"] == 32
+
+            constraint_cursor = await connection.execute(
+                """
+                SELECT conname, convalidated
+                FROM pg_constraint
+                WHERE connamespace = %s::regnamespace
+                  AND conname LIKE 'webhook_credentials_%%_check'
+                """,
+                (schema_name,),
+            )
+            constraints = {
+                item["conname"]: item["convalidated"] for item in await constraint_cursor.fetchall()
+            }
+            assert {
+                "webhook_credentials_hash_algorithm_check",
+                "webhook_credentials_hash_iterations_check",
+                "webhook_credentials_salt_length_check",
+                "webhook_credentials_secret_hash_length_check",
+            }.issubset(constraints)
+            assert all(constraints.values())
+
+            unsafe_rows = [
+                ("unsupported", 600_000, b"s" * 16, b"h" * 32),
+                ("pbkdf2-hmac-sha256", 1_200_001, b"s" * 16, b"h" * 32),
+                ("pbkdf2-hmac-sha256", 600_000, b"short", b"h" * 32),
+                ("pbkdf2-hmac-sha256", 600_000, b"s" * 16, b"short"),
+            ]
+            for index, (algorithm, iterations, salt_value, hash_value) in enumerate(unsafe_rows):
+                with pytest.raises(CheckViolation):
+                    async with connection.transaction():
+                        await connection.execute(
+                            """
+                            INSERT INTO webhook_credentials
+                                (id, organization_id, token_id, hash_algorithm, hash_iterations,
+                                 salt, secret_hash, status)
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, 'active')
+                            """,
+                            (
+                                uuid4(),
+                                organization_id,
+                                f"unsafe_token_id_{index}",
+                                algorithm,
+                                iterations,
+                                salt_value,
+                                hash_value,
+                            ),
+                        )
             raise _RollbackFreshMigration
 
 

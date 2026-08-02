@@ -7,7 +7,8 @@ import math
 from dataclasses import asdict, dataclass
 from typing import Never, cast
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Request, status
+from starlette.responses import JSONResponse
 
 from tianji_ops_agent.incidents.service import (
     AlertBatch,
@@ -29,83 +30,111 @@ class AlertRouteServices:
 router = APIRouter(prefix="/v1/alerts", tags=["alerts"])
 
 
-@router.post("/alertmanager", status_code=status.HTTP_202_ACCEPTED)
-async def alertmanager_webhook(request: Request) -> dict[str, object]:
+@router.post(
+    "/alertmanager",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=None,
+)
+async def alertmanager_webhook(request: Request) -> dict[str, object] | JSONResponse:
     services = _services(request)
-    unauthorized = False
+    if services is None:
+        return _error_response(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Alert ingestion unavailable",
+        )
     try:
         organization_id = await services.authenticator.authenticate(
             request.headers.get("X-Tianji-Webhook-Token")
         )
     except WebhookAuthenticationError:
-        unauthorized = True
-    if unauthorized:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Unauthorized",
+        return _error_response(status.HTTP_401_UNAUTHORIZED, "Unauthorized")
+    except Exception:  # noqa: BLE001 - prevent secret-bearing traceback escape
+        return _error_response(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Alert ingestion unavailable",
         )
 
-    payload = await _authenticated_json(request)
-    invalid_alert = False
+    try:
+        payload = await _authenticated_json(request)
+    except Exception:  # noqa: BLE001 - prevent raw-body traceback escape
+        return _error_response(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "Internal server error",
+        )
+    if isinstance(payload, JSONResponse):
+        return payload
     try:
         results = await services.incidents.ingest(
             AlertBatch(organization_id=organization_id, payload=payload)
         )
     except AlertValidationError:
-        invalid_alert = True
-        results = []
-    if invalid_alert:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Invalid alert payload",
+        return _error_response(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Invalid alert payload",
+        )
+    except Exception:  # noqa: BLE001 - prevent parsed-payload traceback escape
+        return _error_response(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "Internal server error",
         )
     return {"results": [asdict(result) for result in results]}
 
 
-def _services(request: Request) -> AlertRouteServices:
+def _services(request: Request) -> AlertRouteServices | None:
     services = getattr(request.app.state, "alert_route_services", None)
     if not isinstance(services, AlertRouteServices):
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Alert ingestion unavailable",
-        )
+        return None
     return services
 
 
-async def _authenticated_json(request: Request) -> dict[str, object]:
+async def _authenticated_json(request: Request) -> dict[str, object] | JSONResponse:
     body = bytearray()
     async for chunk in request.stream():
         body.extend(chunk)
         if len(body) > _MAX_WEBHOOK_BODY_BYTES:
-            raise HTTPException(
-                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                detail="Request body too large",
+            return _error_response(
+                status.HTTP_413_CONTENT_TOO_LARGE,
+                "Request body too large",
             )
     malformed = False
     payload: object = None
     try:
         payload = json.loads(
             bytes(body),
+            object_pairs_hook=_reject_duplicate_object_pairs,
             parse_constant=_reject_json_constant,
             parse_float=_finite_json_float,
         )
-    except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+    except (json.JSONDecodeError, UnicodeDecodeError, ValueError, RecursionError):
         malformed = True
     if malformed:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Malformed JSON body",
+        return _error_response(
+            status.HTTP_400_BAD_REQUEST,
+            "Malformed JSON body",
         )
     if not isinstance(payload, dict):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Invalid alert payload",
+        return _error_response(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Invalid alert payload",
         )
     return cast(dict[str, object], payload)
 
 
+def _error_response(status_code: int, detail: str) -> JSONResponse:
+    return JSONResponse(status_code=status_code, content={"detail": detail})
+
+
 def _reject_json_constant(value: str) -> Never:
     raise ValueError(f"non-standard JSON constant: {value}")
+
+
+def _reject_duplicate_object_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    parsed: dict[str, object] = {}
+    for key, value in pairs:
+        if key in parsed:
+            raise ValueError("duplicate JSON object key")
+        parsed[key] = value
+    return parsed
 
 
 def _finite_json_float(value: str) -> float:

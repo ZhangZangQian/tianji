@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, datetime
+from typing import cast
 
 import pytest
 
@@ -15,6 +18,8 @@ from tianji_ops_agent.incidents.service import (
     AlertValidationError,
     IncidentIngestionConfig,
     IncidentService,
+    WebhookAuthenticationError,
+    WebhookAuthenticator,
 )
 from tianji_ops_agent.sessions.repository import (
     AgentRunRecord,
@@ -23,7 +28,11 @@ from tianji_ops_agent.sessions.repository import (
     OperationRecord,
 )
 from tianji_ops_agent.sessions.service import SessionService
-from tianji_ops_agent.storage.repositories import ClusterRecord, IncidentRecord
+from tianji_ops_agent.storage.repositories import (
+    ClusterRecord,
+    IncidentRecord,
+    WebhookCredentialRecord,
+)
 
 
 def _alert_batch(
@@ -95,6 +104,19 @@ class _ClusterRepository:
         )
 
 
+class _CredentialRepository:
+    def __init__(self, credential: WebhookCredentialRecord | None) -> None:
+        self.credential = credential
+
+    async def add(self, credential: WebhookCredentialRecord) -> None:
+        self.credential = credential
+
+    async def find_by_token_id(self, token_id: str) -> WebhookCredentialRecord | None:
+        if self.credential is None or self.credential.token_id != token_id:
+            return None
+        return self.credential
+
+
 class _ResolveRefireCoordinator:
     def __init__(self) -> None:
         self.unlocked_reads = 0
@@ -144,6 +166,7 @@ class _IncidentRepository:
     ) -> None:
         self.records = records
         self.coordinator = coordinator
+        self.lock_requests: list[str] = []
 
     async def add(self, incident: IncidentRecord) -> None:
         if not await self.try_add_active(incident):
@@ -193,6 +216,7 @@ class _IncidentRepository:
     async def find_active_by_fingerprint_for_update(
         self, organization_id: str, fingerprint: str
     ) -> IncidentRecord | None:
+        self.lock_requests.append(fingerprint)
         if self.coordinator is not None:
             await self.coordinator.acquire_row_lock()
         return next(
@@ -213,6 +237,18 @@ class _IncidentRepository:
             record
             for record in self.records.values()
             if record.organization_id == organization_id and record.fingerprint == fingerprint
+        ]
+        return max(matches, key=lambda record: (record.created_at, record.id), default=None)
+
+    async def find_by_fingerprint_and_starts_at_for_update(
+        self, organization_id: str, fingerprint: str, starts_at: str
+    ) -> IncidentRecord | None:
+        matches = [
+            record
+            for record in self.records.values()
+            if record.organization_id == organization_id
+            and record.fingerprint == fingerprint
+            and record.payload.get("starts_at") == starts_at
         ]
         return max(matches, key=lambda record: (record.created_at, record.id), default=None)
 
@@ -385,6 +421,89 @@ def incident_service(repositories: _MemoryRepositories) -> IncidentService:
     )
 
 
+@pytest.mark.parametrize(
+    ("iterations", "salt"),
+    [
+        (599_999, b"s" * 16),
+        (1_200_001, b"s" * 16),
+        (600_000, b"s" * 15),
+        (600_000, b"s" * 65),
+    ],
+)
+def test_webhook_credential_factory_rejects_unsafe_verifier_parameters(
+    monkeypatch: pytest.MonkeyPatch,
+    iterations: int,
+    salt: bytes,
+) -> None:
+    """Would fail if application-created credentials escaped the v1 work bounds."""
+    monkeypatch.setattr(hashlib, "pbkdf2_hmac", lambda *args, **kwargs: b"x" * 32)
+
+    with pytest.raises(ValueError):
+        WebhookCredentialRecord.from_secret(
+            organization_id="org-1",
+            token_id="token_id_1",
+            secret="secret-value",
+            iterations=iterations,
+            salt=salt,
+        )
+
+
+@pytest.mark.parametrize(
+    "corruption",
+    [
+        {"hash_algorithm": "unsupported"},
+        {"hash_iterations": 599_999},
+        {"hash_iterations": 2_000_000_000},
+        {"salt": b"short"},
+        {"secret_hash": b"short"},
+    ],
+)
+async def test_corrupt_webhook_credential_uses_bounded_dummy_pbkdf2_work(
+    monkeypatch: pytest.MonkeyPatch,
+    corruption: Mapping[str, object],
+) -> None:
+    """Would fail if stored verifier parameters controlled unauthorized-path CPU work."""
+    now = datetime.now(UTC)
+    credential = replace(
+        WebhookCredentialRecord(
+            id="credential-1",
+            organization_id="org-1",
+            token_id="token_id_1",
+            hash_algorithm="pbkdf2-hmac-sha256",
+            hash_iterations=600_000,
+            salt=b"s" * 16,
+            secret_hash=b"h" * 32,
+            status="active",
+            created_at=now,
+            updated_at=now,
+        ),
+        **corruption,
+    )
+    calls: list[tuple[str, bytes, int]] = []
+
+    def pbkdf2_probe(
+        hash_name: str,
+        password: bytes,
+        salt: bytes,
+        iterations: int,
+        dklen: int | None = None,
+    ) -> bytes:
+        del password, dklen
+        calls.append((hash_name, salt, iterations))
+        return b"candidate" * 4
+
+    monkeypatch.setattr(hashlib, "pbkdf2_hmac", pbkdf2_probe)
+    authenticator = WebhookAuthenticator(_CredentialRepository(credential))
+
+    with pytest.raises(WebhookAuthenticationError, match="unauthorized"):
+        await authenticator.authenticate("v1.token_id_1.presented-secret")
+
+    assert len(calls) == 1
+    assert calls[0][0] == "sha256"
+    assert calls[0][1] == b"tianji-dummy-salt"
+    assert calls[0][2] == 600_000
+
+
 async def test_new_firing_alert_creates_incident_conversation_event_and_run(
     incident_service: IncidentService, repositories: _MemoryRepositories
 ) -> None:
@@ -549,6 +668,172 @@ async def test_normalized_label_key_collision_is_rejected(
 
 
 @pytest.mark.parametrize(
+    ("field", "invalid_value"),
+    [
+        ("version", 4),
+        ("groupKey", 1),
+        ("truncatedAlerts", "0"),
+        ("truncatedAlerts", -1),
+        ("receiver", 1),
+        ("groupLabels", []),
+        ("groupLabels", {"alertname": 1}),
+        ("commonLabels", []),
+        ("commonLabels", {"service": 1}),
+        ("commonAnnotations", []),
+        ("commonAnnotations", {"summary": 1}),
+        ("externalURL", 1),
+    ],
+)
+async def test_alertmanager_v4_top_level_fields_are_required_and_typed(
+    incident_service: IncidentService,
+    repositories: _MemoryRepositories,
+    field: str,
+    invalid_value: object,
+) -> None:
+    """Would fail if incomplete or incorrectly typed v4 envelopes were accepted."""
+    invalid = deepcopy(_alert_batch().payload)
+    invalid[field] = invalid_value
+
+    with pytest.raises(AlertValidationError):
+        await incident_service.ingest(AlertBatch(organization_id="org-1", payload=invalid))
+
+    missing = deepcopy(_alert_batch().payload)
+    del missing[field]
+    with pytest.raises(AlertValidationError):
+        await incident_service.ingest(AlertBatch(organization_id="org-1", payload=missing))
+
+    assert repositories._incident_records == {}
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid_value"),
+    [
+        ("status", 1),
+        ("labels", []),
+        ("labels", {"alertname": 1}),
+        ("annotations", []),
+        ("annotations", {"summary": {"nested": "invalid"}}),
+        ("startsAt", 1),
+        ("endsAt", 1),
+        ("generatorURL", 1),
+        ("fingerprint", 1),
+    ],
+)
+async def test_alertmanager_v4_alert_fields_are_required_and_typed(
+    incident_service: IncidentService,
+    repositories: _MemoryRepositories,
+    field: str,
+    invalid_value: object,
+) -> None:
+    """Would fail if an alert omitted a required v4 field or used the wrong JSON type."""
+    invalid = deepcopy(_alert_batch().payload)
+    alert = invalid["alerts"][0]
+    assert isinstance(alert, dict)
+    alert[field] = invalid_value
+
+    with pytest.raises(AlertValidationError):
+        await incident_service.ingest(AlertBatch(organization_id="org-1", payload=invalid))
+
+    missing = deepcopy(_alert_batch().payload)
+    missing_alert = missing["alerts"][0]
+    assert isinstance(missing_alert, dict)
+    del missing_alert[field]
+    with pytest.raises(AlertValidationError):
+        await incident_service.ingest(AlertBatch(organization_id="org-1", payload=missing))
+
+    assert repositories._incident_records == {}
+
+
+@pytest.mark.parametrize("invalid_value", [None, {"unexpected": True}])
+async def test_notification_reason_is_optional_but_typed(
+    incident_service: IncidentService,
+    repositories: _MemoryRepositories,
+    invalid_value: object,
+) -> None:
+    """Would fail if a current optional extension became mandatory or accepted arbitrary JSON."""
+    omitted = deepcopy(_alert_batch().payload)
+    del omitted["notification_reason"]
+    accepted = await incident_service.ingest(AlertBatch(organization_id="org-1", payload=omitted))
+
+    invalid = deepcopy(_alert_batch(starts_at="2026-08-01T00:01:00Z").payload)
+    invalid["notification_reason"] = invalid_value
+    with pytest.raises(AlertValidationError):
+        await incident_service.ingest(AlertBatch(organization_id="org-1", payload=invalid))
+
+    assert len(accepted) == 1
+    assert len(repositories._incident_records) == 1
+
+
+async def test_optional_label_values_are_preserved_without_trimming(
+    incident_service: IncidentService, repositories: _MemoryRepositories
+) -> None:
+    """Would fail if canonical label values were stripped or valid empty values rejected."""
+    result = await incident_service.ingest(
+        _alert_batch(
+            labels={
+                "alertname": " HighLatency ",
+                "cluster": "cluster-a",
+                "empty": "",
+                "padded": "  exact value  ",
+            }
+        )
+    )
+
+    incident = await repositories.incidents.get(result[0].incident_id)
+    assert incident.payload["alert_name"] == " HighLatency "
+    assert incident.payload["labels"] == {
+        "alertname": " HighLatency ",
+        "cluster": "cluster-a",
+        "empty": "",
+        "padded": "  exact value  ",
+    }
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        {"alertname": "", "cluster": "cluster-a"},
+        {"alertname": "   ", "cluster": "cluster-a"},
+        {"alertname": "HighLatency", "cluster": ""},
+        {"alertname": "HighLatency", "cluster": "   "},
+    ],
+)
+async def test_required_alert_identity_values_must_not_be_blank(
+    incident_service: IncidentService,
+    repositories: _MemoryRepositories,
+    labels: Mapping[str, object],
+) -> None:
+    """Would fail if empty or whitespace-only values formed incident identities."""
+    with pytest.raises(AlertValidationError):
+        await incident_service.ingest(_alert_batch(labels=labels))
+
+    assert repositories._incident_records == {}
+
+
+@pytest.mark.parametrize(
+    "future_value",
+    [
+        [[[[[[[[[[[[[[[[[[[["too deep"]]]]]]]]]]]]]]]]]]]],
+        list(range(30_000)),
+        "x" * 1_100_000,
+    ],
+)
+async def test_alert_payload_structure_is_bounded_before_recursive_processing(
+    incident_service: IncidentService,
+    repositories: _MemoryRepositories,
+    future_value: object,
+) -> None:
+    """Would fail if unknown input could exhaust recursion, item, or byte budgets."""
+    payload = deepcopy(_alert_batch().payload)
+    payload["futureTopLevelField"] = future_value
+
+    with pytest.raises(AlertValidationError, match="limit"):
+        await incident_service.ingest(AlertBatch(organization_id="org-1", payload=payload))
+
+    assert repositories._incident_records == {}
+
+
+@pytest.mark.parametrize(
     "batch, message",
     [
         (
@@ -642,6 +927,55 @@ async def test_batch_rolls_back_when_a_later_alert_cannot_be_ingested(
     assert repositories._event_records == []
 
 
+async def test_multi_alert_batch_acquires_incident_locks_in_canonical_order(
+    incident_service: IncidentService, repositories: _MemoryRepositories
+) -> None:
+    """Would fail if submitted alert order controlled transaction row-lock order."""
+    payload = deepcopy(_alert_batch().payload)
+    alerts = payload["alerts"]
+    assert isinstance(alerts, list)
+    first = deepcopy(alerts[0])
+    second = deepcopy(alerts[0])
+    first_labels = first["labels"]
+    second_labels = second["labels"]
+    assert isinstance(first_labels, dict)
+    assert isinstance(second_labels, dict)
+    first_labels["alertname"] = "AlertA"
+    second_labels["alertname"] = "AlertB"
+
+    def expected_fingerprint(alert_name: str) -> str:
+        canonical = json.dumps(
+            {
+                "alert_name": alert_name,
+                "cluster_id": "cluster-1",
+                "labels": [("service", "checkout"), ("severity", "critical")],
+                "organization_id": "org-1",
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode()
+        return hashlib.sha256(canonical).hexdigest()
+
+    ordered_alerts = sorted(
+        [(expected_fingerprint("AlertA"), first), (expected_fingerprint("AlertB"), second)],
+        key=lambda item: item[0],
+        reverse=True,
+    )
+    payload["alerts"] = [item[1] for item in ordered_alerts]
+
+    results = await incident_service.ingest(AlertBatch(organization_id="org-1", payload=payload))
+
+    assert repositories.incidents.lock_requests == sorted(repositories.incidents.lock_requests)
+    result_names = [
+        repositories._incident_records[result.incident_id].payload["alert_name"]
+        for result in results
+    ]
+    assert result_names == [
+        cast(dict[str, object], item[1]["labels"])["alertname"] for item in ordered_alerts
+    ]
+
+
 async def test_concurrent_resolve_then_refire_creates_fresh_active_incident_and_run() -> None:
     """Would fail if an unlocked refire could reactivate resolved history without a run."""
     coordinator = _ResolveRefireCoordinator()
@@ -671,6 +1005,46 @@ async def test_concurrent_resolve_then_refire_creates_fresh_active_incident_and_
         "resolved",
     ]
     assert len(repositories._run_records) == 2
+
+
+async def test_stale_resolution_appends_to_matching_history_without_resolving_refire(
+    incident_service: IncidentService, repositories: _MemoryRepositories
+) -> None:
+    """Would fail if a retried old resolution closed the current active lifecycle."""
+    first = await incident_service.ingest(
+        _alert_batch(status="firing", starts_at="2026-08-01T00:00:00Z")
+    )
+    resolved = await incident_service.ingest(
+        _alert_batch(
+            status="resolved",
+            starts_at="2026-08-01T00:00:00Z",
+            ends_at="2026-08-01T00:05:00Z",
+        )
+    )
+    refired = await incident_service.ingest(
+        _alert_batch(status="firing", starts_at="2026-08-01T00:06:00Z")
+    )
+    stale = await incident_service.ingest(
+        _alert_batch(
+            status="resolved",
+            starts_at="2026-08-01T00:00:00Z",
+            ends_at="2026-08-01T00:05:00Z",
+        )
+    )
+
+    assert resolved[0].incident_id == stale[0].incident_id == first[0].incident_id
+    assert refired[0].incident_id != first[0].incident_id
+    assert repositories._incident_records[first[0].incident_id].status == "resolved"
+    assert repositories._incident_records[refired[0].incident_id].status == "active"
+    assert len(repositories._run_records) == 2
+    historical_events = await repositories.application_events.for_aggregate(first[0].incident_id)
+    active_events = await repositories.application_events.for_aggregate(refired[0].incident_id)
+    assert [event.event_type for event in historical_events] == [
+        "alert_firing_received",
+        "alert_resolved_received",
+        "alert_resolved_received",
+    ]
+    assert [event.event_type for event in active_events] == ["alert_firing_received"]
 
 
 async def test_persisted_alert_payloads_are_redacted_and_bounded(

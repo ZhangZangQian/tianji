@@ -42,6 +42,9 @@ _MAX_LABEL_KEY_BYTES = 128
 _MAX_LABEL_VALUE_BYTES = 2_048
 _MAX_ALERT_NAME_BYTES = 512
 _MAX_CLUSTER_VALUE_BYTES = 512
+_MAX_INPUT_JSON_BYTES = 1_048_576
+_MAX_INPUT_JSON_DEPTH = 16
+_MAX_INPUT_JSON_ITEMS = 25_000
 _MAX_PERSISTED_ALERT_BYTES = 32_768
 _PERSISTED_ALERT_PROTECTED_FIELDS = frozenset(
     {
@@ -128,6 +131,7 @@ class _NormalizedAlert:
     alert_name: str
     status: str
     fingerprint: str
+    starts_at: str
     payload: Mapping[str, object]
 
 
@@ -146,11 +150,16 @@ class WebhookAuthenticator:
             raise WebhookAuthenticationError("unauthorized")
         token_id, secret = parsed
         credential = await self._credentials.find_by_token_id(token_id)
-        verifier = credential or _DUMMY_CREDENTIAL
+        valid_credential = (
+            credential
+            if credential is not None and credential.has_valid_v1_verifier_parameters()
+            else None
+        )
+        verifier = valid_credential or _DUMMY_CREDENTIAL
         verified = await asyncio.to_thread(verifier.verify_secret, secret)
-        if credential is None or credential.status != "active" or not verified:
+        if valid_credential is None or valid_credential.status != "active" or not verified:
             raise WebhookAuthenticationError("unauthorized")
-        return credential.organization_id
+        return valid_credential.organization_id
 
 
 class IncidentService:
@@ -172,21 +181,43 @@ class IncidentService:
     async def ingest(self, alert_batch: AlertBatch) -> list[IncidentEventResult]:
         """Validate and persist one webhook batch as a single atomic unit."""
         normalized = await self._normalize_batch(alert_batch)
-        results: list[IncidentEventResult] = []
+        results_by_input_index: dict[int, IncidentEventResult] = {}
+        lock_ordered = sorted(
+            enumerate(normalized),
+            key=lambda item: (
+                item[1].organization_id,
+                item[1].fingerprint,
+                item[1].starts_at,
+            ),
+        )
         async with self._repositories.transaction() as repositories:
-            for alert in normalized:
-                results.append(await self._ingest_alert(repositories, alert))
-        return results
+            for input_index, alert in lock_ordered:
+                results_by_input_index[input_index] = await self._ingest_alert(repositories, alert)
+        return [results_by_input_index[index] for index in range(len(normalized))]
 
     async def _normalize_batch(self, alert_batch: AlertBatch) -> tuple[_NormalizedAlert, ...]:
         if not alert_batch.organization_id.strip():
             raise AlertValidationError("organization identity is required")
         payload = alert_batch.payload
-        if payload.get("version") != "4":
+        _validate_input_json_bounds(payload)
+        if _required_string(payload, "version", description="version") != "4":
             raise AlertValidationError("Alertmanager webhook version must be 4")
-        top_level_status = payload.get("status")
-        if not isinstance(top_level_status, str) or top_level_status not in _ALERT_STATUSES:
+        _required_string(payload, "groupKey", description="groupKey")
+        truncated_alerts = payload.get("truncatedAlerts")
+        if type(truncated_alerts) is not int or truncated_alerts < 0:
+            raise AlertValidationError(
+                "Alertmanager truncatedAlerts must be a non-negative integer"
+            )
+        top_level_status = _required_string(payload, "status", description="status")
+        if top_level_status not in _ALERT_STATUSES:
             raise AlertValidationError("Alertmanager batch status is invalid")
+        _required_string(payload, "receiver", description="receiver")
+        _validate_string_map(payload.get("groupLabels"), description="groupLabels")
+        _validate_string_map(payload.get("commonLabels"), description="commonLabels")
+        _validate_string_map(payload.get("commonAnnotations"), description="commonAnnotations")
+        _required_string(payload, "externalURL", description="externalURL")
+        if "notification_reason" in payload and not isinstance(payload["notification_reason"], str):
+            raise AlertValidationError("Alertmanager notification_reason must be a string")
         raw_alerts = payload.get("alerts")
         if not isinstance(raw_alerts, Sequence) or isinstance(raw_alerts, (str, bytes, bytearray)):
             raise AlertValidationError("alerts must be an array")
@@ -252,9 +283,20 @@ class IncidentService:
             alert_name=alert_name,
             labels=remaining_labels,
         )
-        annotations = raw_alert.get("annotations", {})
-        if not isinstance(annotations, Mapping):
-            raise AlertValidationError(f"alert {index} annotations must be an object")
+        annotations = _validate_string_map(
+            raw_alert.get("annotations"),
+            description=f"alert {index} annotations",
+        )
+        generator_url = _required_string(
+            raw_alert,
+            "generatorURL",
+            description=f"alert {index} generatorURL",
+        )
+        _required_string(
+            raw_alert,
+            "fingerprint",
+            description=f"alert {index} fingerprint",
+        )
         safe_payload = self._safe_alert_payload(
             {
                 "source": "alertmanager",
@@ -264,12 +306,12 @@ class IncidentService:
                 "cluster_id": cluster.id,
                 "cluster_external_id": cluster.external_id,
                 "labels": labels,
-                "annotations": {str(key): value for key, value in annotations.items()},
+                "annotations": annotations,
                 "starts_at": starts_at.isoformat(),
                 "ends_at": ends_at.isoformat(),
-                "generator_url": raw_alert.get("generatorURL", ""),
-                "receiver": batch_payload.get("receiver", ""),
-                "group_key": batch_payload.get("groupKey", ""),
+                "generator_url": generator_url,
+                "receiver": batch_payload["receiver"],
+                "group_key": batch_payload["groupKey"],
                 "notification_reason": batch_payload.get("notification_reason", ""),
             }
         )
@@ -279,11 +321,11 @@ class IncidentService:
             alert_name=alert_name,
             status=status,
             fingerprint=fingerprint,
+            starts_at=starts_at.isoformat(),
             payload=safe_payload,
         )
 
     def _safe_alert_payload(self, payload: Mapping[str, object]) -> Mapping[str, object]:
-        _validate_finite_json_numbers(payload)
         redacted = json.loads(self._redactor.redact(payload).text)
         if not isinstance(redacted, Mapping):
             raise TypeError("redacted alert payload must remain an object")
@@ -317,12 +359,21 @@ class IncidentService:
             alert.organization_id, alert.fingerprint
         )
         if alert.status == "resolved":
-            incident = active or await repositories.incidents.find_latest_by_fingerprint(
-                alert.organization_id, alert.fingerprint
-            )
+            incident = active
+            if incident is None or incident.payload.get("starts_at") != alert.starts_at:
+                incident = (
+                    await repositories.incidents.find_by_fingerprint_and_starts_at_for_update(
+                        alert.organization_id,
+                        alert.fingerprint,
+                        alert.starts_at,
+                    )
+                )
             if incident is None:
                 raise AlertValidationError("resolved alert has no matching incident")
-            updated = incident.with_payload(alert.payload, status="resolved")
+            updated = incident.with_payload(
+                alert.payload,
+                status="resolved" if incident.status == "active" else incident.status,
+            )
             await repositories.incidents.update(updated)
             event = await _append_incident_event(
                 repositories,
@@ -334,7 +385,10 @@ class IncidentService:
             return _result(updated, event, created_new_run=False, run_id=None)
 
         if active is not None:
-            updated = active.with_payload(alert.payload, status="active")
+            updated = active.with_payload(
+                _payload_with_lifecycle_start(active, alert.payload),
+                status="active",
+            )
             await repositories.incidents.update(updated)
             event = await _append_incident_event(
                 repositories,
@@ -357,7 +411,10 @@ class IncidentService:
             )
             if winner is None:
                 raise RuntimeError("active incident conflict did not expose the winning row")
-            updated = winner.with_payload(alert.payload, status="active")
+            updated = winner.with_payload(
+                _payload_with_lifecycle_start(winner, alert.payload),
+                status="active",
+            )
             await repositories.incidents.update(updated)
             event = await _append_incident_event(
                 repositories,
@@ -419,9 +476,9 @@ def _validate_labels(value: object, *, index: int) -> dict[str, str]:
         if not isinstance(raw_key, str) or not isinstance(raw_value, str):
             raise AlertValidationError(f"alert {index} labels must contain strings")
         key = raw_key.strip()
-        label_value = raw_value.strip()
-        if not key or not label_value:
-            raise AlertValidationError(f"alert {index} labels must not be blank")
+        label_value = raw_value
+        if not key:
+            raise AlertValidationError(f"alert {index} label keys must not be blank")
         if len(key.encode("utf-8")) > _MAX_LABEL_KEY_BYTES:
             raise AlertValidationError(f"alert {index} label key is too large")
         if len(label_value.encode("utf-8")) > _MAX_LABEL_VALUE_BYTES:
@@ -441,7 +498,7 @@ def _required_label(
     max_bytes: int,
 ) -> str:
     value = labels.get(key)
-    if value is None:
+    if value is None or not value.strip():
         raise AlertValidationError(f"alert {index} is missing {description}")
     if len(value.encode("utf-8")) > max_bytes:
         raise AlertValidationError(f"alert {index} {description} is too large")
@@ -451,9 +508,12 @@ def _required_label(
 def _cluster_label_value(
     labels: Mapping[str, str], cluster_label_keys: tuple[str, ...], *, index: int
 ) -> str:
-    values = {labels[key] for key in cluster_label_keys if key in labels}
-    if not values:
+    present_values = [labels[key] for key in cluster_label_keys if key in labels]
+    if not present_values:
         raise AlertValidationError(f"alert {index} is missing cluster identity")
+    if any(not value.strip() for value in present_values):
+        raise AlertValidationError(f"alert {index} has a blank cluster identity")
+    values = set(present_values)
     if len(values) != 1:
         raise AlertValidationError(f"alert {index} has ambiguous cluster identity")
     value = values.pop()
@@ -566,6 +626,15 @@ def _result(
     )
 
 
+def _payload_with_lifecycle_start(
+    incident: IncidentRecord, alert_payload: Mapping[str, object]
+) -> Mapping[str, object]:
+    lifecycle_start = incident.payload.get("starts_at")
+    if not isinstance(lifecycle_start, str):
+        return alert_payload
+    return {**alert_payload, "starts_at": lifecycle_start}
+
+
 def _safe_title(redactor: Redactor, alert_name: str, cluster_external_id: str) -> str:
     redacted = json.loads(redactor.redact(f"{alert_name} on {cluster_external_id}").text)
     if not isinstance(redacted, str):
@@ -573,12 +642,65 @@ def _safe_title(redactor: Redactor, alert_name: str, cluster_external_id: str) -
     return bound_text(redacted, max_bytes=1_024)[0]
 
 
-def _validate_finite_json_numbers(value: object) -> None:
-    if isinstance(value, float) and not math.isfinite(value):
-        raise AlertValidationError("alert payload must contain finite JSON numbers")
-    if isinstance(value, Mapping):
-        for item in value.values():
-            _validate_finite_json_numbers(item)
-    elif isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
-        for item in value:
-            _validate_finite_json_numbers(item)
+def _required_string(mapping: Mapping[str, object], field: str, *, description: str) -> str:
+    value = mapping.get(field)
+    if not isinstance(value, str):
+        raise AlertValidationError(f"Alertmanager {description} must be a string")
+    return value
+
+
+def _validate_string_map(value: object, *, description: str) -> dict[str, str]:
+    if not isinstance(value, Mapping):
+        raise AlertValidationError(f"Alertmanager {description} must be an object")
+    validated: dict[str, str] = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or not isinstance(item, str):
+            raise AlertValidationError(f"Alertmanager {description} must contain strings")
+        validated[key] = item
+    return validated
+
+
+def _validate_input_json_bounds(value: object) -> None:
+    pending: list[tuple[object, int]] = [(value, 0)]
+    item_count = 0
+    byte_count = 0
+    while pending:
+        current, depth = pending.pop()
+        item_count += 1
+        if item_count > _MAX_INPUT_JSON_ITEMS:
+            raise AlertValidationError("alert payload exceeds the item limit")
+        if depth > _MAX_INPUT_JSON_DEPTH:
+            raise AlertValidationError("alert payload exceeds the depth limit")
+        if isinstance(current, Mapping):
+            if item_count + (2 * len(current)) > _MAX_INPUT_JSON_ITEMS:
+                raise AlertValidationError("alert payload exceeds the item limit")
+            byte_count += 2 + max(0, len(current) - 1)
+            for key, item in current.items():
+                if not isinstance(key, str):
+                    raise AlertValidationError("alert payload object keys must be strings")
+                item_count += 1
+                byte_count += _json_scalar_size(key) + 1
+                pending.append((item, depth + 1))
+        elif isinstance(current, Sequence) and not isinstance(current, (str, bytes, bytearray)):
+            if item_count + len(current) > _MAX_INPUT_JSON_ITEMS:
+                raise AlertValidationError("alert payload exceeds the item limit")
+            byte_count += 2 + max(0, len(current) - 1)
+            pending.extend((item, depth + 1) for item in current)
+        elif isinstance(current, str) or current is None or isinstance(current, (bool, int)):
+            byte_count += _json_scalar_size(current)
+        elif isinstance(current, float):
+            if not math.isfinite(current):
+                raise AlertValidationError("alert payload must contain finite JSON numbers")
+            byte_count += _json_scalar_size(current)
+        else:
+            raise AlertValidationError("alert payload must contain JSON-compatible values")
+        if byte_count > _MAX_INPUT_JSON_BYTES:
+            raise AlertValidationError("alert payload exceeds the byte limit")
+
+
+def _json_scalar_size(value: str | float | bool | None) -> int:
+    return len(
+        json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode(
+            "utf-8"
+        )
+    )

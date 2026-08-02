@@ -4,23 +4,41 @@ import asyncio
 import json
 import os
 from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from pathlib import Path
+from types import FrameType, TracebackType
+from typing import cast
 from uuid import uuid4
 
 import httpx
 import psycopg
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI
 from starlette.requests import Request
+from starlette.responses import Response
 
 from tianji_ops_agent.api.app import create_app
-from tianji_ops_agent.api.routes_alerts import _authenticated_json
+from tianji_ops_agent.api.routes_alerts import (
+    AlertRouteServices,
+    _authenticated_json,
+    alertmanager_webhook,
+)
 from tianji_ops_agent.config import Settings
-from tianji_ops_agent.incidents.service import IncidentIngestionConfig
+from tianji_ops_agent.incidents.service import (
+    AlertBatch,
+    IncidentIngestionConfig,
+    IncidentService,
+    WebhookAuthenticationError,
+    WebhookAuthenticator,
+)
+from tianji_ops_agent.sessions.service import SessionService
 from tianji_ops_agent.storage.postgres import PostgresDatabase
 from tianji_ops_agent.storage.repositories import (
     ClusterRecord,
+    IncidentRecord,
+    IncidentRepository,
     PostgresRepositories,
+    RepositoryBundle,
     WebhookCredentialRecord,
 )
 
@@ -69,7 +87,7 @@ async def _organization_cluster_and_token(
         organization_id=organization.id,
         token_id=token_id,
         secret=secret,
-        iterations=2_000,
+        iterations=600_000,
     )
     await repositories.webhook_credentials.add(credential)
     return organization.id, external_id, f"v1.{token_id}.{secret}", credential
@@ -134,7 +152,12 @@ def _client(repositories: PostgresRepositories) -> httpx.AsyncClient:
     )
 
 
-def _request(body: bytes) -> Request:
+def _request(
+    body: bytes,
+    *,
+    headers: list[tuple[bytes, bytes]] | None = None,
+    app: FastAPI | None = None,
+) -> Request:
     sent = False
 
     async def receive() -> dict[str, object]:
@@ -153,29 +176,149 @@ def _request(body: bytes) -> Request:
             "path": "/v1/alerts/alertmanager",
             "raw_path": b"/v1/alerts/alertmanager",
             "query_string": b"",
-            "headers": [],
+            "headers": headers or [],
             "client": ("127.0.0.1", 1234),
             "server": ("testserver", 80),
+            "app": app,
         },
         receive,
     )
 
 
-def _exception_tree_text(error: BaseException) -> str:
-    pending: list[BaseException] = [error]
+def _exception_reaches_marker(error: BaseException, marker: str) -> bool:
+    pending: list[object] = [error]
     seen: set[int] = set()
-    surfaces: list[str] = []
+    visited = 0
     while pending:
         current = pending.pop()
         if id(current) in seen:
             continue
         seen.add(id(current))
-        surfaces.extend((str(current), repr(current), repr(current.args), repr(vars(current))))
-        if current.__cause__ is not None:
-            pending.append(current.__cause__)
-        if current.__context__ is not None:
-            pending.append(current.__context__)
-    return "\n".join(surfaces)
+        visited += 1
+        if visited > 10_000:
+            raise AssertionError("exception reachability traversal exceeded its safety bound")
+        if isinstance(current, str):
+            if marker in current:
+                return True
+            continue
+        if isinstance(current, (bytes, bytearray)):
+            if marker.encode() in current:
+                return True
+            continue
+        if isinstance(current, BaseException):
+            pending.extend(current.args)
+            pending.extend(vars(current).values())
+            if current.__cause__ is not None:
+                pending.append(current.__cause__)
+            if current.__context__ is not None:
+                pending.append(current.__context__)
+            if current.__traceback__ is not None:
+                pending.append(current.__traceback__)
+            continue
+        if isinstance(current, TracebackType):
+            pending.append(current.tb_frame)
+            if current.tb_next is not None:
+                pending.append(current.tb_next)
+            continue
+        if isinstance(current, FrameType):
+            pending.extend(current.f_locals.values())
+            continue
+        if isinstance(current, Request):
+            pending.append(current.scope)
+            pending.extend(vars(current).values())
+            continue
+        if isinstance(current, Mapping):
+            for key, value in current.items():
+                pending.extend((key, value))
+            continue
+        if isinstance(current, (list, tuple, set, frozenset)):
+            pending.extend(current)
+    return False
+
+
+class _RejectingAuthenticator:
+    async def authenticate(self, presented_token: str | None) -> str:
+        raise WebhookAuthenticationError("unauthorized")
+
+
+class _ExplodingAuthenticator:
+    async def authenticate(self, presented_token: str | None) -> str:
+        raise RuntimeError("authentication backend failed")
+
+
+class _AcceptingAuthenticator:
+    async def authenticate(self, presented_token: str | None) -> str:
+        return "org-1"
+
+
+class _ExplodingIncidentService:
+    async def ingest(self, alert_batch: AlertBatch) -> list[object]:
+        raise RuntimeError("incident backend failed")
+
+
+class _FirstLockCoordinator:
+    def __init__(self) -> None:
+        self._guard = asyncio.Lock()
+        self._release = asyncio.Event()
+        self._seen_tasks: set[asyncio.Task[object]] = set()
+        self._first_fingerprints: set[str] = set()
+
+    async def after_lock(self, fingerprint: str) -> None:
+        task = asyncio.current_task()
+        if task is None or task in self._seen_tasks:
+            return
+        async with self._guard:
+            self._seen_tasks.add(task)
+            self._first_fingerprints.add(fingerprint)
+            if len(self._first_fingerprints) > 1:
+                self._release.set()
+            elif len(self._seen_tasks) == 1:
+                asyncio.get_running_loop().call_later(0.05, self._release.set)
+        await self._release.wait()
+
+
+class _CoordinatedIncidentRepository:
+    def __init__(
+        self,
+        delegate: IncidentRepository,
+        coordinator: _FirstLockCoordinator,
+    ) -> None:
+        self._delegate = delegate
+        self._coordinator = coordinator
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._delegate, name)
+
+    async def find_active_by_fingerprint_for_update(
+        self, organization_id: str, fingerprint: str
+    ) -> IncidentRecord | None:
+        incident = await self._delegate.find_active_by_fingerprint_for_update(
+            organization_id, fingerprint
+        )
+        await self._coordinator.after_lock(fingerprint)
+        return incident
+
+
+class _CoordinatedRepositories:
+    def __init__(
+        self,
+        delegate: PostgresRepositories,
+        coordinator: _FirstLockCoordinator,
+    ) -> None:
+        self._delegate = delegate
+        self._coordinator = coordinator
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._delegate, name)
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[RepositoryBundle]:
+        async with self._delegate.transaction() as repositories:
+            repositories.incidents = cast(
+                IncidentRepository,
+                _CoordinatedIncidentRepository(repositories.incidents, self._coordinator),
+            )
+            yield repositories
 
 
 async def test_missing_token_is_rejected_before_body_parsing(
@@ -231,15 +374,124 @@ async def test_valid_token_with_malformed_json_is_bad_request(
     assert response.json() == {"detail": "Malformed JSON body"}
 
 
-async def test_malformed_json_exception_tree_does_not_retain_raw_body() -> None:
-    """Would fail if logging the sanitized HTTP error could still expose its parse cause."""
+async def test_unauthorized_response_does_not_raise_with_token_in_traceback_frames() -> None:
+    """Would fail if a sanitized 401 retained the presented token through route locals."""
+    secret = "traceback-token-secret-marker"
+    app = FastAPI()
+    app.state.alert_route_services = AlertRouteServices(
+        authenticator=cast(WebhookAuthenticator, _RejectingAuthenticator()),
+        incidents=cast(IncidentService, object()),
+    )
+    request = _request(
+        b"body-must-not-be-read",
+        headers=[(b"x-tianji-webhook-token", f"v1.valid_id.{secret}".encode())],
+        app=app,
+    )
+
+    try:
+        response = await alertmanager_webhook(request)
+    except BaseException as exc:
+        assert not _exception_reaches_marker(exc, secret)
+        raise
+
+    assert isinstance(response, Response)
+    assert response.status_code == 401
+    assert json.loads(response.body) == {"detail": "Unauthorized"}
+
+
+async def test_unexpected_authentication_failure_returns_sanitized_unavailable() -> None:
+    """Would fail if an infrastructure 5xx retained the token in traceback locals."""
+    secret = "unexpected-auth-token-marker"
+    app = FastAPI()
+    app.state.alert_route_services = AlertRouteServices(
+        authenticator=cast(WebhookAuthenticator, _ExplodingAuthenticator()),
+        incidents=cast(IncidentService, object()),
+    )
+    request = _request(
+        b"body-must-not-be-read",
+        headers=[(b"x-tianji-webhook-token", f"v1.valid_id.{secret}".encode())],
+        app=app,
+    )
+
+    try:
+        response = await alertmanager_webhook(request)
+    except BaseException as exc:
+        assert not _exception_reaches_marker(exc, secret)
+        raise
+
+    assert isinstance(response, Response)
+    assert response.status_code == 503
+    assert json.loads(response.body) == {"detail": "Alert ingestion unavailable"}
+
+
+async def test_unexpected_ingestion_failure_returns_sanitized_internal_error() -> None:
+    """Would fail if an infrastructure 5xx retained parsed alert secrets in traceback locals."""
+    secret = "unexpected-ingestion-payload-marker"
+    app = FastAPI()
+    app.state.alert_route_services = AlertRouteServices(
+        authenticator=cast(WebhookAuthenticator, _AcceptingAuthenticator()),
+        incidents=cast(IncidentService, _ExplodingIncidentService()),
+    )
+    request = _request(json.dumps({"secret": secret}).encode(), app=app)
+
+    try:
+        response = await alertmanager_webhook(request)
+    except BaseException as exc:
+        assert not _exception_reaches_marker(exc, secret)
+        raise
+
+    assert isinstance(response, Response)
+    assert response.status_code == 500
+    assert json.loads(response.body) == {"detail": "Internal server error"}
+
+
+async def test_malformed_json_response_does_not_raise_with_body_in_traceback_frames() -> None:
+    """Would fail if a sanitized 400 retained the raw body through parser locals."""
     secret = "raw-body-secret-marker"
 
-    with pytest.raises(HTTPException) as caught:
-        await _authenticated_json(_request(f'{{"secret":"{secret}"'.encode()))
+    try:
+        response = await _authenticated_json(_request(f'{{"secret":"{secret}"'.encode()))
+    except BaseException as exc:
+        assert not _exception_reaches_marker(exc, secret)
+        raise
 
-    assert caught.value.status_code == 400
-    assert secret not in _exception_tree_text(caught.value)
+    assert isinstance(response, Response)
+    assert response.status_code == 400
+    assert json.loads(response.body) == {"detail": "Malformed JSON body"}
+
+
+async def test_json_parser_recursion_error_returns_sanitized_bad_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Would fail if a deeply nested JSON document escaped as a parser RecursionError."""
+
+    def raise_recursion_error(*args: object, **kwargs: object) -> object:
+        raise RecursionError("parser recursion limit")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(json, "loads", raise_recursion_error)
+        response = await _authenticated_json(_request(b"{}"))
+
+    assert isinstance(response, Response)
+    assert response.status_code == 400
+    assert json.loads(response.body) == {"detail": "Malformed JSON body"}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"version":"4","version":"4"}',
+        b'{"outer":{"duplicate":"first","duplicate":"second"}}',
+        b'{"outer":[{"duplicate":1,"duplicate":2}]}',
+    ],
+)
+async def test_duplicate_json_keys_are_rejected_at_every_object_depth(body: bytes) -> None:
+    """Would fail if JSON decoding silently applied last-value-wins semantics."""
+    response = await _authenticated_json(_request(body))
+
+    assert isinstance(response, Response)
+    assert response.status_code == 400
+    assert json.loads(response.body) == {"detail": "Malformed JSON body"}
 
 
 async def test_non_standard_json_number_is_rejected_as_malformed_body(
@@ -322,6 +574,111 @@ async def test_valid_v4_firing_repeated_and_resolved_payloads_deduplicate(
     ]
     assert [event.position for event in events] == sorted(
         event.position for event in events if event.position is not None
+    )
+
+
+async def test_stale_resolution_targets_historical_lifecycle_through_postgres(
+    repositories: PostgresRepositories,
+) -> None:
+    """Would fail if PostgreSQL ordering let old resolved evidence close a fresh refire."""
+    organization_id, cluster, token, _ = await _organization_cluster_and_token(repositories)
+    headers = {"X-Tianji-Webhook-Token": token}
+
+    async with _client(repositories) as client:
+        first = await client.post(
+            "/v1/alerts/alertmanager",
+            json=_payload(cluster, status="firing", starts_at="2026-08-01T00:00:00Z"),
+            headers=headers,
+        )
+        resolved = await client.post(
+            "/v1/alerts/alertmanager",
+            json=_payload(cluster, status="resolved", starts_at="2026-08-01T00:00:00Z"),
+            headers=headers,
+        )
+        refired = await client.post(
+            "/v1/alerts/alertmanager",
+            json=_payload(cluster, status="firing", starts_at="2026-08-01T00:06:00Z"),
+            headers=headers,
+        )
+        stale = await client.post(
+            "/v1/alerts/alertmanager",
+            json=_payload(cluster, status="resolved", starts_at="2026-08-01T00:00:00Z"),
+            headers=headers,
+        )
+
+    assert {first.status_code, resolved.status_code, refired.status_code, stale.status_code} == {
+        202
+    }
+    first_id = first.json()["results"][0]["incident_id"]
+    refired_id = refired.json()["results"][0]["incident_id"]
+    assert resolved.json()["results"][0]["incident_id"] == first_id
+    assert stale.json()["results"][0]["incident_id"] == first_id
+    assert refired_id != first_id
+
+    rows = await repositories._database.fetch_all(  # type: ignore[attr-defined]
+        "SELECT id::text AS id, status FROM incidents WHERE organization_id = %s",
+        (organization_id,),
+    )
+    assert {row["id"]: row["status"] for row in rows} == {
+        first_id: "resolved",
+        refired_id: "active",
+    }
+    historical_events = await repositories.application_events.for_aggregate(first_id)
+    active_events = await repositories.application_events.for_aggregate(refired_id)
+    assert [event.event_type for event in historical_events] == [
+        "alert_firing_received",
+        "alert_resolved_received",
+        "alert_resolved_received",
+    ]
+    assert [event.event_type for event in active_events] == ["alert_firing_received"]
+
+
+async def test_reverse_order_multi_alert_batches_do_not_deadlock_postgres(
+    repositories: PostgresRepositories,
+) -> None:
+    """Would fail if concurrent batches held Incident locks in submitted order."""
+    organization_id, cluster, _, _ = await _organization_cluster_and_token(repositories)
+    config = IncidentIngestionConfig(cluster_label_keys=("cluster",))
+    seed_service = IncidentService(
+        repositories,
+        SessionService(repositories),
+        config=config,
+    )
+
+    def batch(alert_names: tuple[str, str]) -> AlertBatch:
+        payload = _payload(cluster)
+        template = payload["alerts"][0]
+        assert isinstance(template, dict)
+        alerts: list[dict[str, object]] = []
+        for alert_name in alert_names:
+            alert = dict(template)
+            labels = dict(cast(dict[str, object], template["labels"]))
+            labels["alertname"] = alert_name
+            alert["labels"] = labels
+            alerts.append(alert)
+        payload["alerts"] = alerts
+        return AlertBatch(organization_id=organization_id, payload=payload)
+
+    await seed_service.ingest(batch(("AlertA", "AlertB")))
+    coordinator = _FirstLockCoordinator()
+    coordinated = cast(RepositoryBundle, _CoordinatedRepositories(repositories, coordinator))
+    service = IncidentService(
+        coordinated,
+        SessionService(coordinated),
+        config=config,
+    )
+
+    first, second = await asyncio.wait_for(
+        asyncio.gather(
+            service.ingest(batch(("AlertA", "AlertB"))),
+            service.ingest(batch(("AlertB", "AlertA"))),
+        ),
+        timeout=5,
+    )
+
+    assert len(first) == len(second) == 2
+    assert [result.incident_id for result in first] == list(
+        reversed([result.incident_id for result in second])
     )
 
 
