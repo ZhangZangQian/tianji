@@ -41,4 +41,40 @@ describe('AdminPage', () => {
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
     expect(fetchMock).toHaveBeenCalledTimes(3)
   })
+
+  it('removes actor A catalog data before actor B pending queries render', async () => {
+    const actorBResponses: Array<(response: Response) => void> = []
+    const fetchMock = vi.fn().mockImplementation((path: string, init?: RequestInit) => {
+      const actor = new Headers(init?.headers).get('Authorization')
+      if (actor === 'Bearer actor-a') {
+        if (path === '/v1/admin/clusters') return Promise.resolve(jsonResponse([{ id: 'a-1', name: 'Actor A cluster' }]))
+        if (path === '/v1/admin/models') return Promise.resolve(jsonResponse([{ id: 'a-2', provider: 'actor-a', model: 'model-a' }]))
+        if (path === '/v1/admin/skills') return Promise.resolve(jsonResponse([{ name: 'actor-a', description: 'Actor A skill' }]))
+      }
+      if (actor === 'Bearer actor-b') {
+        return new Promise<Response>((resolve) => actorBResponses.push(resolve))
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    useAuthStore.getState().setToken('actor-a')
+    render(
+      <AppProviders>
+        <AdminPage />
+      </AppProviders>,
+    )
+
+    expect(await screen.findByText('Actor A cluster')).toBeInTheDocument()
+    useAuthStore.getState().setToken('actor-b')
+
+    await vi.waitFor(() => expect(actorBResponses).toHaveLength(3))
+    expect(screen.queryByText('Actor A cluster')).not.toBeInTheDocument()
+    expect(screen.queryByText('actor-a · model-a')).not.toBeInTheDocument()
+    expect(screen.queryByText('actor-a · Actor A skill')).not.toBeInTheDocument()
+
+    actorBResponses[0]?.(jsonResponse([{ id: 'b-1', name: 'Actor B cluster' }]))
+    actorBResponses[1]?.(jsonResponse([{ id: 'b-2', provider: 'actor-b', model: 'model-b' }]))
+    actorBResponses[2]?.(jsonResponse([{ name: 'actor-b', description: 'Actor B skill' }]))
+    expect(await screen.findByText('Actor B cluster')).toBeInTheDocument()
+  })
 })

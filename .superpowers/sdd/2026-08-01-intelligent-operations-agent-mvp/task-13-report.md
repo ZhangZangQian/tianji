@@ -261,3 +261,105 @@ exit 0
 ### Concerns
 
 `npm ci` continues to report the existing React Router advisory documented above. No new implementation concern remains; runtime Run cancellation remains process-local by pilot design.
+
+## Task 13 fix round 3
+
+### Summary
+
+- Auth changes now synchronously clear the shared TanStack Query client before exposing a replacement or cleared bearer token. Catalog queries keep stable domain keys; bearer tokens are never placed in query keys, URLs, logs, or persistence.
+- Cancellation now has a distinct `cancellation-requested` presentation state. It still aborts SSE immediately, but marks a Run cancelled only after the server confirms the mutation. If cancellation fails, the Run selection and authenticated stream are restored, the prior cancellable status is recovered, and a safe error leaves retry available.
+- Moved the shared QueryClient into the `shared` layer and retained the `app/query-client` export as a compatibility boundary, preserving Feature-Sliced dependency direction.
+
+### TDD evidence
+
+RED cycles observed before the corresponding implementation changes:
+
+```text
+npm --prefix web run test -- --run src/pages/admin/AdminPage.test.tsx src/pages/workspace/WorkspacePage.test.tsx
+
+Admin replacement regression failed:
+expected actor B pending response handlers to have length 3, received 0.
+The static fresh catalog queries neither cleared actor A data nor issued actor B requests.
+
+Cancellation pending regression failed:
+Unable to find "Cancellation Requested"; the UI rendered "Cancelled" before server confirmation.
+
+Cancellation recovery regression failed:
+expected restored stream signals to have length 2, received 1.
+The failed mutation did not restore a selected Run or reconnect SSE.
+```
+
+GREEN result:
+
+```text
+npm --prefix web run test -- --run src/pages/admin/AdminPage.test.tsx src/pages/workspace/WorkspacePage.test.tsx
+2 test files, 12 tests passed
+
+npm --prefix web run typecheck
+exit 0
+
+npm --prefix web run lint
+exit 0
+```
+
+### Final verification
+
+All commands were run from `/Users/zhangyong/code/5/tianji/.worktrees/intelligent-operations-agent-mvp` after a clean `npm ci`.
+
+```text
+npm --prefix web ci
+exit 0; 380 packages added and audit completed (the existing React Router advisory remains documented above)
+
+npm --prefix web run typecheck
+exit 0
+
+npm --prefix web run lint
+exit 0
+
+npm --prefix web run test -- --run
+10 test files, 45 tests passed
+
+npm --prefix web run build
+exit 0
+
+uv run pytest tests/integration/api/test_chat_api.py tests/integration/api/test_sse.py tests/integration/api/test_workbench_assets.py -v
+30 passed in 0.74s
+
+uv run pytest -q
+602 passed, 3 skipped in 9.25s
+
+uv run mypy src
+Success: no issues found in 54 source files
+
+uv run ruff check .
+All checks passed!
+
+uv run python -m compileall -q src tests
+exit 0
+
+uv lock --check
+Resolved 94 packages in 3ms
+
+docker compose config -q
+exit 0
+
+git diff --check
+exit 0
+```
+
+### Self-review
+
+- Confirmed QueryClient clearing is synchronous within the Zustand auth state actions and precedes observer renders for a replacement/cleared token.
+- Confirmed catalog query keys remain token-free, while actor B receives fresh authenticated catalog requests after actor A data is cleared.
+- Confirmed pending cancellation disables conflicting UI and exposes `Cancellation Requested` rather than a false terminal state.
+- Confirmed successful cancellation alone reaches `Cancelled`; a failed mutation reselects the Run, reconnects SSE, preserves a nonterminal status, renders a safe error, and permits retry.
+- Confirmed generated `dist`, `node_modules`, coverage outputs, and `.idea/` are not staged.
+
+### Files changed
+
+- Added `web/src/shared/api/query-client.ts`
+- Modified the app query-client export, auth store, Workspace state/reducer/page, and admin/workspace frontend regressions.
+
+### Concerns
+
+`npm ci` continues to report the existing React Router advisory documented above. Runtime Run cancellation remains process-local by pilot design.

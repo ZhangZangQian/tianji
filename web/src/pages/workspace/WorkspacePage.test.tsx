@@ -141,8 +141,60 @@ describe('WorkspacePage', () => {
 
     expect(streamSignals[0]?.aborted).toBe(true)
     expect(screen.getByRole('button', { name: /cancel run/i })).toBeDisabled()
+    expect(screen.getByText('Cancellation Requested')).toBeInTheDocument()
+    expect(screen.queryByText('Cancelled')).not.toBeInTheDocument()
     resolveCancel?.(jsonResponse({ id: 'run-1', conversation_id: 'conversation-1', status: 'cancelled' }))
     await vi.waitFor(() => expect(screen.getByText('Cancelled')).toBeInTheDocument())
+  })
+
+  it('restores a failed cancellation Run, reconnects it, and allows retry', async () => {
+    const user = userEvent.setup()
+    const streamSignals: AbortSignal[] = []
+    let cancellationAttempts = 0
+    const fetchMock = vi.fn().mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/v1/conversations') {
+        return Promise.resolve(jsonResponse({ id: 'conversation-1', status: 'active' }, 201))
+      }
+      if (path === '/v1/conversations/conversation-1/messages') {
+        return Promise.resolve(
+          jsonResponse({ id: 'run-1', conversation_id: 'conversation-1', status: 'queued' }, 202),
+        )
+      }
+      if (path === '/v1/runs/run-1/events') {
+        const signal = init?.signal as AbortSignal
+        streamSignals.push(signal)
+        return new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+        })
+      }
+      if (path === '/v1/runs/run-1/cancel') {
+        cancellationAttempts += 1
+        return Promise.resolve(
+          cancellationAttempts === 1
+            ? jsonResponse({ detail: 'Cancellation unavailable' }, 503)
+            : jsonResponse({ id: 'run-1', conversation_id: 'conversation-1', status: 'cancelled' }),
+        )
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderWorkspace()
+
+    await user.type(screen.getByLabelText(/short-lived bearer token/i), 'secret-token')
+    await user.type(screen.getByLabelText(/message/i), 'Retry cancellation')
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    await vi.waitFor(() => expect(streamSignals).toHaveLength(1))
+    await user.click(screen.getByRole('button', { name: 'Cancel Run' }))
+
+    expect(streamSignals[0]?.aborted).toBe(true)
+    expect(await screen.findByText('Cancellation unavailable')).toBeInTheDocument()
+    await vi.waitFor(() => expect(streamSignals).toHaveLength(2))
+    expect(screen.getByRole('button', { name: 'Cancel Run' })).toBeEnabled()
+
+    await user.click(screen.getByRole('button', { name: 'Cancel Run' }))
+    expect(streamSignals[1]?.aborted).toBe(true)
+    expect(await screen.findByText('Cancelled')).toBeInTheDocument()
+    expect(cancellationAttempts).toBe(2)
   })
 
   it('aborts the active stream when the workspace unmounts', async () => {

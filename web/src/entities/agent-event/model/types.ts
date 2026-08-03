@@ -3,6 +3,7 @@ export type WorkspaceStatus =
   | 'creating-conversation'
   | 'queued'
   | 'streaming'
+  | 'cancellation-requested'
   | 'reconnecting'
   | 'waiting-approval'
   | 'operation-terminal'

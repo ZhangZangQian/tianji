@@ -28,6 +28,7 @@ export function WorkspacePage() {
   const [draft, setDraft] = useState('')
   const [conversationId, setConversationId] = useState<string | null>(null)
   const [runId, setRunId] = useState<string | null>(null)
+  const [cancellationRequested, setCancellationRequested] = useState(false)
   const [scope, setScope] = useState<ConversationScope>(DEFAULT_SCOPE)
   const createConversation = useCreateConversation()
   const sendMessage = useSendMessage()
@@ -73,14 +74,24 @@ export function WorkspacePage() {
   }
 
   const cancel = async () => {
-    if (!runId) return
+    if (!runId || cancellationRequested) return
     const selectedRunId = runId
+    const previousStatus = state.status
+    setCancellationRequested(true)
     setRunId(null)
-    dispatch({ type: 'cancelled' })
+    dispatch({ type: 'cancellation_requested' })
     try {
       await cancelRun.mutateAsync(selectedRunId)
+      dispatch({ type: 'cancelled' })
     } catch (error) {
-      dispatch({ type: 'request_failed', detail: safeErrorDetail(error) })
+      setRunId(selectedRunId)
+      dispatch({
+        type: 'cancellation_failed',
+        status: previousStatus,
+        detail: safeErrorDetail(error),
+      })
+    } finally {
+      setCancellationRequested(false)
     }
   }
 
@@ -92,6 +103,7 @@ export function WorkspacePage() {
   const reset = () => {
     setConversationId(null)
     setRunId(null)
+    setCancellationRequested(false)
     setDraft('')
     setScope(DEFAULT_SCOPE)
     dispatch({ type: 'reset' })
@@ -111,16 +123,16 @@ export function WorkspacePage() {
                 <ApprovalCard
                   key={approval.id}
                   approval={approval}
-                  disabled={cancelRun.isPending}
+                  disabled={cancellationRequested || cancelRun.isPending}
                   onDecision={decideApproval}
                 />
               ))}
               <MessageComposer
                 draft={draft}
-                disabled={!token || sendMessage.isPending || cancelRun.isPending}
+                disabled={!token || sendMessage.isPending || cancellationRequested || cancelRun.isPending}
                 sending={sendMessage.isPending || createConversation.isPending}
                 canCancel={Boolean(runId) && !['completed', 'failed', 'cancelled'].includes(state.status)}
-                cancelling={cancelRun.isPending}
+                cancelling={cancellationRequested || cancelRun.isPending}
                 onDraftChange={setDraft}
                 onSend={() => void submit()}
                 onCancel={() => void cancel()}

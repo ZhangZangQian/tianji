@@ -5,6 +5,7 @@ import type {
   WorkspaceConnectionStatus,
   WorkspaceOperation,
   WorkspaceState,
+  WorkspaceStatus,
   WorkspaceToolCall,
 } from './types'
 
@@ -14,6 +15,8 @@ export type WorkspaceAction =
   | { type: 'agent_event'; position: number; event: AgentEventPayload }
   | { type: 'connection_changed'; status: Exclude<WorkspaceConnectionStatus, 'idle'> }
   | { type: 'request_failed'; detail: string }
+  | { type: 'cancellation_requested' }
+  | { type: 'cancellation_failed'; status: WorkspaceStatus; detail: string }
   | { type: 'approval_decided'; id: string; approved: boolean }
   | { type: 'cancelled' }
   | { type: 'reset' }
@@ -54,6 +57,17 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
   }
   if (action.type === 'request_failed') {
     return { ...state, status: 'failed', error: action.detail, connection: 'error' }
+  }
+  if (action.type === 'cancellation_requested') {
+    return { ...state, status: 'cancellation-requested', error: null, connection: 'idle' }
+  }
+  if (action.type === 'cancellation_failed') {
+    return {
+      ...state,
+      status: action.status === 'cancellation-requested' ? 'streaming' : action.status,
+      error: action.detail,
+      connection: 'reconnecting',
+    }
   }
   if (action.type === 'cancelled') {
     return { ...state, status: 'cancelled', error: null, connection: 'terminal' }
