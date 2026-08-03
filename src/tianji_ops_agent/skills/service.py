@@ -11,7 +11,7 @@ import tempfile
 import unicodedata
 import zipfile
 from collections.abc import Iterable
-from contextlib import suppress
+from contextlib import AbstractAsyncContextManager, suppress
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path, PurePosixPath
@@ -74,6 +74,8 @@ class SkillRepositories(Protocol):
     @property
     def audit(self) -> _Audit: ...
 
+    def transaction(self) -> AbstractAsyncContextManager[SkillRepositories]: ...
+
 
 class SkillService:
     """Validate, atomically install, and assign immutable administrator Skill versions."""
@@ -99,14 +101,7 @@ class SkillService:
                 raise InvalidSkillPackage(str(exc)) from exc
             self._validate_metadata(metadata, expected_name=top_level)
             digest = _content_digest(skill_directory)
-            existing = await self.repositories.installed_skills.find_by_digest(
-                org_id, metadata.name, digest
-            )
-            if existing is not None:
-                await self._audit("install", actor, existing.digest, existing.digest)
-                return existing
             destination = self._content_root(org_id, metadata.name, digest)
-            created_content = _install_atomically(skill_directory, destination)
             record = InstalledSkillRecord.new(
                 organization_id=org_id,
                 name=metadata.name,
@@ -115,20 +110,27 @@ class SkillService:
                 content_root=str(destination),
                 metadata={"description": metadata.description, "tools": sorted(metadata.referenced_tools)},
             )
+            created_content = False
             try:
-                await self.repositories.installed_skills.add(record)
+                async with self.repositories.transaction() as repositories:
+                    existing = await repositories.installed_skills.find_by_digest(
+                        org_id, metadata.name, digest
+                    )
+                    if existing is not None:
+                        await self._audit("install", actor, existing.digest, existing.digest, repositories)
+                        return existing
+                    created_content = _install_atomically(skill_directory, destination)
+                    await repositories.installed_skills.add(record)
+                    await self._audit("install", actor, None, record.digest, repositories)
             except Exception:
-                # A competing installer may have committed the same immutable digest.
                 concurrent = await self.repositories.installed_skills.find_by_digest(
                     org_id, metadata.name, digest
                 )
                 if concurrent is not None:
-                    await self._audit("install", actor, concurrent.digest, concurrent.digest)
                     return concurrent
                 if created_content:
                     _remove_if_empty_or_owned(destination, stop_at=self._data_root)
                 raise
-        await self._audit("install", actor, None, record.digest)
         return record
 
     async def enable(
@@ -159,9 +161,10 @@ class SkillService:
         self, *, org_id: str, name: str, archive: bytes, profile: str, actor: Actor
     ) -> SkillAssignmentRecord:
         self._validate_name(name)
-        installed = await self.install_zip(org_id=org_id, archive=archive, actor=actor)
-        if installed.name != name:
+        archive_name = _archive_skill_name(archive)
+        if archive_name != name:
             raise InvalidSkillPackage("upgrade path Skill name does not match archive")
+        installed = await self.install_zip(org_id=org_id, archive=archive, actor=actor)
         assignments = await self.repositories.skill_assignments.for_profile(org_id, profile)
         previous = await _enabled_assignment_for_name(
             assignments, installed_skills=self.repositories.installed_skills, name=name, exclude_id=installed.id
@@ -254,7 +257,12 @@ class SkillService:
             raise InvalidSkillPackage("unsafe Skill name")
 
     async def _audit(
-        self, action: str, actor: Actor, previous_digest: str | None, new_digest: str | None
+        self,
+        action: str,
+        actor: Actor,
+        previous_digest: str | None,
+        new_digest: str | None,
+        repositories: SkillRepositories | None = None,
     ) -> None:
         recorded_at = datetime.now(UTC)
         event = AuditEvent(
@@ -276,7 +284,20 @@ class SkillService:
             result=ToolResult.succeeded(summary=f"Skill {action} completed."),
             recorded_at=recorded_at,
         )
-        await self.repositories.audit.append(event)
+        await (repositories or self.repositories).audit.append(event)
+
+
+def _archive_skill_name(archive: bytes) -> str:
+    members = _validated_members(archive)
+    with tempfile.TemporaryDirectory(prefix="skill-inspect-") as temporary:
+        root = Path(temporary)
+        _extract_members(archive, members, root)
+        top_level = _skill_top_level(members)
+        try:
+            metadata = SkillRegistry(root).load(root / top_level)
+        except ValueError as exc:
+            raise InvalidSkillPackage(str(exc)) from exc
+        return metadata.name
 
 
 def _validated_members(archive: bytes) -> tuple[zipfile.ZipInfo, ...]:
