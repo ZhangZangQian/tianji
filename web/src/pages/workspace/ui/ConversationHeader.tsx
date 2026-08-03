@@ -1,17 +1,20 @@
 import { Button, Flex, Input, Tag, Typography } from 'antd'
 
 import type { WorkspaceStatus } from '@/entities/agent-event/model/types'
+import type { ConversationScope } from '@/entities/conversation/api/conversations'
 
 import { formatStatus } from './status'
 
 export function ConversationHeader({
   token,
   status,
+  scope,
   onTokenChange,
   onNewSession,
 }: {
   token: string
   status: WorkspaceStatus
+  scope: ConversationScope
   onTokenChange(token: string): void
   onNewSession(): void
 }) {
@@ -30,6 +33,11 @@ export function ConversationHeader({
           </Tag>
           <Button onClick={onNewSession}>New session</Button>
         </Flex>
+      </Flex>
+      <Flex gap={8} wrap aria-label="Target scope">
+        <Typography.Text>Environment: {scope.environment ?? 'Not selected'}</Typography.Text>
+        <Typography.Text>Clusters: {scope.cluster_ids.length ? scope.cluster_ids.join(', ') : 'All permitted'}</Typography.Text>
+        <Typography.Text>Namespaces: {scope.namespaces.length ? scope.namespaces.join(', ') : 'All permitted'}</Typography.Text>
       </Flex>
       <Input.Password
         aria-label="Short-lived bearer token"

@@ -10,6 +10,16 @@ export type WorkspaceStatus =
   | 'failed'
   | 'cancelled'
 
+export type WorkspaceConnectionStatus =
+  | 'idle'
+  | 'connecting'
+  | 'open'
+  | 'reconnecting'
+  | 'offline'
+  | 'terminal'
+  | 'auth-error'
+  | 'error'
+
 export type AgentEventPayload = {
   type: string
   [key: string]: unknown
@@ -59,4 +69,5 @@ export type WorkspaceState = {
   lastEventId: number | null
   error: string | null
   budget: Record<string, unknown> | null
+  connection: WorkspaceConnectionStatus
 }

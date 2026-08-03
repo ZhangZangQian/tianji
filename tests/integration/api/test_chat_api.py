@@ -39,7 +39,7 @@ from tianji_ops_agent.sessions.repository import (
 )
 from tianji_ops_agent.sessions.service import SessionService
 from tianji_ops_agent.skills.registry import SkillRegistry
-from tianji_ops_agent.storage.repositories import ClusterRecord
+from tianji_ops_agent.storage.repositories import ClusterRecord, _uuid
 
 NOW = datetime.now(UTC)
 JWT_KEY = "test-secret-with-at-least-32-bytes-long"
@@ -752,3 +752,42 @@ async def test_operation_lookup_enforces_scope_and_handles_missing_ids() -> None
     assert missing_run.status_code == 404
     assert insufficient.status_code == 403
     assert outsider.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_malformed_production_uuid_ids_are_safe_not_found_responses() -> None:
+    """Would fail if PostgreSQL UUID parsing escaped the API boundary as a 500."""
+    assert _uuid("00000000-0000-0000-0000-000000000001").version is None
+    with pytest.raises(ValueError):
+        _uuid("malformed-id")
+
+    repositories = _Repositories()
+    app = _app(repositories, _ChatRuntime(), actor=_actor())
+
+    async def malformed_conversation(_conversation_id: str) -> ConversationRecord:
+        raise ValueError("invalid input syntax for type uuid")
+
+    async def malformed_run(_run_id: str) -> AgentRunRecord:
+        raise ValueError("invalid input syntax for type uuid")
+
+    async def malformed_operation(_operation_id: str) -> OperationRecord:
+        raise ValueError("invalid input syntax for type uuid")
+
+    repositories.conversations.get = malformed_conversation  # type: ignore[method-assign]
+    repositories.runs.get = malformed_run  # type: ignore[method-assign]
+    repositories.operations.get = malformed_operation  # type: ignore[method-assign]
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        malformed_message = await client.post(
+            "/v1/conversations/malformed-id/messages", json={"text": "hello"}
+        )
+        malformed_stream = await client.get("/v1/runs/malformed-id/events")
+        malformed_cancel = await client.post("/v1/runs/malformed-id/cancel")
+        malformed_operation_response = await client.get("/v1/operations/malformed-id")
+
+    assert malformed_message.status_code == 404
+    assert malformed_stream.status_code == 404
+    assert malformed_cancel.status_code == 404
+    assert malformed_operation_response.status_code == 404

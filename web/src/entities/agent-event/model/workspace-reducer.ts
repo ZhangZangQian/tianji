@@ -2,6 +2,7 @@ import type {
   AgentEventPayload,
   WorkspaceActivity,
   WorkspaceApproval,
+  WorkspaceConnectionStatus,
   WorkspaceOperation,
   WorkspaceState,
   WorkspaceToolCall,
@@ -11,7 +12,7 @@ export type WorkspaceAction =
   | { type: 'conversation_creating' }
   | { type: 'message_submitted'; text: string }
   | { type: 'agent_event'; position: number; event: AgentEventPayload }
-  | { type: 'connection_changed'; status: 'connecting' | 'open' | 'reconnecting' | 'terminal' | 'auth-error' | 'error' }
+  | { type: 'connection_changed'; status: Exclude<WorkspaceConnectionStatus, 'idle'> }
   | { type: 'request_failed'; detail: string }
   | { type: 'approval_decided'; id: string; approved: boolean }
   | { type: 'cancelled' }
@@ -29,6 +30,7 @@ export function createInitialWorkspaceState(): WorkspaceState {
     lastEventId: null,
     error: null,
     budget: null,
+    connection: 'idle',
   }
 }
 
@@ -50,8 +52,12 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       ],
     }
   }
-  if (action.type === 'request_failed') return { ...state, status: 'failed', error: action.detail }
-  if (action.type === 'cancelled') return { ...state, status: 'cancelled', error: null }
+  if (action.type === 'request_failed') {
+    return { ...state, status: 'failed', error: action.detail, connection: 'error' }
+  }
+  if (action.type === 'cancelled') {
+    return { ...state, status: 'cancelled', error: null, connection: 'terminal' }
+  }
   if (action.type === 'approval_decided') {
     return {
       ...state,
@@ -63,10 +69,16 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
     }
   }
   if (action.type === 'connection_changed') {
-    if (action.status === 'reconnecting') return { ...state, status: 'reconnecting' }
-    if (action.status === 'auth-error') return { ...state, status: 'failed', error: 'Stream access was denied' }
-    if (action.status === 'error') return { ...state, status: 'failed', error: 'Run stream failed' }
-    return state
+    if (action.status === 'reconnecting' || action.status === 'offline') {
+      return { ...state, status: 'reconnecting', connection: action.status }
+    }
+    if (action.status === 'auth-error') {
+      return { ...state, status: 'failed', error: null, connection: action.status }
+    }
+    if (action.status === 'error') {
+      return { ...state, status: 'failed', error: 'Run stream failed', connection: action.status }
+    }
+    return { ...state, connection: action.status }
   }
   if (state.lastEventId !== null && action.position <= state.lastEventId) return state
   return applyAgentEvent(state, action.position, action.event)

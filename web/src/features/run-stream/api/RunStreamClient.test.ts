@@ -131,6 +131,36 @@ describe('RunStreamClient', () => {
     expect(states).toContain('auth-error')
   })
 
+  it('treats malformed event IDs as terminal protocol errors', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      streamResponse(['id: not-a-number\nevent: message_delta\ndata: {"type":"message_delta"}\n\n']),
+    )
+    const states: string[] = []
+    let resolveProtocolError: (() => void) | undefined
+    const protocolError = new Promise<void>((resolve) => {
+      resolveProtocolError = resolve
+    })
+    const client = new RunStreamClient({
+      fetchImpl: fetchMock,
+      sleep: async () => undefined,
+    })
+
+    client.subscribe({
+      runId: 'run-1',
+      token: 'secret-token',
+      onEvent: vi.fn(),
+      onState(state) {
+        states.push(state.status)
+        if (state.status === 'error') resolveProtocolError?.()
+      },
+    })
+    await protocolError
+    await Promise.resolve()
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(states.at(-1)).toBe('error')
+  })
+
   it('aborts the old stream when the selected run changes', async () => {
     const signals: AbortSignal[] = []
     const fetchMock = vi.fn().mockImplementation((_path: string, init: RequestInit) => {

@@ -7,6 +7,8 @@ import { queryClient } from '@/app/query-client'
 import { useAuthStore } from '@/features/auth-session/model/auth-store'
 
 import { WorkspacePage } from './WorkspacePage'
+import { ConnectionBanner } from './ui/ConnectionBanner'
+import { ConversationHeader } from './ui/ConversationHeader'
 import { RunContextRail } from './ui/RunContextRail'
 
 function jsonResponse(value: unknown, status = 200): Response {
@@ -101,13 +103,137 @@ describe('WorkspacePage', () => {
     expect(screen.getByLabelText(/message/i)).toHaveValue('Keep this draft')
   })
 
+  it('aborts the active stream before a hung cancellation request resolves', async () => {
+    const user = userEvent.setup()
+    let resolveCancel: ((response: Response) => void) | undefined
+    const streamSignals: AbortSignal[] = []
+    const fetchMock = vi.fn().mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/v1/conversations') {
+        return Promise.resolve(jsonResponse({ id: 'conversation-1', status: 'active' }, 201))
+      }
+      if (path === '/v1/conversations/conversation-1/messages') {
+        return Promise.resolve(
+          jsonResponse({ id: 'run-1', conversation_id: 'conversation-1', status: 'queued' }, 202),
+        )
+      }
+      if (path === '/v1/runs/run-1/events') {
+        const signal = init?.signal as AbortSignal
+        streamSignals.push(signal)
+        return new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+        })
+      }
+      if (path === '/v1/runs/run-1/cancel') {
+        return new Promise<Response>((resolve) => {
+          resolveCancel = resolve
+        })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderWorkspace()
+
+    await user.type(screen.getByLabelText(/short-lived bearer token/i), 'secret-token')
+    await user.type(screen.getByLabelText(/message/i), 'Cancel this run')
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    await vi.waitFor(() => expect(streamSignals).toHaveLength(1))
+    await user.click(screen.getByRole('button', { name: 'Cancel Run' }))
+
+    expect(streamSignals[0]?.aborted).toBe(true)
+    expect(screen.getByRole('button', { name: /cancel run/i })).toBeDisabled()
+    resolveCancel?.(jsonResponse({ id: 'run-1', conversation_id: 'conversation-1', status: 'cancelled' }))
+    await vi.waitFor(() => expect(screen.getByText('Cancelled')).toBeInTheDocument())
+  })
+
+  it('aborts the active stream when the workspace unmounts', async () => {
+    const user = userEvent.setup()
+    const streamSignals: AbortSignal[] = []
+    const fetchMock = vi.fn().mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/v1/conversations') {
+        return Promise.resolve(jsonResponse({ id: 'conversation-1', status: 'active' }, 201))
+      }
+      if (path === '/v1/conversations/conversation-1/messages') {
+        return Promise.resolve(
+          jsonResponse({ id: 'run-1', conversation_id: 'conversation-1', status: 'queued' }, 202),
+        )
+      }
+      if (path === '/v1/runs/run-1/events') {
+        const signal = init?.signal as AbortSignal
+        streamSignals.push(signal)
+        return new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+        })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const rendered = renderWorkspace()
+
+    await user.type(screen.getByLabelText(/short-lived bearer token/i), 'secret-token')
+    await user.type(screen.getByLabelText(/message/i), 'Unmount this run')
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    await vi.waitFor(() => expect(streamSignals).toHaveLength(1))
+
+    rendered.unmount()
+    expect(streamSignals[0]?.aborted).toBe(true)
+  })
+
   it('moves the context rail into a drawer on compact layouts', async () => {
     const user = userEvent.setup()
-    render(<RunContextRail state={{ status: 'queued', evidence: [], approvals: [] }} compact />)
+    render(<RunContextRail state={{ status: 'queued', evidence: [], approvals: [], activities: [] }} compact />)
 
     await user.click(screen.getByRole('button', { name: 'Run details' }))
 
     expect(await screen.findByRole('dialog', { name: 'Run details' })).toBeInTheDocument()
     expect(screen.getByText('Queued')).toBeInTheDocument()
+  })
+
+  it('presents Run phases, collected activity, and budget context on desktop', () => {
+    render(
+      <RunContextRail
+        compact={false}
+        state={{
+          status: 'streaming',
+          evidence: [],
+          approvals: [],
+          activities: [{ id: 'event-1', label: 'phase changed', detail: 'Investigating payments' }],
+          budget: { model_turns: 2, elapsed_seconds: 1.5 },
+        }}
+      />,
+    )
+
+    expect(screen.getByText('Phase timeline')).toBeInTheDocument()
+    expect(screen.getByText('Phase Changed')).toBeInTheDocument()
+    expect(screen.getByText('Investigating payments')).toBeInTheDocument()
+    expect(screen.getByText('Budget and elapsed')).toBeInTheDocument()
+    expect(screen.getByText('2 model turns')).toBeInTheDocument()
+    expect(screen.getByText('1.5s elapsed')).toBeInTheDocument()
+  })
+
+  it('shows the selected environment and scope in the conversation header', () => {
+    render(
+      <ConversationHeader
+        token=""
+        status="idle"
+        scope={{ environment: 'prod', cluster_ids: ['cluster-a'], namespaces: ['payments'] }}
+        onTokenChange={vi.fn()}
+        onNewSession={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByText('Environment: prod')).toBeInTheDocument()
+    expect(screen.getByText('Clusters: cluster-a')).toBeInTheDocument()
+    expect(screen.getByText('Namespaces: payments')).toBeInTheDocument()
+  })
+
+  it('presents terminal, authorization, and offline stream states', () => {
+    const rendered = render(<ConnectionBanner status="completed" error={null} connection="terminal" />)
+    expect(screen.getByText('Run stream ended.')).toBeInTheDocument()
+
+    rendered.rerender(<ConnectionBanner status="failed" error={null} connection="auth-error" />)
+    expect(screen.getByText('Stream access was denied.')).toBeInTheDocument()
+
+    rendered.rerender(<ConnectionBanner status="reconnecting" error={null} connection="offline" />)
+    expect(screen.getByText('You are offline. Reconnecting when available.')).toBeInTheDocument()
   })
 })

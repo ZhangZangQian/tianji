@@ -11,7 +11,7 @@ export type RunStreamEvent = {
 }
 
 export type RunStreamState = {
-  status: 'connecting' | 'open' | 'reconnecting' | 'terminal' | 'auth-error' | 'error'
+  status: 'connecting' | 'open' | 'reconnecting' | 'offline' | 'terminal' | 'auth-error' | 'error'
   detail?: string
 }
 
@@ -92,9 +92,15 @@ export class RunStreamClient {
         let receivedData = false
         while (!signal.aborted) {
           const { done, value } = await reader.read()
-          const parsed = done
-            ? parser.finish()
-            : parser.push(decoder.decode(value, { stream: true }))
+          let parsed
+          try {
+            parsed = done
+              ? parser.finish()
+              : parser.push(decoder.decode(value, { stream: true }))
+          } catch {
+            subscription.onState?.({ status: 'error', detail: 'Stream returned malformed data' })
+            return
+          }
           for (const event of parsed) {
             receivedData = true
             attempt = 0
@@ -122,7 +128,7 @@ export class RunStreamClient {
       }
       const delay = retryDelay(attempt, this.random())
       attempt += 1
-      subscription.onState?.({ status: 'reconnecting' })
+      subscription.onState?.({ status: isOffline() ? 'offline' : 'reconnecting' })
       try {
         await this.sleep(delay, signal)
       } catch (error) {
@@ -132,6 +138,10 @@ export class RunStreamClient {
       }
     }
   }
+}
+
+function isOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false
 }
 
 function validateInitialEventId(value: number | undefined): number | null {

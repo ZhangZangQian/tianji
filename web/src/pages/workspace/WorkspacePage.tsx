@@ -10,6 +10,7 @@ import { useCreateConversation } from '@/features/create-conversation/api/useCre
 import { RunStreamClient } from '@/features/run-stream/api/RunStreamClient'
 import { useSendMessage } from '@/features/send-message/api/useSendMessage'
 import { ApiError } from '@/shared/api/ApiError'
+import type { ConversationScope } from '@/entities/conversation/api/conversations'
 
 import { ConnectionBanner } from './ui/ConnectionBanner'
 import { ConversationHeader } from './ui/ConversationHeader'
@@ -18,6 +19,8 @@ import { MessageTimeline } from './ui/MessageTimeline'
 import { RunContextRail } from './ui/RunContextRail'
 import { ToolCallCard } from './ui/ToolCallCard'
 
+const DEFAULT_SCOPE: ConversationScope = { environment: null, cluster_ids: [], namespaces: [] }
+
 export function WorkspacePage() {
   const token = useAuthStore((state) => state.token) ?? ''
   const setToken = useAuthStore((state) => state.setToken)
@@ -25,6 +28,7 @@ export function WorkspacePage() {
   const [draft, setDraft] = useState('')
   const [conversationId, setConversationId] = useState<string | null>(null)
   const [runId, setRunId] = useState<string | null>(null)
+  const [scope, setScope] = useState<ConversationScope>(DEFAULT_SCOPE)
   const createConversation = useCreateConversation()
   const sendMessage = useSendMessage()
   const cancelRun = useCancelRun()
@@ -57,6 +61,7 @@ export function WorkspacePage() {
         const created = await createConversation.mutateAsync()
         currentConversation = created.id
         setConversationId(created.id)
+        setScope(created.scope ?? DEFAULT_SCOPE)
       }
       const run = await sendMessage.mutateAsync({ conversationId: currentConversation, text })
       dispatch({ type: 'message_submitted', text })
@@ -69,10 +74,11 @@ export function WorkspacePage() {
 
   const cancel = async () => {
     if (!runId) return
+    const selectedRunId = runId
+    setRunId(null)
+    dispatch({ type: 'cancelled' })
     try {
-      await cancelRun.mutateAsync(runId)
-      setRunId(null)
-      dispatch({ type: 'cancelled' })
+      await cancelRun.mutateAsync(selectedRunId)
     } catch (error) {
       dispatch({ type: 'request_failed', detail: safeErrorDetail(error) })
     }
@@ -87,14 +93,15 @@ export function WorkspacePage() {
     setConversationId(null)
     setRunId(null)
     setDraft('')
+    setScope(DEFAULT_SCOPE)
     dispatch({ type: 'reset' })
   }
 
   return (
     <section aria-labelledby="workspace-title">
       <Flex vertical gap={16}>
-        <ConversationHeader token={token} status={state.status} onTokenChange={setToken} onNewSession={reset} />
-        <ConnectionBanner status={state.status} error={state.error} />
+        <ConversationHeader token={token} status={state.status} scope={scope} onTokenChange={setToken} onNewSession={reset} />
+        <ConnectionBanner status={state.status} error={state.error} connection={state.connection} />
         <Flex gap={16} align="flex-start" wrap={compactRail}>
           <Card style={{ flex: '1 1 520px', minWidth: 0 }}>
             <Flex vertical gap={16}>

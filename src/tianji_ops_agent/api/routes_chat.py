@@ -218,7 +218,7 @@ async def get_operation(
     services = _services(request)
     try:
         operation = await services.sessions.repositories.operations.get(operation_id)
-    except (KeyError, LookupError) as exc:
+    except (KeyError, LookupError, ValueError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Operation not found") from exc
     await _run_for_actor(services, operation.run_id, actor)
     return _operation_response(operation)
@@ -239,7 +239,7 @@ async def _conversation_for_actor(
 ) -> ConversationRecord:
     try:
         conversation = await services.sessions.repositories.conversations.get(conversation_id)
-    except (KeyError, LookupError) as exc:
+    except (KeyError, LookupError, ValueError) as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found"
         ) from exc
@@ -260,7 +260,7 @@ async def _run_for_actor(
 ) -> AgentRunRecord:
     try:
         run = await services.sessions.repositories.runs.get(run_id)
-    except (KeyError, LookupError) as exc:
+    except (KeyError, LookupError, ValueError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
     await _conversation_for_actor(services, run.conversation_id, actor)
     return run

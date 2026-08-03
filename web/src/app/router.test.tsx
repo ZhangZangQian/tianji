@@ -1,8 +1,10 @@
 import { render, screen } from '@testing-library/react'
+import { http, HttpResponse } from 'msw'
 import { afterEach, describe, expect, it } from 'vitest'
 import { RouterProvider } from 'react-router'
 
 import { useAuthStore } from '@/features/auth-session/model/auth-store'
+import { server } from '@/shared/test/server'
 
 import { AppProviders } from './providers'
 import { createWorkbenchRouter } from './router'
@@ -56,14 +58,17 @@ describe('workbench routes', () => {
     expect(screen.queryByRole('link', { name: /cluster catalog/i })).not.toBeInTheDocument()
   })
 
-  it('renders administrator catalog links when a token is present', async () => {
+  it('renders authenticated administrator catalog presentation when a token is present', async () => {
     useAuthStore.getState().setToken('opaque-token')
+    server.use(
+      http.get('/v1/admin/clusters', () => HttpResponse.json([])),
+      http.get('/v1/admin/models', () => HttpResponse.json([])),
+      http.get('/v1/admin/skills', () => HttpResponse.json([])),
+    )
     renderRoute('/admin')
 
     expect(await screen.findByRole('heading', { name: 'Administration' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /cluster catalog/i })).toHaveAttribute(
-      'href',
-      '/v1/admin/clusters',
-    )
+    expect(screen.getByText('Clusters')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /cluster catalog/i })).not.toBeInTheDocument()
   })
 })

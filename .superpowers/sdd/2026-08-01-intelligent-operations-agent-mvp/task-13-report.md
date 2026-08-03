@@ -154,3 +154,110 @@ exit 0
 Runtime task cancellation is intentionally process-local for the pilot, while the cancelled run state itself is persisted atomically for reconnecting clients.
 
 `npm audit` reports GHSA-qwww-vcr4-c8h2 against React Router 7.18.2. The advisory concerns RSC/server-action handling; this workbench is a client-only SPA and does not enable those paths. The binding design requires React Router 7, while the audit fix is React Router 8.3.0, so the selected version remains pinned and an upgrade should be scheduled when the approved architecture moves to Router 8 or a patched Router 7 release becomes available.
+
+## Task 13 fix round 2
+
+### Summary
+
+- Explicit Run cancellation now clears the selected Run before awaiting the cancellation mutation, immediately aborting the authenticated SSE subscription. A failed mutation leaves the Run safely deselected and surfaces the safe request error.
+- Conversation, Run/SSE, Run cancel, and Operation reads map PostgreSQL UUID parsing failures to 404 at the API boundary. The regression explicitly exercises the production `_uuid()` parser seam.
+- The Workspace now presents target environment/scope, a visible activity/phase timeline, budget and elapsed summary, and terminal/auth/offline connection states. The responsive Drawer behavior remains covered.
+- Administration loads administrator-authorized clusters, models, and Skills in-app through `apiRequest` and TanStack Query; no bearer token is persisted or included in a URL.
+- Invalid SSE event IDs now stop with a safe terminal protocol error; genuine transport/server failures retain reconnect behavior.
+
+### TDD evidence
+
+RED cycles observed before their matching implementation changes:
+
+```text
+npm --prefix web run test -- --run src/pages/workspace/WorkspacePage.test.tsx
+FAIL: expected active stream signal to be aborted before the hung cancellation request resolved; received false.
+
+uv run pytest tests/integration/api/test_chat_api.py -k malformed_production_uuid -vv
+FAILED: ValueError("invalid input syntax for type uuid") escaped the conversation API boundary.
+
+npm --prefix web run test -- --run src/features/run-stream/api/RunStreamClient.test.ts
+The malformed-ID regression retried indefinitely rather than reaching a terminal stream error; process was stopped after the expected terminal state did not arrive.
+
+npm --prefix web run test -- --run src/pages/admin/AdminPage.test.tsx
+FAILED: Unable to find catalog entry "Payments" because AdminPage only rendered plain API links.
+
+npm --prefix web run test -- --run src/pages/workspace/WorkspacePage.test.tsx
+FAILED: Unable to find "Phase timeline" in the desktop Run context rail.
+```
+
+GREEN results after each focused implementation cycle:
+
+```text
+WorkspacePage cancellation/unmount: 6 passed
+production malformed UUID API boundary: 1 passed
+RunStreamClient malformed-ID protocol handling: 7 passed
+AdminPage authenticated catalog: 1 passed
+Workspace context/activity/budget/connection presentation: 9 passed
+```
+
+### Final verification
+
+All commands were run from `/Users/zhangyong/code/5/tianji/.worktrees/intelligent-operations-agent-mvp` after a clean `npm ci`.
+
+```text
+npm --prefix web ci
+exit 0; 380 packages added and audit completed (the pre-existing React Router advisory remains noted above)
+
+npm --prefix web run typecheck
+exit 0
+
+npm --prefix web run lint
+exit 0
+
+npm --prefix web run test -- --run
+10 test files, 43 tests passed
+
+npm --prefix web run build
+exit 0
+
+uv run pytest tests/integration/api/test_chat_api.py tests/integration/api/test_sse.py tests/integration/api/test_workbench_assets.py -v
+30 passed in 0.75s
+
+uv run pytest -q
+602 passed, 3 skipped in 9.27s
+
+uv run mypy src
+Success: no issues found in 54 source files
+
+uv run ruff check .
+All checks passed!
+
+uv run python -m compileall -q src tests
+exit 0
+
+uv lock --check
+Resolved 94 packages in 3ms
+
+docker compose config -q
+exit 0
+
+git diff --check
+exit 0
+```
+
+### Self-review
+
+- Confirmed stream cleanup is triggered by immediate `runId` clearing on cancel and by the existing effect cleanup on unmount.
+- Confirmed the cancellation failure path keeps the Run deselected and renders only the safe `ApiError` detail.
+- Confirmed malformed conversation, run event, run cancel, and Operation IDs all map to 404 before PostgreSQL parser errors can escape.
+- Rechecked existing cross-tenant/cross-scope message, SSE, cancel, Operation lookup, missing-ID, and safe admin serialization coverage in the focused API suite.
+- Confirmed the bearer token remains memory-only: catalog requests use the API Authorization header, and no raw catalog links or token-bearing URLs remain.
+- Confirmed malformed SSE IDs and parser failures are terminal, while non-OK 5xx/network paths still use bounded reconnection.
+- Confirmed `.idea/`, `node_modules`, generated `dist`, and coverage outputs are not staged.
+
+### Files changed
+
+- Modified `src/tianji_ops_agent/api/routes_chat.py`
+- Modified `tests/integration/api/test_chat_api.py`
+- Modified Workspace state, SSE transport, conversation typing, header/banner/context rail, router test, and Administration page under `web/src/`
+- Added `web/src/pages/admin/AdminPage.test.tsx`
+
+### Concerns
+
+`npm ci` continues to report the existing React Router advisory documented above. No new implementation concern remains; runtime Run cancellation remains process-local by pilot design.
