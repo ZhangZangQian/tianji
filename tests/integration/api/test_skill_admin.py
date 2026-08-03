@@ -113,6 +113,21 @@ async def test_skill_administration_requires_admin_actor(tmp_path: Path) -> None
     assert response.status_code == 403
 
 
+async def test_skill_install_rejects_oversized_declared_body_before_service_invocation(tmp_path: Path) -> None:
+    """Would fail if a Content-Length archive cap buffered or invoked the installer first."""
+    app = _app(tmp_path, Actor(id="admin-1", organization_id="org-1", roles=frozenset({"admin"})))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.post(
+            "/v1/admin/skills/install",
+            content=b"x",
+            headers={"content-length": str(2 * 1024 * 1024 + 1)},
+        )
+
+    assert response.status_code == 413
+
+
 async def test_admin_install_enable_disable_and_upgrade_skill(tmp_path: Path) -> None:
     """Would fail if administrator endpoints did not preserve immutable versions and assignments."""
     app = _app(tmp_path, Actor(id="admin-1", organization_id="org-1", roles=frozenset({"admin"})))

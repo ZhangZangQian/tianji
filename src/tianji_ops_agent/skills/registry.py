@@ -6,6 +6,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 import yaml
 
@@ -129,6 +130,75 @@ class SkillRegistry:
                 pending.extend(entry.iterdir())
             except OSError as exc:
                 raise ValueError(f"Skill path cannot be inspected: {entry}") from exc
+
+
+class _InstalledSkill(Protocol):
+    organization_id: str
+    name: str
+    digest: str
+    content_root: str
+
+
+class _Assignment(Protocol):
+    organization_id: str
+    installed_skill_id: str
+    enabled: bool
+
+
+class _InstalledSkills(Protocol):
+    async def get(self, installed_skill_id: str) -> _InstalledSkill: ...
+
+
+class _Assignments(Protocol):
+    async def for_profile(self, organization_id: str, agent_profile: str) -> tuple[_Assignment, ...]: ...
+
+
+class SkillRepositoryReader(Protocol):
+    @property
+    def installed_skills(self) -> _InstalledSkills: ...
+
+    @property
+    def skill_assignments(self) -> _Assignments: ...
+
+
+class RepositorySkillResolver:
+    """Resolve trusted and immutable persisted Skill roots for one tenant/profile."""
+
+    def __init__(
+        self,
+        *,
+        trusted_registry: SkillRegistry,
+        installed_root: str | Path,
+        repositories: SkillRepositoryReader,
+    ) -> None:
+        self._trusted_registry = trusted_registry
+        self._installed_root = Path(installed_root).resolve()
+        self._repositories = repositories
+
+    async def enabled_roots(self, org_id: str, profile: str) -> list[Path]:
+        roots = self._trusted_registry.enabled_roots(org_id, profile)
+        assignments = await self._repositories.skill_assignments.for_profile(org_id, profile)
+        for assignment in assignments:
+            if not assignment.enabled or assignment.organization_id != org_id:
+                continue
+            installed = await self._repositories.installed_skills.get(assignment.installed_skill_id)
+            if installed.organization_id != org_id:
+                raise ValueError("installed Skill organization does not match assignment")
+            expected = self._installed_root / org_id / installed.name / installed.digest
+            try:
+                resolved_expected = expected.resolve(strict=True)
+                resolved_content = Path(installed.content_root).resolve(strict=True)
+            except OSError as exc:
+                raise ValueError("installed Skill content root cannot be resolved") from exc
+            if resolved_expected != resolved_content or not resolved_content.is_relative_to(
+                self._installed_root
+            ):
+                raise ValueError("installed Skill content root does not match immutable path")
+            metadata = SkillRegistry(resolved_content.parent).load(resolved_content)
+            if metadata.name != installed.name:
+                raise ValueError("installed Skill metadata does not match stored name")
+            roots.append(resolved_content)
+        return roots
 
 
 def _parse_frontmatter(document: str) -> dict[str, object]:

@@ -49,7 +49,7 @@ from tianji_ops_agent.approvals.service import (
 from tianji_ops_agent.domain.models import Actor, Scope
 from tianji_ops_agent.domain.states import OperationSnapshot
 from tianji_ops_agent.evidence.redaction import Redactor
-from tianji_ops_agent.skills.registry import SkillRegistry
+from tianji_ops_agent.skills.registry import RepositorySkillResolver, SkillRegistry
 
 
 @dataclass(frozen=True)
@@ -118,7 +118,7 @@ class DeepAgentRuntime:
         self,
         *,
         model_gateway: ModelGateway,
-        skill_registry: SkillRegistry,
+        skill_registry: SkillRegistry | RepositorySkillResolver,
         tool_provider: ToolProvider,
         checkpointer: BaseCheckpointSaver[Any] | bool | None,
         workspace_factory: WorkspaceFactory | None = None,
@@ -143,7 +143,12 @@ class DeepAgentRuntime:
         evidence: list[object] = []
         yield RunStarted(run_id=context.run_id)
         try:
-            skill_roots = self._skill_registry.enabled_roots(context.org_id, context.agent_profile)
+            if isinstance(self._skill_registry, RepositorySkillResolver):
+                skill_roots = await self._skill_registry.enabled_roots(
+                    context.org_id, context.agent_profile
+                )
+            else:
+                skill_roots = self._skill_registry.enabled_roots(context.org_id, context.agent_profile)
             backend = self._workspace_factory(context)
             if backend is None and skill_roots:
                 backend = _skill_backend(skill_roots)

@@ -31,7 +31,11 @@ from tianji_ops_agent.incidents.service import (
     WebhookAuthenticator,
 )
 from tianji_ops_agent.sessions.service import SessionService
-from tianji_ops_agent.skills.registry import SkillRegistry
+from tianji_ops_agent.skills.registry import (
+    RepositorySkillResolver,
+    SkillRegistry,
+    SkillRepositoryReader,
+)
 from tianji_ops_agent.skills.service import SkillService
 from tianji_ops_agent.storage.postgres import PostgresDatabase
 from tianji_ops_agent.storage.repositories import PostgresRepositories, RepositoryBundle
@@ -59,7 +63,7 @@ class RuntimeCompositionFactory(Protocol):
         database: PostgresDatabase,
         repositories: PostgresRepositories,
         model_profiles: Mapping[str, ModelProfile],
-        skill_registry: SkillRegistry,
+        skill_registry: SkillRegistry | RepositorySkillResolver,
     ) -> RuntimeComposition: ...
 
 
@@ -184,7 +188,12 @@ async def _bind_production_services(
         raise RuntimeError(
             f"default model profile is not configured: {settings.default_model_profile}"
         )
-    skill_registry = SkillRegistry(settings.skills_root)
+    trusted_skill_registry = SkillRegistry(settings.skills_root)
+    skill_registry = RepositorySkillResolver(
+        trusted_registry=trusted_skill_registry,
+        installed_root=Path("data") / "skills",
+        repositories=cast(SkillRepositoryReader, repositories),
+    )
     composition = await factory.build(
         settings=settings,
         database=database,
@@ -204,7 +213,7 @@ async def _bind_production_services(
     app.state.admin_route_services = AdminRouteServices(
         repositories=repositories,
         model_profiles=dict(model_profiles),
-        skill_registry=skill_registry,
+        skill_registry=trusted_skill_registry,
         skill_service=SkillService(data_root=Path("data"), repositories=repositories),
     )
     app.state.approval_route_services = ApprovalRouteServices(

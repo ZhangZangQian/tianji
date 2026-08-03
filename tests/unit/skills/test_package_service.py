@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from tianji_ops_agent.domain.models import Actor, AuditEvent
-from tianji_ops_agent.skills.service import InvalidSkillPackage, SkillService
+from tianji_ops_agent.skills.service import InvalidSkillPackage, SkillService, _content_digest
 from tianji_ops_agent.storage.repositories import InstalledSkillRecord, SkillAssignmentRecord
 
 
@@ -163,6 +163,43 @@ async def test_install_rejects_special_entries_multiple_roots_and_unknown_tools(
     )
     with pytest.raises(InvalidSkillPackage, match="unregistered tools"):
         await skill_service.install_zip(org_id="org-1", archive=unknown_tool, actor=admin_actor)
+
+
+async def test_install_rejects_case_and_unicode_normalized_path_collisions(
+    skill_service: SkillService, admin_actor: Actor
+) -> None:
+    """Would fail if archive members collided on case-insensitive or Unicode-normalizing filesystems."""
+    case_collision = zip_bytes(
+        {
+            "safe/SKILL.md": b"---\nname: safe\ndescription: Use when safe.\n---\n",
+            "SAFE/readme.md": b"collision",
+        }
+    )
+    with pytest.raises(InvalidSkillPackage, match="duplicate"):
+        await skill_service.install_zip(org_id="org-1", archive=case_collision, actor=admin_actor)
+
+    unicode_collision = zip_bytes(
+        {
+            "safe/SKILL.md": b"---\nname: safe\ndescription: Use when safe.\n---\n",
+            "safe/café.txt": b"one",
+            "safe/cafe\u0301.txt": b"two",
+        }
+    )
+    with pytest.raises(InvalidSkillPackage, match="duplicate"):
+        await skill_service.install_zip(org_id="org-1", archive=unicode_collision, actor=admin_actor)
+
+
+def test_content_digest_separates_file_content_from_following_entry_frame(tmp_path: Path) -> None:
+    """Would fail if a file body could absorb the next entry's old unlength-prefixed frame."""
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    (first / "a").write_bytes(b"X\x00\x00\x00\x01bFY")
+    (second / "a").write_bytes(b"X")
+    (second / "b").write_bytes(b"Y")
+
+    assert _content_digest(first) != _content_digest(second)
 
 
 async def test_install_rolls_back_new_content_when_persistence_fails(

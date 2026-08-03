@@ -8,6 +8,7 @@ import re
 import shutil
 import stat
 import tempfile
+import unicodedata
 import zipfile
 from collections.abc import Iterable
 from contextlib import suppress
@@ -290,14 +291,22 @@ def _validated_members(archive: bytes) -> tuple[zipfile.ZipInfo, ...]:
         raise InvalidSkillPackage("archive is empty")
     if len(members) > MAX_ARCHIVE_ENTRIES:
         raise InvalidSkillPackage("archive has too many entries")
-    paths: set[PurePosixPath] = set()
+    paths: dict[PurePosixPath, zipfile.ZipInfo] = {}
+    canonical_prefixes: dict[PurePosixPath, PurePosixPath] = {}
     total_compressed = 0
     total_uncompressed = 0
     for info in members:
         path = _safe_member_path(info)
-        if path in paths:
+        canonical = _canonical_member_path(path)
+        if canonical in paths:
             raise InvalidSkillPackage("duplicate archive path")
-        paths.add(path)
+        for depth in range(1, len(path.parts) + 1):
+            raw_prefix = PurePosixPath(*path.parts[:depth])
+            canonical_prefix = _canonical_member_path(raw_prefix)
+            existing_prefix = canonical_prefixes.setdefault(canonical_prefix, raw_prefix)
+            if existing_prefix != raw_prefix:
+                raise InvalidSkillPackage("duplicate archive path")
+        paths[canonical] = info
         total_compressed += info.compress_size
         total_uncompressed += info.file_size
         if total_uncompressed > MAX_UNCOMPRESSED_BYTES:
@@ -313,7 +322,7 @@ def _validated_members(archive: bytes) -> tuple[zipfile.ZipInfo, ...]:
     for path in paths:
         if any(parent in paths and parent != path for parent in path.parents):
             parent = next(parent for parent in path.parents if parent in paths)
-            parent_entry = next(info for info in members if _safe_member_path(info) == parent)
+            parent_entry = paths[parent]
             if not parent_entry.is_dir():
                 raise InvalidSkillPackage("colliding archive paths")
     _skill_top_level(members)
@@ -337,6 +346,10 @@ def _safe_member_path(info: zipfile.ZipInfo) -> PurePosixPath:
     return path
 
 
+def _canonical_member_path(path: PurePosixPath) -> PurePosixPath:
+    return PurePosixPath(*(unicodedata.normalize("NFC", part).casefold() for part in path.parts))
+
+
 def _skill_top_level(members: Iterable[zipfile.ZipInfo]) -> str:
     paths = tuple(_safe_member_path(member) for member in members)
     top_levels = {path.parts[0] for path in paths}
@@ -355,12 +368,15 @@ def _extract_members(archive: bytes, members: Iterable[zipfile.ZipInfo], destina
             target = destination / relative
             if not target.is_relative_to(destination):
                 raise InvalidSkillPackage("unsafe archive path")
-            if info.is_dir():
-                target.mkdir(parents=True, exist_ok=True)
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with source.open(info) as input_file, target.open("xb") as output_file:
-                shutil.copyfileobj(input_file, output_file)
+            try:
+                if info.is_dir():
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with source.open(info) as input_file, target.open("xb") as output_file:
+                    shutil.copyfileobj(input_file, output_file)
+            except (FileExistsError, IsADirectoryError, NotADirectoryError, OSError) as exc:
+                raise InvalidSkillPackage("archive extraction path collision") from exc
 
 
 def _content_digest(skill_directory: Path) -> str:
@@ -371,11 +387,13 @@ def _content_digest(skill_directory: Path) -> str:
         digest.update(relative)
         if path.is_file():
             digest.update(b"F")
+            digest.update(path.stat().st_size.to_bytes(8, "big"))
             with path.open("rb") as content:
                 for chunk in iter(lambda: content.read(64 * 1024), b""):
                     digest.update(chunk)
         else:
             digest.update(b"D")
+            digest.update((0).to_bytes(8, "big"))
     return digest.hexdigest()
 
 

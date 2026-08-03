@@ -11,7 +11,12 @@ from tianji_ops_agent.agent.model_gateway import ModelProfile
 from tianji_ops_agent.api.dependencies import require_admin
 from tianji_ops_agent.domain.models import Actor
 from tianji_ops_agent.skills.registry import SkillRegistry
-from tianji_ops_agent.skills.service import InvalidSkillPackage, SkillService, UnknownSkillVersion
+from tianji_ops_agent.skills.service import (
+    MAX_ARCHIVE_BYTES,
+    InvalidSkillPackage,
+    SkillService,
+    UnknownSkillVersion,
+)
 from tianji_ops_agent.storage.repositories import ClusterRecord, SkillAssignmentRecord
 
 
@@ -97,7 +102,7 @@ async def install_skill(
     try:
         installed = await service.install_zip(
             org_id=actor.organization_id,
-            archive=await request.body(),
+            archive=await _read_archive(request),
             actor=actor,
         )
     except InvalidSkillPackage as exc:
@@ -145,7 +150,7 @@ async def upgrade_skill(
         assignment = await service.upgrade(
             org_id=actor.organization_id,
             name=name,
-            archive=await request.body(),
+            archive=await _read_archive(request),
             profile=profile,
             actor=actor,
         )
@@ -174,6 +179,36 @@ def _skill_service(request: Request) -> SkillService:
             detail="Skill administration unavailable",
         )
     return service
+
+
+async def _read_archive(request: Request) -> bytes:
+    raw_length = request.headers.get("content-length")
+    if raw_length is not None:
+        try:
+            declared_length = int(raw_length)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid Content-Length") from exc
+        if declared_length < 0:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid Content-Length")
+        if declared_length > MAX_ARCHIVE_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail="Skill archive exceeds 2 MiB",
+            )
+    chunks: list[bytes] = []
+    size = 0
+    try:
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > MAX_ARCHIVE_BYTES:
+                raise HTTPException(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    detail="Skill archive exceeds 2 MiB",
+                )
+            chunks.append(chunk)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid request body") from exc
+    return b"".join(chunks)
 
 
 async def _set_skill_enabled(
