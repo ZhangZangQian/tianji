@@ -70,3 +70,7 @@ class ToolRegistry:
 
     def specs(self) -> tuple[ToolSpec, ...]:
         return tuple(tool.spec for tool in self._tools.values())
+
+    def names(self) -> tuple[str, ...]:
+        """Return the Agent-visible tool names for Skill package validation."""
+        return tuple(self._tools)

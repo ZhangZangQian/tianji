@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +17,13 @@ class SkillMetadata:
     name: str
     description: str
     path: Path
+    referenced_tools: frozenset[str]
+    required_evidence: frozenset[str]
+    stopping_conditions: tuple[str, ...]
+    trigger_conditions: tuple[str, ...]
+    non_trigger_conditions: tuple[str, ...]
+    final_report_fields: tuple[str, ...]
+    prohibited_assumptions: tuple[str, ...]
 
 
 class SkillRegistry:
@@ -61,7 +69,21 @@ class SkillRegistry:
             or not description.strip()
         ):
             raise ValueError("SKILL.md frontmatter must contain name and description")
-        return SkillMetadata(name=name.strip(), description=description.strip(), path=skill_path)
+        tools = _string_collection(metadata, "tools")
+        evidence = _string_collection(metadata, "required_evidence")
+        stopping_conditions = _string_collection(metadata, "stopping_conditions")
+        return SkillMetadata(
+            name=name.strip(),
+            description=description.strip(),
+            path=skill_path,
+            referenced_tools=frozenset(tools),
+            required_evidence=frozenset(evidence),
+            stopping_conditions=tuple(stopping_conditions),
+            trigger_conditions=_string_collection(metadata, "trigger_conditions"),
+            non_trigger_conditions=_string_collection(metadata, "non_trigger_conditions"),
+            final_report_fields=_string_collection(metadata, "final_report_fields"),
+            prohibited_assumptions=_string_collection(metadata, "prohibited_assumptions"),
+        )
 
     def enabled_roots(self, org_id: str, profile: str) -> list[Path]:
         """Return validated Skill collection roots enabled for an organization/profile."""
@@ -121,3 +143,17 @@ def _parse_frontmatter(document: str) -> dict[str, object]:
         return {}
     loaded = yaml.safe_load("\n".join(lines[1:closing_index]))
     return loaded if isinstance(loaded, dict) else {}
+
+
+def _string_collection(metadata: Mapping[str, object], field: str) -> tuple[str, ...]:
+    """Validate optional manifest collections before package installation trusts them."""
+    value = metadata.get(field)
+    if value is None:
+        return ()
+    if not isinstance(value, list) or any(not isinstance(item, str) or not item.strip() for item in value):
+        raise ValueError(f"SKILL.md frontmatter field {field} must be a list of non-empty strings")
+    if field in {"tools", "required_evidence"} and any(
+        re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", item.strip()) is None for item in value
+    ):
+        raise ValueError(f"SKILL.md frontmatter field {field} contains an unsafe identifier")
+    return tuple(item.strip() for item in value)

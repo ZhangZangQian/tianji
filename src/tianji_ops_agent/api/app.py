@@ -32,6 +32,7 @@ from tianji_ops_agent.incidents.service import (
 )
 from tianji_ops_agent.sessions.service import SessionService
 from tianji_ops_agent.skills.registry import SkillRegistry
+from tianji_ops_agent.skills.service import SkillService
 from tianji_ops_agent.storage.postgres import PostgresDatabase
 from tianji_ops_agent.storage.repositories import PostgresRepositories, RepositoryBundle
 
@@ -204,6 +205,7 @@ async def _bind_production_services(
         repositories=repositories,
         model_profiles=dict(model_profiles),
         skill_registry=skill_registry,
+        skill_service=SkillService(data_root=Path("data"), repositories=repositories),
     )
     app.state.approval_route_services = ApprovalRouteServices(
         approvals=composition.approvals,

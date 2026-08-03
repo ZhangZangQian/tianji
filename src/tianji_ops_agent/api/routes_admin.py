@@ -11,7 +11,8 @@ from tianji_ops_agent.agent.model_gateway import ModelProfile
 from tianji_ops_agent.api.dependencies import require_admin
 from tianji_ops_agent.domain.models import Actor
 from tianji_ops_agent.skills.registry import SkillRegistry
-from tianji_ops_agent.storage.repositories import ClusterRecord
+from tianji_ops_agent.skills.service import InvalidSkillPackage, SkillService, UnknownSkillVersion
+from tianji_ops_agent.storage.repositories import ClusterRecord, SkillAssignmentRecord
 
 
 class _ClusterCatalog(Protocol):
@@ -28,6 +29,7 @@ class AdminRouteServices:
     repositories: _AdminRepositories
     model_profiles: dict[str, ModelProfile]
     skill_registry: SkillRegistry
+    skill_service: SkillService | None = None
 
 
 router = APIRouter(prefix="/v1/admin", tags=["admin"])
@@ -85,6 +87,75 @@ async def list_skills(
     ]
 
 
+@router.post("/skills/install", status_code=status.HTTP_201_CREATED)
+async def install_skill(
+    request: Request,
+    actor: Annotated[Actor, Depends(require_admin)],
+) -> dict[str, str]:
+    """Install one ZIP sent as an administrator-authenticated request body."""
+    service = _skill_service(request)
+    try:
+        installed = await service.install_zip(
+            org_id=actor.organization_id,
+            archive=await request.body(),
+            actor=actor,
+        )
+    except InvalidSkillPackage as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return {"name": installed.name, "digest": installed.digest, "version": installed.version}
+
+
+@router.post("/skills/{name}/{digest}/enable")
+async def enable_skill(
+    request: Request,
+    name: str,
+    digest: str,
+    profile: str,
+    actor: Annotated[Actor, Depends(require_admin)],
+) -> dict[str, object]:
+    assignment = await _set_skill_enabled(
+        request, actor=actor, name=name, digest=digest, profile=profile, enabled=True
+    )
+    return _assignment_response(assignment)
+
+
+@router.post("/skills/{name}/{digest}/disable")
+async def disable_skill(
+    request: Request,
+    name: str,
+    digest: str,
+    profile: str,
+    actor: Annotated[Actor, Depends(require_admin)],
+) -> dict[str, object]:
+    assignment = await _set_skill_enabled(
+        request, actor=actor, name=name, digest=digest, profile=profile, enabled=False
+    )
+    return _assignment_response(assignment)
+
+
+@router.post("/skills/{name}/upgrade")
+async def upgrade_skill(
+    request: Request,
+    name: str,
+    profile: str,
+    actor: Annotated[Actor, Depends(require_admin)],
+) -> dict[str, object]:
+    service = _skill_service(request)
+    try:
+        assignment = await service.upgrade(
+            org_id=actor.organization_id,
+            name=name,
+            archive=await request.body(),
+            profile=profile,
+            actor=actor,
+        )
+    except InvalidSkillPackage as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except UnknownSkillVersion as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return _assignment_response(assignment)
+
+
 def _services(request: Request) -> AdminRouteServices:
     services = getattr(request.app.state, "admin_route_services", None)
     if not isinstance(services, AdminRouteServices):
@@ -93,3 +164,54 @@ def _services(request: Request) -> AdminRouteServices:
             detail="Admin service unavailable",
         )
     return services
+
+
+def _skill_service(request: Request) -> SkillService:
+    service = _services(request).skill_service
+    if service is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Skill administration unavailable",
+        )
+    return service
+
+
+async def _set_skill_enabled(
+    request: Request,
+    *,
+    actor: Actor,
+    name: str,
+    digest: str,
+    profile: str,
+    enabled: bool,
+) -> SkillAssignmentRecord:
+    service = _skill_service(request)
+    try:
+        if enabled:
+            return await service.enable(
+                org_id=actor.organization_id,
+                name=name,
+                digest=digest,
+                profile=profile,
+                actor=actor,
+            )
+        return await service.disable(
+            org_id=actor.organization_id,
+            name=name,
+            digest=digest,
+            profile=profile,
+            actor=actor,
+        )
+    except InvalidSkillPackage as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except UnknownSkillVersion as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+def _assignment_response(assignment: SkillAssignmentRecord) -> dict[str, object]:
+    return {
+        "id": assignment.id,
+        "installed_skill_id": assignment.installed_skill_id,
+        "profile": assignment.agent_profile,
+        "enabled": assignment.enabled,
+    }
