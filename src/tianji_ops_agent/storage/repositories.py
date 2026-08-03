@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from typing import Protocol, cast
 from uuid import UUID, uuid4
 
+from psycopg.errors import UniqueViolation
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 
@@ -77,6 +78,10 @@ _APPROVAL_SELECT = """
     JOIN approval_resume_generations AS generation
       ON generation.id = approval.generation_id
 """
+
+
+class InstalledSkillDigestConflict(RuntimeError):
+    """A concurrent transaction already persisted the same immutable Skill digest."""
 
 
 def _now() -> datetime:
@@ -787,6 +792,8 @@ class RepositoryBundle(Protocol):
     application_events: ApplicationEventRepository
     tool_calls: ToolCallRepository
     audit: AuditRepository
+
+    async def transaction_lock(self, key: str) -> None: ...
 
     def transaction(self) -> AbstractAsyncContextManager[RepositoryBundle]: ...
 
@@ -1526,25 +1533,32 @@ class _ApprovalGenerationRepository(_PostgresRepository):
 
 class _InstalledSkillRepository(_PostgresRepository):
     async def add(self, skill: InstalledSkillRecord) -> None:
-        await self._execute(
-            """
-            INSERT INTO installed_skills
-                (id, organization_id, name, version, digest, metadata, content_root,
-                 created_at, updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-            """,
-            (
-                _uuid(skill.id),
-                _uuid(skill.organization_id),
-                skill.name,
-                skill.version,
-                skill.digest,
-                _jsonb(skill.metadata),
-                skill.content_root,
-                skill.created_at,
-                skill.updated_at,
-            ),
-        )
+        try:
+            await self._execute(
+                """
+                INSERT INTO installed_skills
+                    (id, organization_id, name, version, digest, metadata, content_root,
+                     created_at, updated_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    _uuid(skill.id),
+                    _uuid(skill.organization_id),
+                    skill.name,
+                    skill.version,
+                    skill.digest,
+                    _jsonb(skill.metadata),
+                    skill.content_root,
+                    skill.created_at,
+                    skill.updated_at,
+                ),
+            )
+        except UniqueViolation as exc:
+            if exc.diag.constraint_name == "installed_skills_organization_id_name_digest_key":
+                raise InstalledSkillDigestConflict(
+                    f"installed Skill digest already exists: {skill.name}/{skill.digest}"
+                ) from exc
+            raise
 
     async def get(self, installed_skill_id: str) -> InstalledSkillRecord:
         row = await self._fetch_one(
@@ -2049,6 +2063,15 @@ class PostgresRepositories:
         )
         self.tool_calls: ToolCallRepository = _ToolCallRepository(database, connection)
         self.audit: AuditRepository = _AuditRepository(database, connection)
+
+    async def transaction_lock(self, key: str) -> None:
+        """Serialize a repository invariant for the lifetime of the current transaction."""
+        if self._connection is None:
+            raise RuntimeError("transaction lock requires an active repository transaction")
+        await self._connection.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            (key,),
+        )
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[PostgresRepositories]:

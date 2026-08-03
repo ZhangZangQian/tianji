@@ -10,8 +10,9 @@ import stat
 import tempfile
 import unicodedata
 import zipfile
-from collections.abc import Iterable
-from contextlib import AbstractAsyncContextManager, suppress
+from collections.abc import Iterable, Iterator
+from contextlib import AbstractAsyncContextManager, contextmanager, suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path, PurePosixPath
@@ -19,12 +20,17 @@ from typing import Protocol
 
 from tianji_ops_agent.domain.models import Actor, AuditEvent, Scope, ToolCall, ToolResult
 from tianji_ops_agent.skills.registry import SkillMetadata, SkillRegistry
-from tianji_ops_agent.storage.repositories import InstalledSkillRecord, SkillAssignmentRecord
+from tianji_ops_agent.storage.repositories import (
+    InstalledSkillDigestConflict,
+    InstalledSkillRecord,
+    SkillAssignmentRecord,
+)
 
 MAX_ARCHIVE_BYTES = 2 * 1024 * 1024
 MAX_ARCHIVE_ENTRIES = 200
 MAX_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
 MAX_COMPRESSION_RATIO = 100
+_MAX_CONCURRENT_PERSISTENCE_ATTEMPTS = 2
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 _SKILL_NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _AGENT_TOOLS = frozenset(
@@ -74,7 +80,25 @@ class SkillRepositories(Protocol):
     @property
     def audit(self) -> _Audit: ...
 
+    async def transaction_lock(self, key: str) -> None: ...
+
     def transaction(self) -> AbstractAsyncContextManager[SkillRepositories]: ...
+
+
+@dataclass(frozen=True)
+class _PreparedSkillPackage:
+    """A fully validated, temporary immutable Skill tree ready for durable staging."""
+
+    directory: Path
+    record: InstalledSkillRecord
+    destination: Path
+
+
+@dataclass
+class _StagedContent:
+    """Track filesystem content this invocation can safely compensate after rollback."""
+
+    created_by_invocation: bool = False
 
 
 class SkillService:
@@ -89,49 +113,8 @@ class SkillService:
     ) -> InstalledSkillRecord:
         self._validate_actor(org_id, actor)
         self._validate_identifier(org_id, kind="organization")
-        members = _validated_members(archive)
-        with tempfile.TemporaryDirectory(prefix="skill-validate-") as temporary:
-            unpack_root = Path(temporary)
-            _extract_members(archive, members, unpack_root)
-            top_level = _skill_top_level(members)
-            skill_directory = unpack_root / top_level
-            try:
-                metadata = SkillRegistry(unpack_root).load(skill_directory)
-            except ValueError as exc:
-                raise InvalidSkillPackage(str(exc)) from exc
-            self._validate_metadata(metadata, expected_name=top_level)
-            digest = _content_digest(skill_directory)
-            destination = self._content_root(org_id, metadata.name, digest)
-            record = InstalledSkillRecord.new(
-                organization_id=org_id,
-                name=metadata.name,
-                version=digest,
-                digest=digest,
-                content_root=str(destination),
-                metadata={"description": metadata.description, "tools": sorted(metadata.referenced_tools)},
-            )
-            created_content = False
-            try:
-                async with self.repositories.transaction() as repositories:
-                    existing = await repositories.installed_skills.find_by_digest(
-                        org_id, metadata.name, digest
-                    )
-                    if existing is not None:
-                        await self._audit("install", actor, existing.digest, existing.digest, repositories)
-                        return existing
-                    created_content = _install_atomically(skill_directory, destination)
-                    await repositories.installed_skills.add(record)
-                    await self._audit("install", actor, None, record.digest, repositories)
-            except Exception:
-                concurrent = await self.repositories.installed_skills.find_by_digest(
-                    org_id, metadata.name, digest
-                )
-                if concurrent is not None:
-                    return concurrent
-                if created_content:
-                    _remove_if_empty_or_owned(destination, stop_at=self._data_root)
-                raise
-        return record
+        with self._prepare_package(org_id=org_id, archive=archive) as prepared:
+            return await self._install_prepared(prepared, actor=actor)
 
     async def enable(
         self, *, org_id: str, name: str, digest: str, profile: str, actor: Actor
@@ -160,34 +143,192 @@ class SkillService:
     async def upgrade(
         self, *, org_id: str, name: str, archive: bytes, profile: str, actor: Actor
     ) -> SkillAssignmentRecord:
+        self._validate_actor(org_id, actor)
+        self._validate_identifier(org_id, kind="organization")
+        self._validate_identifier(profile, kind="profile")
         self._validate_name(name)
-        archive_name = _archive_skill_name(archive)
-        if archive_name != name:
-            raise InvalidSkillPackage("upgrade path Skill name does not match archive")
-        installed = await self.install_zip(org_id=org_id, archive=archive, actor=actor)
-        assignments = await self.repositories.skill_assignments.for_profile(org_id, profile)
-        previous = await _enabled_assignment_for_name(
-            assignments, installed_skills=self.repositories.installed_skills, name=name, exclude_id=installed.id
+        with self._prepare_package(
+            org_id=org_id, archive=archive, expected_name=name
+        ) as prepared:
+            return await self._upgrade_prepared(prepared, profile=profile, actor=actor)
+
+    @contextmanager
+    def _prepare_package(
+        self, *, org_id: str, archive: bytes, expected_name: str | None = None
+    ) -> Iterator[_PreparedSkillPackage]:
+        """Extract and validate an archive without creating content or repository state."""
+        members = _validated_members(archive)
+        with tempfile.TemporaryDirectory(prefix="skill-validate-") as temporary:
+            unpack_root = Path(temporary)
+            _extract_members(archive, members, unpack_root)
+            top_level = _skill_top_level(members)
+            skill_directory = unpack_root / top_level
+            try:
+                metadata = SkillRegistry(unpack_root).load(skill_directory)
+            except ValueError as exc:
+                raise InvalidSkillPackage(str(exc)) from exc
+            self._validate_metadata(metadata, expected_name=top_level)
+            if expected_name is not None and metadata.name != expected_name:
+                raise InvalidSkillPackage("upgrade path Skill name does not match archive")
+            digest = _content_digest(skill_directory)
+            destination = self._content_root(org_id, metadata.name, digest)
+            yield _PreparedSkillPackage(
+                directory=skill_directory,
+                record=InstalledSkillRecord.new(
+                    organization_id=org_id,
+                    name=metadata.name,
+                    version=digest,
+                    digest=digest,
+                    content_root=str(destination),
+                    metadata={
+                        "description": metadata.description,
+                        "tools": sorted(metadata.referenced_tools),
+                    },
+                ),
+                destination=destination,
+            )
+
+    async def _install_prepared(
+        self, prepared: _PreparedSkillPackage, *, actor: Actor
+    ) -> InstalledSkillRecord:
+        staged_content = _StagedContent()
+        for attempt in range(_MAX_CONCURRENT_PERSISTENCE_ATTEMPTS):
+            try:
+                async with self.repositories.transaction() as repositories:
+                    await repositories.transaction_lock(_digest_lock_key(prepared.record))
+                    installed, already_persisted = await self._persist_prepared_in_transaction(
+                        prepared, repositories, staged_content
+                    )
+                    await self._audit(
+                        "install",
+                        actor,
+                        installed.digest if already_persisted else None,
+                        installed.digest,
+                        repositories,
+                    )
+                    return installed
+            except InstalledSkillDigestConflict:
+                if attempt + 1 < _MAX_CONCURRENT_PERSISTENCE_ATTEMPTS:
+                    continue
+                await self._compensate_created_content(prepared, staged_content=staged_content)
+                raise
+            except Exception:
+                await self._compensate_created_content(prepared, staged_content=staged_content)
+                raise
+        raise AssertionError("bounded installation retry loop exhausted without a result")
+
+    async def _upgrade_prepared(
+        self, prepared: _PreparedSkillPackage, *, profile: str, actor: Actor
+    ) -> SkillAssignmentRecord:
+        """Persist and switch one named Skill version as one repository transaction."""
+        staged_content = _StagedContent()
+        for attempt in range(_MAX_CONCURRENT_PERSISTENCE_ATTEMPTS):
+            try:
+                async with self.repositories.transaction() as repositories:
+                    await repositories.transaction_lock(
+                        _assignment_lock_key(
+                            prepared.record.organization_id,
+                            profile,
+                            prepared.record.name,
+                        )
+                    )
+                    await repositories.transaction_lock(_digest_lock_key(prepared.record))
+                    installed, _ = await self._persist_prepared_in_transaction(
+                        prepared, repositories, staged_content
+                    )
+                    assignment, previous_digest = await self._switch_assignment_in_transaction(
+                        repositories=repositories,
+                        org_id=installed.organization_id,
+                        name=installed.name,
+                        installed=installed,
+                        profile=profile,
+                    )
+                    await self._audit(
+                        "upgrade", actor, previous_digest, installed.digest, repositories
+                    )
+                    return assignment
+            except InstalledSkillDigestConflict:
+                if attempt + 1 < _MAX_CONCURRENT_PERSISTENCE_ATTEMPTS:
+                    continue
+                await self._compensate_created_content(prepared, staged_content=staged_content)
+                raise
+            except Exception:
+                await self._compensate_created_content(prepared, staged_content=staged_content)
+                raise
+        raise AssertionError("bounded upgrade retry loop exhausted without a result")
+
+    async def _persist_prepared_in_transaction(
+        self,
+        prepared: _PreparedSkillPackage,
+        repositories: SkillRepositories,
+        staged_content: _StagedContent,
+    ) -> tuple[InstalledSkillRecord, bool]:
+        """Resolve or add one immutable version through the current transaction only."""
+        record = prepared.record
+        existing = await repositories.installed_skills.find_by_digest(
+            record.organization_id, record.name, record.digest
         )
-        previous_digest = (
-            (await self.repositories.installed_skills.get(previous.installed_skill_id)).digest
-            if previous is not None
-            else None
+        if existing is not None:
+            return existing, True
+        created_content = _install_atomically(prepared.directory, prepared.destination)
+        staged_content.created_by_invocation = staged_content.created_by_invocation or created_content
+        await repositories.installed_skills.add(record)
+        return record, False
+
+    async def _switch_assignment_in_transaction(
+        self,
+        *,
+        repositories: SkillRepositories,
+        org_id: str,
+        name: str,
+        installed: InstalledSkillRecord,
+        profile: str,
+    ) -> tuple[SkillAssignmentRecord, str | None]:
+        assignments = await repositories.skill_assignments.for_profile(org_id, profile)
+        current = next(
+            (assignment for assignment in assignments if assignment.installed_skill_id == installed.id), None
+        )
+        previous = await _enabled_assignment_for_name(
+            assignments,
+            installed_skills=repositories.installed_skills,
+            name=name,
+            exclude_id=installed.id,
         )
         if previous is not None:
-            await self.repositories.skill_assignments.update(previous.with_enabled(False))
-        assignment = await self._set_assignment(
-            org_id=org_id,
-            name=installed.name,
-            digest=installed.digest,
-            profile=profile,
-            enabled=True,
-            actor=actor,
-        )
-        await self._audit(
-            "upgrade", actor, previous_digest, installed.digest
-        )
-        return assignment
+            previous_digest = (await repositories.installed_skills.get(previous.installed_skill_id)).digest
+            await repositories.skill_assignments.update(previous.with_enabled(False))
+        elif current is not None and current.enabled:
+            previous_digest = installed.digest
+        else:
+            previous_digest = None
+        if current is None:
+            current = SkillAssignmentRecord.new(
+                organization_id=org_id,
+                installed_skill_id=installed.id,
+                agent_profile=profile,
+                enabled=True,
+            )
+            await repositories.skill_assignments.add(current)
+        elif not current.enabled:
+            current = current.with_enabled(True)
+            await repositories.skill_assignments.update(current)
+        return current, previous_digest
+
+    async def _compensate_created_content(
+        self, prepared: _PreparedSkillPackage, *, staged_content: _StagedContent
+    ) -> None:
+        """Remove only this call's staged tree after verifying that no winner owns it."""
+        if not staged_content.created_by_invocation:
+            return
+        async with self.repositories.transaction() as repositories:
+            await repositories.transaction_lock(_digest_lock_key(prepared.record))
+            winner = await repositories.installed_skills.find_by_digest(
+                prepared.record.organization_id,
+                prepared.record.name,
+                prepared.record.digest,
+            )
+            if winner is None:
+                _remove_if_empty_or_owned(prepared.destination, stop_at=self._data_root)
 
     async def _set_assignment(
         self,
@@ -285,19 +426,6 @@ class SkillService:
             recorded_at=recorded_at,
         )
         await (repositories or self.repositories).audit.append(event)
-
-
-def _archive_skill_name(archive: bytes) -> str:
-    members = _validated_members(archive)
-    with tempfile.TemporaryDirectory(prefix="skill-inspect-") as temporary:
-        root = Path(temporary)
-        _extract_members(archive, members, root)
-        top_level = _skill_top_level(members)
-        try:
-            metadata = SkillRegistry(root).load(root / top_level)
-        except ValueError as exc:
-            raise InvalidSkillPackage(str(exc)) from exc
-        return metadata.name
 
 
 def _validated_members(archive: bytes) -> tuple[zipfile.ZipInfo, ...]:
@@ -434,6 +562,14 @@ async def _enabled_assignment_for_name(
     return None
 
 
+def _digest_lock_key(record: InstalledSkillRecord) -> str:
+    return f"skill-content:{record.organization_id}:{record.name}:{record.digest}"
+
+
+def _assignment_lock_key(organization_id: str, profile: str, name: str) -> str:
+    return f"skill-assignment:{organization_id}:{profile}:{name}"
+
+
 def _install_atomically(source: Path, destination: Path) -> bool:
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.exists():
@@ -444,8 +580,10 @@ def _install_atomically(source: Path, destination: Path) -> bool:
         shutil.copytree(source, staged, symlinks=False)
         try:
             os.replace(staged, destination)
-        except FileExistsError:
-            return False
+        except OSError:
+            if destination.is_dir():
+                return False
+            raise
         return True
     finally:
         with suppress(FileNotFoundError):

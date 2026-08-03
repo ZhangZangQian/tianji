@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
+import zipfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -44,6 +46,7 @@ from tianji_ops_agent.evidence.store import (
 )
 from tianji_ops_agent.sessions.repository import AgentRunRecord, ConversationRecord
 from tianji_ops_agent.sessions.service import SessionService
+from tianji_ops_agent.skills.service import SkillService
 from tianji_ops_agent.storage.postgres import PostgresDatabase
 from tianji_ops_agent.storage.repositories import (
     ApprovalRecord,
@@ -61,6 +64,16 @@ DATABASE_URL = os.environ.get(
     "postgresql://tianji@localhost:55432/tianji_ops_agent",
 )
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _skill_archive(version: str) -> bytes:
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        archive.writestr(
+            "safe/SKILL.md",
+            f"---\nname: safe\ndescription: Use when safe.\n---\n# {version}\n".encode(),
+        )
+    return output.getvalue()
 
 
 @pytest.fixture(scope="session")
@@ -95,6 +108,34 @@ async def _cluster(repositories: PostgresRepositories, organization_id: str) -> 
     )
     await repositories.clusters.add(cluster)
     return cluster.id
+
+
+class _FailUpgradeAudit:
+    def __init__(self, inner: object) -> None:
+        self._inner = inner
+
+    async def append(self, event: AuditEvent) -> object:
+        if event.call.arguments.get("skill_action") == "upgrade":
+            raise RuntimeError("forced upgrade audit failure")
+        return await self._inner.append(event)  # type: ignore[attr-defined]
+
+
+class _FailUpgradeAuditRepositories:
+    """Production repository adapter wrapper that faults only the final upgrade audit append."""
+
+    def __init__(self, inner: PostgresRepositories) -> None:
+        self._inner = inner
+        self.installed_skills = inner.installed_skills
+        self.skill_assignments = inner.skill_assignments
+        self.audit = _FailUpgradeAudit(inner.audit)
+
+    async def transaction_lock(self, key: str) -> None:
+        await self._inner.transaction_lock(key)
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[_FailUpgradeAuditRepositories]:
+        async with self._inner.transaction() as transaction:
+            yield _FailUpgradeAuditRepositories(transaction)
 
 
 async def test_migrations_create_every_application_owned_aggregate_table(
@@ -731,6 +772,56 @@ async def test_approval_and_skill_repositories_round_trip_mutable_assignments(
     assert stored_assignments[0].enabled is False
 
 
+async def test_skill_service_upgrade_rolls_back_all_writes_when_its_audit_append_fails(
+    database: PostgresDatabase, repositories: PostgresRepositories, tmp_path: Path
+) -> None:
+    """Would fail if the real transaction committed a version or assignment before upgrade audit failed."""
+    organization_id = await _organization(repositories)
+    actor = Actor(id="admin-1", organization_id=organization_id, roles=frozenset({"admin"}))
+    data_root = tmp_path / "data"
+    service = SkillService(data_root=data_root, repositories=repositories)
+    old = await service.install_zip(
+        org_id=organization_id, archive=_skill_archive("v1"), actor=actor
+    )
+    await service.enable(
+        org_id=organization_id,
+        name="safe",
+        digest=old.digest,
+        profile="default",
+        actor=actor,
+    )
+    assignments_before = await repositories.skill_assignments.for_profile(organization_id, "default")
+    audits_before = await repositories.audit.for_organization(organization_id)
+    failed_service = SkillService(
+        data_root=data_root, repositories=_FailUpgradeAuditRepositories(repositories)  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(RuntimeError, match="forced upgrade audit failure"):
+        await failed_service.upgrade(
+            org_id=organization_id,
+            name="safe",
+            archive=_skill_archive("v2"),
+            profile="default",
+            actor=actor,
+        )
+
+    stored_versions = await database.fetch_all(
+        """
+        SELECT digest
+        FROM installed_skills
+        WHERE organization_id::text = %s AND name = %s
+        ORDER BY digest
+        """,
+        (organization_id, "safe"),
+    )
+    assert stored_versions == [{"digest": old.digest}]
+    assert await repositories.skill_assignments.for_profile(organization_id, "default") == assignments_before
+    assert await repositories.audit.for_organization(organization_id) == audits_before
+    assert {path.name for path in (data_root / "skills" / organization_id / "safe").iterdir()} == {
+        old.digest
+    }
+
+
 async def test_cluster_rejects_environment_owned_by_another_organization(
     repositories: PostgresRepositories, database: PostgresDatabase
 ) -> None:
@@ -921,6 +1012,118 @@ class _ConcurrentReadBarrier:
             if self._reads == 2:
                 self.release.set()
         await self.release.wait()
+
+
+class _SkillTransactionLockState:
+    def __init__(self) -> None:
+        self.locked = False
+
+
+class _CoordinatedSkillAssignments:
+    def __init__(
+        self, inner: object, barrier: _ConcurrentReadBarrier, state: _SkillTransactionLockState
+    ) -> None:
+        self._inner = inner
+        self._barrier = barrier
+        self._state = state
+
+    async def add(self, assignment: SkillAssignmentRecord) -> None:
+        await self._inner.add(assignment)  # type: ignore[attr-defined]
+
+    async def update(self, assignment: SkillAssignmentRecord) -> None:
+        await self._inner.update(assignment)  # type: ignore[attr-defined]
+
+    async def for_profile(
+        self, organization_id: str, agent_profile: str
+    ) -> tuple[SkillAssignmentRecord, ...]:
+        assignments = await self._inner.for_profile(  # type: ignore[attr-defined]
+            organization_id, agent_profile
+        )
+        if not self._state.locked:
+            await self._barrier.after_unlocked_read()
+        return assignments
+
+
+class _CoordinatedSkillTransaction:
+    def __init__(self, inner: object, barrier: _ConcurrentReadBarrier) -> None:
+        self._inner = inner
+        self._state = _SkillTransactionLockState()
+        self.installed_skills = inner.installed_skills  # type: ignore[attr-defined]
+        self.skill_assignments = _CoordinatedSkillAssignments(
+            inner.skill_assignments, barrier, self._state  # type: ignore[attr-defined]
+        )
+        self.audit = inner.audit  # type: ignore[attr-defined]
+
+    async def transaction_lock(self, key: str) -> None:
+        self._state.locked = True
+        await self._inner.transaction_lock(key)  # type: ignore[attr-defined]
+
+
+class _CoordinatedSkillRepositories:
+    def __init__(self, inner: PostgresRepositories, barrier: _ConcurrentReadBarrier) -> None:
+        self._inner = inner
+        self._barrier = barrier
+        self.installed_skills = inner.installed_skills
+        self.skill_assignments = inner.skill_assignments
+        self.audit = inner.audit
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[_CoordinatedSkillTransaction]:
+        async with self._inner.transaction() as transaction:
+            yield _CoordinatedSkillTransaction(transaction, self._barrier)
+
+
+async def test_concurrent_skill_upgrades_serialize_one_enabled_version_per_name(
+    repositories: PostgresRepositories, tmp_path: Path
+) -> None:
+    """Would fail if different digests could both activate for one organization/profile/name."""
+    organization_id = await _organization(repositories)
+    actor = Actor(id="admin-1", organization_id=organization_id, roles=frozenset({"admin"}))
+    setup = SkillService(data_root=tmp_path / "data", repositories=repositories)
+    old = await setup.install_zip(
+        org_id=organization_id, archive=_skill_archive("v1"), actor=actor
+    )
+    await setup.enable(
+        org_id=organization_id,
+        name="safe",
+        digest=old.digest,
+        profile="default",
+        actor=actor,
+    )
+    barrier = _ConcurrentReadBarrier()
+    coordinated = _CoordinatedSkillRepositories(repositories, barrier)
+    service = SkillService(
+        data_root=tmp_path / "data", repositories=coordinated  # type: ignore[arg-type]
+    )
+
+    await asyncio.wait_for(
+        asyncio.gather(
+            service.upgrade(
+                org_id=organization_id,
+                name="safe",
+                archive=_skill_archive("v2-a"),
+                profile="default",
+                actor=actor,
+            ),
+            service.upgrade(
+                org_id=organization_id,
+                name="safe",
+                archive=_skill_archive("v2-b"),
+                profile="default",
+                actor=actor,
+            ),
+        ),
+        timeout=3.0,
+    )
+
+    enabled_same_name = []
+    for assignment in await repositories.skill_assignments.for_profile(
+        organization_id, "default"
+    ):
+        installed = await repositories.installed_skills.get(assignment.installed_skill_id)
+        if assignment.enabled and installed.name == "safe":
+            enabled_same_name.append(assignment)
+    assert len(enabled_same_name) == 1
 
 
 class _CoordinatedRunRepository:

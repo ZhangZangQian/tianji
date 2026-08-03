@@ -84,6 +84,9 @@ class _Repositories:
         self.skill_assignments = _Assignments()
         self.audit = _Audit()
 
+    async def transaction_lock(self, key: str) -> None:
+        del key
+
     @asynccontextmanager
     async def transaction(self):  # type: ignore[no-untyped-def]
         yield self
