@@ -7,7 +7,7 @@ import {
   skillKeys,
   upgradeSkill,
 } from '@/entities/skill/api/skills'
-import { useAuthStore } from '@/features/auth-session/model/auth-store'
+import { useAuthStore } from '@/shared/auth/auth-store'
 
 type SetSkillEnabledVariables = {
   name: string

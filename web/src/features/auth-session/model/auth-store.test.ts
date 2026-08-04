@@ -44,4 +44,15 @@ describe('authentication store', () => {
 
     expect(useAuthStore.getState().token).toBeNull()
   })
+
+  it('keeps the legacy feature import connected to the shared memory-only store', async () => {
+    const legacy = await import('./auth-store')
+    const shared = await import('@/shared/auth/auth-store')
+
+    legacy.useAuthStore.getState().setToken('secret-token')
+    expect(shared.useAuthStore.getState().token).toBe('secret-token')
+
+    shared.useAuthStore.getState().clearToken()
+    expect(legacy.useAuthStore.getState().token).toBeNull()
+  })
 })
