@@ -53,6 +53,16 @@ class _InstalledSkills:
             self._fail("installed_add", skill)
         self.records.append(skill)
 
+    async def list_for_organization(
+        self, organization_id: str
+    ) -> tuple[InstalledSkillRecord, ...]:
+        return tuple(
+            sorted(
+                (record for record in self.records if record.organization_id == organization_id),
+                key=lambda record: (record.name, -record.created_at.timestamp(), record.digest),
+            )
+        )
+
     async def find_by_digest(
         self, organization_id: str, name: str, digest: str
     ) -> InstalledSkillRecord | None:

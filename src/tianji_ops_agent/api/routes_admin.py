@@ -75,21 +75,43 @@ async def list_models(
 async def list_skills(
     request: Request,
     actor: Annotated[Actor, Depends(require_admin)],
-) -> list[dict[str, str]]:
-    del actor
+    profile: str = "default",
+) -> dict[str, object]:
+    service = _skill_service(request)
+    try:
+        installed = await service.list_installed(
+            org_id=actor.organization_id,
+            profile=profile,
+            actor=actor,
+        )
+    except InvalidSkillPackage as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     services = _services(request)
     entries = sorted(
         (entry for entry in services.skill_registry.configured_root.iterdir() if entry.is_dir()),
         key=lambda entry: entry.name,
     )
-    return [
-        {
-            "name": metadata.name,
-            "description": metadata.description,
-            "path": str(metadata.path),
-        }
-        for metadata in (services.skill_registry.load(entry) for entry in entries)
-    ]
+    reference_skills = tuple(services.skill_registry.load(entry) for entry in entries)
+    return {
+        "profile": profile,
+        "reference": [
+            {"name": metadata.name, "description": metadata.description}
+            for metadata in reference_skills
+        ],
+        "installed": [
+            {
+                "id": item.id,
+                "name": item.name,
+                "digest": item.digest,
+                "version": item.version,
+                "description": item.description,
+                "created_at": item.created_at.isoformat(),
+                "enabled": item.enabled,
+                "assignment_id": item.assignment_id,
+            }
+            for item in installed
+        ],
+    }
 
 
 @router.post("/skills/install", status_code=status.HTTP_201_CREATED)

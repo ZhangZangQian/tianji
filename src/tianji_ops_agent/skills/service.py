@@ -49,6 +49,10 @@ class UnknownSkillVersion(KeyError):
 class _InstalledSkills(Protocol):
     async def add(self, skill: InstalledSkillRecord) -> None: ...
 
+    async def list_for_organization(
+        self, organization_id: str
+    ) -> tuple[InstalledSkillRecord, ...]: ...
+
     async def find_by_digest(
         self, organization_id: str, name: str, digest: str
     ) -> InstalledSkillRecord | None: ...
@@ -101,6 +105,18 @@ class _StagedContent:
     created_by_invocation: bool = False
 
 
+@dataclass(frozen=True)
+class ManagedSkillVersion:
+    id: str
+    name: str
+    digest: str
+    version: str
+    description: str
+    created_at: datetime
+    enabled: bool
+    assignment_id: str | None
+
+
 class SkillService:
     """Validate, atomically install, and assign immutable administrator Skill versions."""
 
@@ -151,6 +167,37 @@ class SkillService:
             org_id=org_id, archive=archive, expected_name=name
         ) as prepared:
             return await self._upgrade_prepared(prepared, profile=profile, actor=actor)
+
+    async def list_installed(
+        self, *, org_id: str, profile: str, actor: Actor
+    ) -> tuple[ManagedSkillVersion, ...]:
+        self._validate_actor(org_id, actor)
+        self._validate_identifier(org_id, kind="organization")
+        self._validate_identifier(profile, kind="profile")
+        installed = await self.repositories.installed_skills.list_for_organization(org_id)
+        assignments = await self.repositories.skill_assignments.for_profile(org_id, profile)
+        installed_by_id = {record.id: record for record in installed}
+        assignments_by_installed_id: dict[str, SkillAssignmentRecord] = {}
+        for assignment in assignments:
+            if assignment.organization_id != org_id:
+                raise InvalidSkillPackage("assignment organization does not match requested organization")
+            if assignment.installed_skill_id not in installed_by_id:
+                raise InvalidSkillPackage("assignment references unknown installed Skill version")
+            assignments_by_installed_id[assignment.installed_skill_id] = assignment
+        return tuple(
+            ManagedSkillVersion(
+                id=record.id,
+                name=record.name,
+                digest=record.digest,
+                version=record.version,
+                description=_managed_skill_description(record),
+                created_at=record.created_at,
+                enabled=(assignment.enabled if assignment is not None else False),
+                assignment_id=(assignment.id if assignment is not None else None),
+            )
+            for record in installed
+            for assignment in (assignments_by_installed_id.get(record.id),)
+        )
 
     @contextmanager
     def _prepare_package(
@@ -568,6 +615,11 @@ def _digest_lock_key(record: InstalledSkillRecord) -> str:
 
 def _assignment_lock_key(organization_id: str, profile: str, name: str) -> str:
     return f"skill-assignment:{organization_id}:{profile}:{name}"
+
+
+def _managed_skill_description(record: InstalledSkillRecord) -> str:
+    description = record.metadata.get("description")
+    return description if isinstance(description, str) else ""
 
 
 def _install_atomically(source: Path, destination: Path) -> bool:

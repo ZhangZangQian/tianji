@@ -7,6 +7,7 @@ import os
 import zipfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -770,6 +771,55 @@ async def test_approval_and_skill_repositories_round_trip_mutable_assignments(
     assert stored_skill == skill
     assert len(stored_assignments) == 1
     assert stored_assignments[0].enabled is False
+
+
+async def test_installed_skills_list_for_organization_is_isolated_and_deterministic(
+    repositories: PostgresRepositories,
+) -> None:
+    """Would fail if an organization read included another tenant or had unstable version ordering."""
+    org_a = await repositories.organizations.create(slug=f"org-a-{uuid4().hex}", name="Organization A")
+    org_b = await repositories.organizations.create(slug=f"org-b-{uuid4().hex}", name="Organization B")
+    old = replace(
+        InstalledSkillRecord.new(
+            organization_id=org_a.id,
+            name="alpha",
+            version="old-digest",
+            digest="old-digest",
+            content_root="/opt/tianji/skills/alpha/old",
+        ),
+        created_at=datetime(2026, 8, 4, 12, 0, tzinfo=UTC),
+    )
+    new = replace(
+        InstalledSkillRecord.new(
+            organization_id=org_a.id,
+            name="alpha",
+            version="new-digest",
+            digest="new-digest",
+            content_root="/opt/tianji/skills/alpha/new",
+        ),
+        created_at=datetime(2026, 8, 4, 12, 1, tzinfo=UTC),
+    )
+    foreign = replace(
+        InstalledSkillRecord.new(
+            organization_id=org_b.id,
+            name="beta",
+            version="foreign-digest",
+            digest="foreign-digest",
+            content_root="/opt/tianji/skills/beta/foreign",
+        ),
+        created_at=datetime(2026, 8, 4, 12, 2, tzinfo=UTC),
+    )
+
+    await repositories.installed_skills.add(old)
+    await repositories.installed_skills.add(new)
+    await repositories.installed_skills.add(foreign)
+
+    records = await repositories.installed_skills.list_for_organization(org_a.id)
+
+    assert [(item.name, item.digest) for item in records] == [
+        ("alpha", "new-digest"),
+        ("alpha", "old-digest"),
+    ]
 
 
 async def test_skill_service_upgrade_rolls_back_all_writes_when_its_audit_append_fails(

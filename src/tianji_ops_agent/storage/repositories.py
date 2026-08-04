@@ -736,6 +736,10 @@ class InstalledSkillRepository(Protocol):
 
     async def get(self, installed_skill_id: str) -> InstalledSkillRecord: ...
 
+    async def list_for_organization(
+        self, organization_id: str
+    ) -> tuple[InstalledSkillRecord, ...]: ...
+
     async def find_by_digest(
         self, organization_id: str, name: str, digest: str
     ) -> InstalledSkillRecord | None: ...
@@ -1567,6 +1571,19 @@ class _InstalledSkillRepository(_PostgresRepository):
             missing=f"unknown installed skill: {installed_skill_id}",
         )
         return _installed_skill(row)
+
+    async def list_for_organization(
+        self, organization_id: str
+    ) -> tuple[InstalledSkillRecord, ...]:
+        rows = await self._fetch_all(
+            """
+            SELECT * FROM installed_skills
+            WHERE organization_id = %s
+            ORDER BY name ASC, created_at DESC, digest ASC
+            """,
+            (_uuid(organization_id),),
+        )
+        return tuple(_installed_skill(row) for row in rows)
 
     async def find_by_digest(
         self, organization_id: str, name: str, digest: str

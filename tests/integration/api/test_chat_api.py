@@ -39,6 +39,7 @@ from tianji_ops_agent.sessions.repository import (
 )
 from tianji_ops_agent.sessions.service import SessionService
 from tianji_ops_agent.skills.registry import SkillRegistry
+from tianji_ops_agent.skills.service import SkillService
 from tianji_ops_agent.storage.repositories import ClusterRecord, _uuid
 
 NOW = datetime.now(UTC)
@@ -133,6 +134,20 @@ class _ClusterRepository:
         return tuple(record for record in self.records if record.organization_id == organization_id)
 
 
+class _InstalledSkills:
+    async def list_for_organization(self, organization_id: str) -> tuple[object, ...]:
+        del organization_id
+        return ()
+
+
+class _SkillAssignments:
+    async def for_profile(
+        self, organization_id: str, agent_profile: str
+    ) -> tuple[object, ...]:
+        del organization_id, agent_profile
+        return ()
+
+
 class _Repositories:
     def __init__(self, clusters: tuple[ClusterRecord, ...] = ()) -> None:
         self.conversations = _ConversationRepository()
@@ -140,6 +155,8 @@ class _Repositories:
         self.operations = _OperationRepository()
         self.application_events = _EventRepository()
         self.clusters = _ClusterRepository(clusters)
+        self.installed_skills = _InstalledSkills()
+        self.skill_assignments = _SkillAssignments()
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[_Repositories]:
@@ -655,6 +672,7 @@ async def test_admin_catalogs_require_admin_and_return_read_only_metadata(tmp_pa
             )
         },
         skill_registry=SkillRegistry(skill_root),
+        skill_service=SkillService(data_root=tmp_path / "data", repositories=cast(object, repositories)),
     )
 
     operator_app = _app(
@@ -686,7 +704,11 @@ async def test_admin_catalogs_require_admin_and_return_read_only_metadata(tmp_pa
     assert "metadata" not in clusters.json()[0]
     assert "cluster-secret" not in clusters.text
     assert "secret-key" not in clusters.text
-    assert skills.json()[0]["name"] == "workload-health"
+    assert skills.json() == {
+        "profile": "default",
+        "reference": [{"name": "workload-health", "description": "Inspect workload health."}],
+        "installed": [],
+    }
 
 
 @pytest.mark.asyncio
