@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -75,6 +75,48 @@ describe('SkillPackageDrawer', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('The server rejected this package')
     expect(screen.getByText('safe.zip')).toBeInTheDocument()
     expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('preserves the selected file and error context while a ZIP request is pending', async () => {
+    const user = userEvent.setup()
+    const { onClose, rerender } = renderDrawer({ error: 'Previous attempt failed' })
+    const safe = new File(['PK\u0003\u0004'], 'safe.zip', { type: 'application/zip' })
+
+    await user.upload(screen.getByLabelText('Skill package ZIP file'), safe)
+    rerender(
+      <SkillPackageDrawer
+        error="Previous attempt failed"
+        mode="install"
+        onClose={onClose}
+        onSubmit={vi.fn()}
+        open
+        pending
+      />,
+    )
+
+    expect(screen.queryByRole('button', { name: 'Close' })).not.toBeInTheDocument()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    const mask = document.querySelector('.ant-drawer-mask')
+    expect(mask).not.toBeNull()
+    fireEvent.click(mask as Element)
+
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByText('safe.zip')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('Previous attempt failed')
+    expect(screen.queryByTitle('Remove file')).not.toBeInTheDocument()
+
+    rerender(
+      <SkillPackageDrawer
+        error="Previous attempt failed"
+        mode="install"
+        onClose={onClose}
+        onSubmit={vi.fn()}
+        open
+        pending={false}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    expect(onClose).toHaveBeenCalledOnce()
   })
 
   it('clears the selected file when closed or replaced with another mode', async () => {

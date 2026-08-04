@@ -7,6 +7,7 @@ import {
   skillKeys,
   upgradeSkill,
 } from '@/entities/skill/api/skills'
+import { isSkillProfileIdentifier } from '@/entities/skill/model/profile'
 import { useAuthStore } from '@/shared/auth/auth-store'
 
 type SetSkillEnabledVariables = {
@@ -30,7 +31,7 @@ function requireBearerToken(): string {
 
 export function useSkillManagement(profile: string) {
   const token = useAuthStore((state) => state.token)
-  const validProfile = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(profile)
+  const validProfile = isSkillProfileIdentifier(profile)
   return useQuery({
     queryKey: skillKeys.management(profile),
     queryFn: () => getSkillManagement(requireBearerToken(), profile),
@@ -42,7 +43,10 @@ export function useInstallSkill() {
   const client = useQueryClient()
   return useMutation({
     mutationFn: (file: File) => installSkill(requireBearerToken(), file),
-    onSuccess: () => client.invalidateQueries({ queryKey: skillKeys.all }),
+    onSuccess: () => client.invalidateQueries(
+      { queryKey: skillKeys.all },
+      { throwOnError: true },
+    ),
   })
 }
 
@@ -51,7 +55,10 @@ export function useSetSkillEnabled() {
   return useMutation({
     mutationFn: (variables: SetSkillEnabledVariables) =>
       setSkillEnabled(requireBearerToken(), variables),
-    onSuccess: () => client.invalidateQueries({ queryKey: skillKeys.all }),
+    onSuccess: () => client.invalidateQueries(
+      { queryKey: skillKeys.all },
+      { throwOnError: true },
+    ),
   })
 }
 
@@ -59,6 +66,9 @@ export function useUpgradeSkill() {
   const client = useQueryClient()
   return useMutation({
     mutationFn: (variables: UpgradeSkillVariables) => upgradeSkill(requireBearerToken(), variables),
-    onSuccess: () => client.invalidateQueries({ queryKey: skillKeys.all }),
+    onSuccess: () => client.invalidateQueries(
+      { queryKey: skillKeys.all },
+      { throwOnError: true },
+    ),
   })
 }

@@ -74,12 +74,40 @@ describe('SkillVersionTable', () => {
     expect(screen.getByRole('row', { name: /safe/i })).toHaveAttribute('aria-busy', 'true')
   })
 
+  it('groups multiple immutable versions under one Skill name cell', () => {
+    render(
+      <SkillVersionTable
+        versions={[
+          versions[0],
+          {
+            ...versions[0],
+            id: 'installed-safe-old',
+            digest: 'fedcba9876543210',
+            version: 'fedcba9876543210',
+            created_at: '2026-08-03T12:30:00Z',
+            enabled: false,
+            assignment_id: 'assignment-old',
+          },
+          versions[1],
+        ]}
+        pendingIds={[]}
+        onSetEnabled={vi.fn()}
+        onUpgrade={vi.fn()}
+      />,
+    )
+
+    expect(screen.getAllByText('safe')).toHaveLength(1)
+    expect(screen.getByText('safe').closest('td')).toHaveAttribute('rowspan', '2')
+  })
+
   it('shows a helpful empty state', () => {
     render(
       <SkillVersionTable versions={[]} pendingIds={[]} onSetEnabled={vi.fn()} onUpgrade={vi.fn()} />,
     )
 
-    expect(screen.getByText('No organization Skills installed')).toBeInTheDocument()
+    expect(
+      screen.getByText('No organization Skills installed. Use Install Skill to add the first package.'),
+    ).toBeInTheDocument()
   })
 
   it('renders script-shaped descriptions as inert text', () => {

@@ -3,6 +3,7 @@ import { useState } from 'react'
 
 import { SkillVersionTable } from '@/entities/skill/ui/SkillVersionTable'
 import type { InstalledSkillVersion } from '@/entities/skill/model/types'
+import { isSkillProfileIdentifier } from '@/entities/skill/model/profile'
 import {
   useInstallSkill,
   useSetSkillEnabled,
@@ -12,8 +13,6 @@ import {
 import { useAuthStore } from '@/shared/auth/auth-store'
 
 import { SkillPackageDrawer } from './SkillPackageDrawer'
-
-const PROFILE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 
 type DrawerState = { mode: 'install' } | { mode: 'upgrade'; skillName: string; versionId: string; profile: string }
 
@@ -34,7 +33,7 @@ function SkillAdministrationContent() {
   const [actionError, setActionError] = useState<string | null>(null)
   const [pendingVersionId, setPendingVersionId] = useState<string | null>(null)
   const profile = profileInput.trim()
-  const validProfile = PROFILE_PATTERN.test(profile)
+  const validProfile = isSkillProfileIdentifier(profile)
   const management = useSkillManagement(profile)
   const install = useInstallSkill()
   const setEnabled = useSetSkillEnabled()
@@ -95,7 +94,7 @@ function SkillAdministrationContent() {
     <Card
       extra={<Button onClick={() => openDrawer({ mode: 'install' })} type="primary">Install Skill</Button>}
       size="small"
-      title="Skills"
+      title={`Skills for Agent profile ${validProfile ? profile : 'invalid'}`}
     >
       <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
         <Typography.Paragraph type="secondary">
@@ -113,32 +112,52 @@ function SkillAdministrationContent() {
         />
         {!validProfile && <Alert title="Use an identifier containing letters, numbers, underscores, or hyphens." type="warning" />}
         {actionError && <Alert showIcon title={actionError} type="error" />}
-        <Card size="small" title="Reference Skills">
-          <Typography.Text type="secondary">Read-only reference Skills</Typography.Text>
-          <Space orientation="vertical" size="small" style={{ display: 'flex' }}>
-            {(management.data?.reference ?? []).map((reference) => (
-              <Space key={reference.name} orientation="vertical" size={0}>
-                <Typography.Text strong>{reference.name}</Typography.Text>
-                <Typography.Text>{reference.description}</Typography.Text>
-              </Space>
-            ))}
-            {!management.data?.reference?.length && (
-              <Typography.Text type="secondary">
-                {validProfile ? 'No reference Skills available' : 'Enter a valid profile'}
-              </Typography.Text>
+        {management.isError ? (
+          <Alert
+            action={(
+              <Button
+                aria-label="Retry Skill management"
+                loading={management.isFetching}
+                onClick={() => void management.refetch()}
+                size="small"
+              >
+                Retry
+              </Button>
             )}
-          </Space>
-        </Card>
-        <Typography.Title level={4}>Installed versions for {validProfile ? profile : 'an invalid profile'}</Typography.Title>
-        {management.isLoading ? (
-          <Spin aria-label="Loading Skills" />
-        ) : (
-          <SkillVersionTable
-            onSetEnabled={changeEnabled}
-            onUpgrade={(version) => openDrawer({ mode: 'upgrade', skillName: version.name, versionId: version.id, profile })}
-            pendingIds={pendingIds}
-            versions={management.data?.installed ?? []}
+            showIcon
+            title={errorText(management.error)}
+            type="error"
           />
+        ) : (
+          <>
+            <Card size="small" title="Reference Skills">
+              <Typography.Text type="secondary">Built-in, read-only reference Skills</Typography.Text>
+              <Space orientation="vertical" size="small" style={{ display: 'flex' }}>
+                {(management.data?.reference ?? []).map((reference) => (
+                  <Space key={reference.name} orientation="vertical" size={0}>
+                    <Typography.Text strong>{reference.name}</Typography.Text>
+                    <Typography.Text>{reference.description}</Typography.Text>
+                  </Space>
+                ))}
+                {!management.data?.reference?.length && (
+                  <Typography.Text type="secondary">
+                    {validProfile ? 'No reference Skills available' : 'Enter a valid profile'}
+                  </Typography.Text>
+                )}
+              </Space>
+            </Card>
+            <Typography.Title level={4}>Installed versions for {validProfile ? profile : 'an invalid profile'}</Typography.Title>
+            {management.isLoading ? (
+              <Spin aria-label="Loading Skills" />
+            ) : (
+              <SkillVersionTable
+                onSetEnabled={changeEnabled}
+                onUpgrade={(version) => openDrawer({ mode: 'upgrade', skillName: version.name, versionId: version.id, profile })}
+                pendingIds={pendingIds}
+                versions={management.data?.installed ?? []}
+              />
+            )}
+          </>
         )}
       </Space>
       {drawer && (

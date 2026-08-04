@@ -30,9 +30,11 @@ export function SkillPackageDrawer({ mode, skillName, profile, open, pending, er
   const uploadProps: UploadProps = {
     accept: '.zip,application/zip,application/x-zip-compressed',
     beforeUpload: () => false,
+    disabled: pending,
     fileList: file ? [{ uid: 'skill-package', name: file.name, status: 'done', originFileObj: file as UploadFile['originFileObj'] }] : [],
     maxCount: 1,
     onChange: (info) => {
+      if (pending) return
       if (info.file.status === 'removed') {
         setFile(null)
         setValidationError(null)
@@ -42,6 +44,7 @@ export function SkillPackageDrawer({ mode, skillName, profile, open, pending, er
       setFile(selected ?? null)
       setValidationError(null)
     },
+    showUploadList: { showRemoveIcon: !pending },
   }
 
   async function submit() {
@@ -62,6 +65,7 @@ export function SkillPackageDrawer({ mode, skillName, profile, open, pending, er
   }
 
   function close() {
+    if (pending) return
     setFile(null)
     setValidationError(null)
     onClose()
@@ -71,7 +75,16 @@ export function SkillPackageDrawer({ mode, skillName, profile, open, pending, er
   const displayedError = validationError ?? error
 
   return (
-    <Drawer destroyOnHidden={false} onClose={close} open={open} size="default" title={mode === 'install' ? 'Install Skill' : 'Upgrade Skill'}>
+    <Drawer
+      closable={!pending}
+      destroyOnHidden={false}
+      keyboard={!pending}
+      maskClosable={!pending}
+      onClose={close}
+      open={open}
+      size="default"
+      title={mode === 'install' ? 'Install Skill' : 'Upgrade Skill'}
+    >
       <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
         {mode === 'upgrade' && <Typography.Text>Skill: {skillName}</Typography.Text>}
         {mode === 'upgrade' && profile && <Typography.Text>Profile: {profile}</Typography.Text>}

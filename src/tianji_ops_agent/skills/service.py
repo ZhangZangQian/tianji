@@ -335,15 +335,18 @@ class SkillService:
         current = next(
             (assignment for assignment in assignments if assignment.installed_skill_id == installed.id), None
         )
-        previous = await _enabled_assignment_for_name(
+        previous = await _enabled_assignments_for_name(
             assignments,
             installed_skills=repositories.installed_skills,
             name=name,
             exclude_id=installed.id,
         )
-        if previous is not None:
-            previous_digest = (await repositories.installed_skills.get(previous.installed_skill_id)).digest
-            await repositories.skill_assignments.update(previous.with_enabled(False))
+        if previous:
+            previous_digest = (
+                await repositories.installed_skills.get(previous[0].installed_skill_id)
+            ).digest
+            for assignment in previous:
+                await repositories.skill_assignments.update(assignment.with_enabled(False))
         elif current is not None and current.enabled:
             previous_digest = installed.digest
         else:
@@ -390,30 +393,48 @@ class SkillService:
         self._validate_actor(org_id, actor)
         self._validate_identifier(profile, kind="profile")
         self._validate_name(name)
-        installed = await self.repositories.installed_skills.find_by_digest(org_id, name, digest)
-        if installed is None:
-            raise UnknownSkillVersion(f"unknown Skill version: {name}/{digest}")
-        assignments = await self.repositories.skill_assignments.for_profile(org_id, profile)
-        current = next((item for item in assignments if item.installed_skill_id == installed.id), None)
-        previous_digest = installed.digest if current is not None and current.enabled else None
-        if current is None:
-            current = SkillAssignmentRecord.new(
-                organization_id=org_id,
-                installed_skill_id=installed.id,
-                agent_profile=profile,
-                enabled=enabled,
+        async with self.repositories.transaction() as repositories:
+            await repositories.transaction_lock(_assignment_lock_key(org_id, profile, name))
+            installed = await repositories.installed_skills.find_by_digest(org_id, name, digest)
+            if installed is None:
+                raise UnknownSkillVersion(f"unknown Skill version: {name}/{digest}")
+            if enabled:
+                current, previous_digest = await self._switch_assignment_in_transaction(
+                    repositories=repositories,
+                    org_id=org_id,
+                    name=name,
+                    installed=installed,
+                    profile=profile,
+                )
+            else:
+                assignments = await repositories.skill_assignments.for_profile(org_id, profile)
+                selected = next(
+                    (item for item in assignments if item.installed_skill_id == installed.id), None
+                )
+                previous_digest = (
+                    installed.digest if selected is not None and selected.enabled else None
+                )
+                if selected is None:
+                    current = SkillAssignmentRecord.new(
+                        organization_id=org_id,
+                        installed_skill_id=installed.id,
+                        agent_profile=profile,
+                        enabled=False,
+                    )
+                    await repositories.skill_assignments.add(current)
+                elif selected.enabled:
+                    current = selected.with_enabled(False)
+                    await repositories.skill_assignments.update(current)
+                else:
+                    current = selected
+            await self._audit(
+                "enable" if enabled else "disable",
+                actor,
+                previous_digest,
+                digest if enabled else None,
+                repositories,
             )
-            await self.repositories.skill_assignments.add(current)
-        elif current.enabled != enabled:
-            current = current.with_enabled(enabled)
-            await self.repositories.skill_assignments.update(current)
-        await self._audit(
-            "enable" if enabled else "disable",
-            actor,
-            previous_digest,
-            digest if enabled else None,
-        )
-        return current
+            return current
 
     def _content_root(self, org_id: str, name: str, digest: str) -> Path:
         target = self._data_root / "skills" / org_id / name / digest
@@ -593,20 +614,21 @@ def _content_digest(skill_directory: Path) -> str:
     return digest.hexdigest()
 
 
-async def _enabled_assignment_for_name(
+async def _enabled_assignments_for_name(
     assignments: Iterable[SkillAssignmentRecord],
     *,
     installed_skills: _InstalledSkills,
     name: str,
     exclude_id: str,
-) -> SkillAssignmentRecord | None:
+) -> tuple[SkillAssignmentRecord, ...]:
+    enabled: list[SkillAssignmentRecord] = []
     for assignment in assignments:
         if not assignment.enabled or assignment.installed_skill_id == exclude_id:
             continue
         installed = await installed_skills.get(assignment.installed_skill_id)
         if installed.name == name:
-            return assignment
-    return None
+            enabled.append(assignment)
+    return tuple(enabled)
 
 
 def _digest_lock_key(record: InstalledSkillRecord) -> str:

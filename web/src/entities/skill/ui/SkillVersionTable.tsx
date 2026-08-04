@@ -18,9 +18,23 @@ function installedAt(createdAt: string): string {
   return createdAt.replace('T', ' ').replace(/Z$/, '')
 }
 
+function skillNameRowSpan(versions: InstalledSkillVersion[], index: number): number {
+  const name = versions[index]?.name
+  if (!name || versions[index - 1]?.name === name) return 0
+  let rowSpan = 1
+  while (versions[index + rowSpan]?.name === name) rowSpan += 1
+  return rowSpan
+}
+
 export function SkillVersionTable({ versions, pendingIds, onSetEnabled, onUpgrade }: SkillVersionTableProps) {
   const columns: TableColumnsType<InstalledSkillVersion> = [
-    { title: 'Skill', dataIndex: 'name', key: 'name', width: 150 },
+    {
+      title: 'Skill',
+      dataIndex: 'name',
+      key: 'name',
+      width: 150,
+      onCell: (_, index) => ({ rowSpan: skillNameRowSpan(versions, index ?? 0) }),
+    },
     { title: 'Description', dataIndex: 'description', key: 'description', width: 260 },
     {
       title: 'Version',
@@ -78,7 +92,7 @@ export function SkillVersionTable({ versions, pendingIds, onSetEnabled, onUpgrad
     <Table<InstalledSkillVersion>
       columns={columns}
       dataSource={versions}
-      locale={{ emptyText: 'No organization Skills installed' }}
+      locale={{ emptyText: 'No organization Skills installed. Use Install Skill to add the first package.' }}
       onRow={(version) => ({ 'aria-busy': pendingIds.includes(version.id) })}
       pagination={false}
       rowKey="id"

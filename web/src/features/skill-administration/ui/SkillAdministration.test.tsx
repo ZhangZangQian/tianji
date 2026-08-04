@@ -61,7 +61,8 @@ describe('SkillAdministration', () => {
 
     expect(await screen.findByText('triage')).toBeInTheDocument()
     expect(screen.getByText('Built-in triage.')).toBeInTheDocument()
-    expect(screen.getByText('Read-only reference Skills')).toBeInTheDocument()
+    expect(screen.getByText('Built-in, read-only reference Skills')).toBeInTheDocument()
+    expect(screen.getByText('Skills for Agent profile default')).toBeInTheDocument()
     expect(screen.getByLabelText('Agent profile')).toHaveValue('default')
     expect(fetchMock.mock.calls[0]?.[0]).not.toContain('memory-only-token')
   })
@@ -85,7 +86,37 @@ describe('SkillAdministration', () => {
     await waitFor(() => expect(resolveProfile).toBeTypeOf('function'))
     expect(screen.queryByText('safe')).not.toBeInTheDocument()
     act(() => resolveProfile?.(jsonResponse(management({ profile: 'profile_2' }))))
-    expect(await screen.findByText('No organization Skills installed')).toBeInTheDocument()
+    expect(
+      await screen.findByText('No organization Skills installed. Use Install Skill to add the first package.'),
+    ).toBeInTheDocument()
+  })
+
+  it('renders an initial management read failure with a retry instead of an empty catalog', async () => {
+    const user = userEvent.setup()
+    let reads = 0
+    useAuthStore.getState().setToken('memory-only-token')
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((path: string) => {
+      if (path !== '/v1/admin/skills?profile=default') throw new Error(`Unexpected request: ${path}`)
+      reads += 1
+      if (reads <= 2) {
+        return Promise.resolve(jsonResponse(
+          { detail: 'Skill catalog unavailable' },
+          { status: 503, statusText: 'Unavailable' },
+        ))
+      }
+      return Promise.resolve(jsonResponse(management({
+        reference: [{ name: 'recovered', description: 'Recovered catalog.' }],
+      })))
+    }))
+
+    renderFeature()
+
+    expect(await screen.findByRole('alert', {}, { timeout: 5_000 })).toHaveTextContent(
+      'Skill catalog unavailable',
+    )
+    expect(screen.queryByText(/No organization Skills installed/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Retry Skill management' }))
+    expect(await screen.findByText('recovered')).toBeInTheDocument()
   })
 
   it('uploads the raw ZIP, closes on success, and renders the refetched disabled version', async () => {
@@ -252,6 +283,39 @@ describe('SkillAdministration', () => {
     expect(screen.getByText('safe.zip')).toBeInTheDocument()
     expect(screen.getByRole('dialog')).toBeInTheDocument()
     expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it('shows a mutation refetch failure instead of reporting install success', async () => {
+    const user = userEvent.setup()
+    let reads = 0
+    useAuthStore.getState().setToken('memory-only-token')
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((path: string) => {
+      if (path === '/v1/admin/skills?profile=default') {
+        reads += 1
+        if (reads === 1) return Promise.resolve(jsonResponse(management()))
+        return Promise.resolve(jsonResponse(
+          { detail: 'Skill catalog refresh failed' },
+          { status: 503, statusText: 'Unavailable' },
+        ))
+      }
+      if (path === '/v1/admin/skills/install') {
+        return Promise.resolve(jsonResponse({ name: 'safe', digest: installed.digest, version: installed.version }))
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    }))
+    renderFeature()
+    await screen.findByText('triage')
+
+    await user.click(screen.getByRole('button', { name: 'Install Skill' }))
+    const zip = new File(['PK\u0003\u0004'], 'safe.zip', { type: 'application/zip' })
+    await user.upload(screen.getByLabelText('Skill package ZIP file'), zip)
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Install Skill' }))
+
+    expect(await within(screen.getByRole('dialog')).findByRole('alert')).toHaveTextContent(
+      'Skill catalog refresh failed',
+    )
+    expect(screen.getByText('safe.zip')).toBeInTheDocument()
+    expect(screen.queryByText('Installed safe (abcdef12)')).not.toBeInTheDocument()
   })
 
   it('clears organization Skill rows and the selected package before a replacement token resolves', async () => {

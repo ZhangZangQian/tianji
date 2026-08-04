@@ -16,6 +16,7 @@ import pytest
 
 import tianji_ops_agent.skills.service as skill_service_module
 from tianji_ops_agent.domain.models import Actor, AuditEvent
+from tianji_ops_agent.skills.registry import RepositorySkillResolver, SkillRegistry
 from tianji_ops_agent.skills.service import InvalidSkillPackage, SkillService, _content_digest
 from tianji_ops_agent.storage.repositories import (
     InstalledSkillDigestConflict,
@@ -716,10 +717,10 @@ async def test_install_is_content_addressed_idempotent_and_records_actor_audit(
     assert event.call.arguments["new_digest"] == first.digest
 
 
-async def test_enable_disable_and_upgrade_switch_assignment_without_deleting_versions(
-    skill_service: SkillService, admin_actor: Actor
+async def test_enabling_older_version_after_upgrade_selects_only_that_root(
+    skill_service: SkillService, admin_actor: Actor, tmp_path: Path
 ) -> None:
-    """Would fail if assignment changes deleted installed content or did not atomically select a version."""
+    """Would fail if enable left two same-name versions active or hid a disabled assignment ID."""
     first = await skill_service.install_zip(
         org_id="org-1",
         archive=zip_bytes(
@@ -727,7 +728,7 @@ async def test_enable_disable_and_upgrade_switch_assignment_without_deleting_ver
         ),
         actor=admin_actor,
     )
-    enabled = await skill_service.enable(
+    await skill_service.enable(
         org_id="org-1", name="safe", digest=first.digest, profile="default", actor=admin_actor
     )
     disabled = await skill_service.disable(
@@ -742,10 +743,50 @@ async def test_enable_disable_and_upgrade_switch_assignment_without_deleting_ver
         profile="default",
         actor=admin_actor,
     )
+    duplicate = await skill_service.install_zip(
+        org_id="org-1",
+        archive=zip_bytes(
+            {"safe/SKILL.md": b"---\nname: safe\ndescription: Use when safe.\n---\n# v3\n"}
+        ),
+        actor=admin_actor,
+    )
+    duplicate_assignment = SkillAssignmentRecord.new(
+        organization_id="org-1",
+        installed_skill_id=duplicate.id,
+        agent_profile="default",
+        enabled=True,
+    )
+    await skill_service.repositories.skill_assignments.add(duplicate_assignment)
+    selected = await skill_service.enable(
+        org_id="org-1", name="safe", digest=first.digest, profile="default", actor=admin_actor
+    )
 
-    assert enabled.enabled is True
+    assignments = await skill_service.repositories.skill_assignments.for_profile(
+        "org-1", "default"
+    )
+    enabled = [assignment for assignment in assignments if assignment.enabled]
+    projected = await skill_service.list_installed(
+        org_id="org-1", profile="default", actor=admin_actor
+    )
+    projected_by_id = {version.id: version for version in projected}
+    trusted_root = tmp_path / "trusted-skills"
+    trusted_root.mkdir()
+    resolver = RepositorySkillResolver(
+        trusted_registry=SkillRegistry(trusted_root),
+        installed_root=tmp_path / "data" / "skills",
+        repositories=skill_service.repositories,
+    )
+
+    assert enabled == [selected]
     assert disabled.enabled is False
     assert upgraded.installed_skill_id != first.id
+    assert projected_by_id[first.id].enabled is True
+    assert projected_by_id[first.id].assignment_id == selected.id
+    assert projected_by_id[upgraded.installed_skill_id].enabled is False
+    assert projected_by_id[upgraded.installed_skill_id].assignment_id == upgraded.id
+    assert projected_by_id[duplicate.id].enabled is False
+    assert projected_by_id[duplicate.id].assignment_id == duplicate_assignment.id
+    assert await resolver.enabled_roots("org-1", "default") == [Path(first.content_root)]
     assert Path(first.content_root).is_dir()
 
 
