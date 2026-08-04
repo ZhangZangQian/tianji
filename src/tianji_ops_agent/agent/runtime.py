@@ -149,17 +149,21 @@ class DeepAgentRuntime:
                 )
             else:
                 skill_roots = self._skill_registry.enabled_roots(context.org_id, context.agent_profile)
-            backend = self._workspace_factory(context)
-            if backend is None and skill_roots:
-                backend = _skill_backend(skill_roots)
+            workspace_backend = self._workspace_factory(context)
+            skill_sources = _skill_sources(skill_roots)
+            backend = (
+                _skill_backend(skill_roots, default_backend=workspace_backend)
+                if skill_roots
+                else workspace_backend
+            )
             agent = create_deep_agent(
                 model=self._model_gateway.get_model(context.model_profile),
                 tools=self._tool_provider(context),
                 system_prompt=build_system_prompt(context.operation),
-                skills=[str(path) for path in skill_roots] or None,
+                skills=skill_sources or None,
                 middleware=self._middleware_factory(context, tracker),
                 backend=backend,
-                permissions=_skill_permissions(skill_roots),
+                permissions=_skill_permissions(skill_sources),
                 checkpointer=self._checkpointer,
                 subagents=[],
             )
@@ -494,20 +498,49 @@ def _approval_interrupt_update(
     return namespace_path, _interrupt_sequence(data["__interrupt__"])
 
 
-def _skill_backend(skill_roots: Sequence[Path]) -> BackendProtocol:
+_PERSISTED_SKILLS_SOURCE = "/tianji-enabled-skills/"
+
+
+def _skill_sources(skill_roots: Sequence[Path]) -> list[str]:
+    """Return Deep Agents collection roots without exposing persisted version roots directly."""
+    sources = [str(root) for root in skill_roots if not (root / "SKILL.md").is_file()]
+    if any((root / "SKILL.md").is_file() for root in skill_roots):
+        sources.append(_PERSISTED_SKILLS_SOURCE)
+    return sources
+
+
+def _skill_backend(
+    skill_roots: Sequence[Path], *, default_backend: BackendProtocol | None = None
+) -> BackendProtocol:
+    """Mount trusted collections and an isolated virtual collection of persisted Skill versions."""
     routes: dict[str, BackendProtocol] = {
         f"{root.as_posix().rstrip('/')}/": FilesystemBackend(root_dir=root, virtual_mode=True)
         for root in skill_roots
+        if not (root / "SKILL.md").is_file()
     }
-    return CompositeBackend(default=StateBackend(), routes=routes)
+    persisted_roots = [root for root in skill_roots if (root / "SKILL.md").is_file()]
+    if persisted_roots:
+        mounted_names: dict[str, int] = {}
+        persisted_routes: dict[str, BackendProtocol] = {}
+        for root in persisted_roots:
+            index = mounted_names.get(root.name, 0) + 1
+            mounted_names[root.name] = index
+            mounted_name = root.name if index == 1 else f"{root.name}-{index}"
+            persisted_routes[f"/{mounted_name}/"] = FilesystemBackend(
+                root_dir=root, virtual_mode=True
+            )
+        routes[_PERSISTED_SKILLS_SOURCE] = CompositeBackend(
+            default=StateBackend(), routes=persisted_routes
+        )
+    return CompositeBackend(default=default_backend or StateBackend(), routes=routes)
 
 
-def _skill_permissions(skill_roots: Sequence[Path]) -> list[FilesystemPermission]:
+def _skill_permissions(skill_sources: Sequence[str]) -> list[FilesystemPermission]:
     return [
         FilesystemPermission(
             operations=["write"],
-            paths=[f"{root.as_posix().rstrip('/')}/**"],
+            paths=[f"{source.rstrip('/')}/**"],
             mode="deny",
         )
-        for root in skill_roots
+        for source in skill_sources
     ]

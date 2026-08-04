@@ -131,3 +131,30 @@ At this point in the fix history, the install/upgrade repository transaction and
 - Fresh scoped review against `c83051146d56a23dad15c4aa437cdf463b9cf10b`: no Critical or Important findings; readiness `yes`.
 - The reviewer confirmed that different-digest upgrades serialize before assignment reads, compensation waits on the digest lock, rename races reuse only a directory destination, PostgreSQL-specific exceptions remain confined to the adapter, and lock ordering has no current cycle.
 - Two non-blocking follow-ups were noted: preserve the original operation exception if the compensation check itself fails, and add direct PostgreSQL coverage for semantic digest-conflict translation versus unrelated uniqueness violations.
+
+## Task 14 fix round 2: persisted Skill runtime discovery
+
+### Root cause and documented boundary
+
+- Context7 Deep Agents documentation for `/langchain-ai/deepagents` confirms that `SkillsMiddleware` treats every `skills` source as a *collection root*: it calls `backend.ls(source_path)`, keeps direct child directories, then downloads `<child>/SKILL.md`.
+- `RepositorySkillResolver.enabled_roots` correctly restricted persisted paths to the enabled organization/profile immutable digest directory, but `DeepAgentRuntime` passed that directory directly as a source. Its direct child is `SKILL.md` (a file), not a Skill directory, so the middleware discovered zero persisted Skills.
+
+### TDD evidence
+
+- RED: `uv run pytest tests/unit/skills/test_enabled_resolver.py::test_enabled_persisted_skill_is_discoverable_only_for_its_exact_assignment -q` — failed with `{'reference'} == {'reference', 'safe'}`. The test exercised the real Deep Agents `_list_skills` discovery boundary across the resolver's exact org/profile selection: the enabled `safe` immutable version was absent while disabled, different-profile, and foreign versions were not part of the source set.
+- GREEN: the finalized test invokes a real `create_deep_agent(...).astream(..., stream_mode="updates")` and asserts the actual `SkillsMiddleware.before_agent` metadata is exactly `{"reference", "safe"}`. It validates the production middleware boundary, not a mock.
+
+### Design
+
+- Reference Skill roots remain direct filesystem collection sources and retain their existing read-only route mounts.
+- Each persisted immutable digest directory is mounted behind a fixed virtual aggregate source, `/tianji-enabled-skills/`. An inner `CompositeBackend` presents each selected directory as a direct child, so Deep Agents sees `<virtual child>/SKILL.md` exactly as documented.
+- Only validated paths returned by `RepositorySkillResolver` enter that aggregate; disabled, cross-profile, and cross-organization records are never mounted. No symlinks or copies are used, and filesystem writes remain explicitly denied for both reference and virtual persisted sources.
+- When a workspace backend exists, it is preserved as the outer default backend while the trusted Skill routes are overlaid, so Skill discovery no longer disappears in workspace-backed runs.
+
+### Verification
+
+- Focused resolver/runtime/package/reference/API/PostgreSQL suite: `48 passed in 1.11s`.
+- Full: `uv run pytest -q` — `634 passed, 3 skipped in 9.26s`.
+- `uv run mypy src` — `Success: no issues found in 55 source files`.
+- `uv run ruff check .` — `All checks passed!`.
+- `uv run python -m compileall -q src tests`, `uv lock --check` (`Resolved 94 packages in 12ms`), `docker compose config -q`, and `git diff --check` all exited 0.

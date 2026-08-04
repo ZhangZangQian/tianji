@@ -3,7 +3,11 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from deepagents import create_deep_agent
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from langchain_core.messages import HumanMessage
 
+from tianji_ops_agent.agent.runtime import _skill_backend, _skill_sources
 from tianji_ops_agent.skills.registry import RepositorySkillResolver, SkillRegistry
 from tianji_ops_agent.storage.repositories import InstalledSkillRecord, SkillAssignmentRecord
 
@@ -79,6 +83,63 @@ async def test_repository_resolver_uses_only_enabled_exact_org_profile_paths(tmp
     roots = await resolver.enabled_roots("org-1", "triage")
 
     assert roots == [trusted, Path(allowed.content_root)]
+
+
+async def test_enabled_persisted_skill_is_discoverable_only_for_its_exact_assignment(
+    tmp_path: Path,
+) -> None:
+    """Would fail if an enabled immutable Skill directory were passed as a collection root."""
+    root = tmp_path / "data" / "skills"
+    trusted = tmp_path / "trusted"
+    reference = trusted / "reference"
+    reference.mkdir(parents=True)
+    (reference / "SKILL.md").write_text(
+        "---\nname: reference\ndescription: Use when reference.\n---\n", encoding="utf-8"
+    )
+    allowed = _skill(root, "org-1", "safe", "a" * 64)
+    disabled = _skill(root, "org-1", "disabled", "b" * 64)
+    other_profile = _skill(root, "org-1", "other-profile", "c" * 64)
+    foreign = _skill(root, "org-2", "foreign", "d" * 64)
+    assignments = [
+        SkillAssignmentRecord.new(
+            organization_id="org-1", installed_skill_id=allowed.id, agent_profile="triage"
+        ),
+        SkillAssignmentRecord.new(
+            organization_id="org-1",
+            installed_skill_id=disabled.id,
+            agent_profile="triage",
+            enabled=False,
+        ),
+        SkillAssignmentRecord.new(
+            organization_id="org-1", installed_skill_id=other_profile.id, agent_profile="other"
+        ),
+        SkillAssignmentRecord.new(
+            organization_id="org-2", installed_skill_id=foreign.id, agent_profile="triage"
+        ),
+    ]
+    resolver = RepositorySkillResolver(
+        trusted_registry=SkillRegistry(trusted),
+        installed_root=root,
+        repositories=_Repositories([allowed, disabled, other_profile, foreign], assignments),
+    )
+
+    roots = await resolver.enabled_roots("org-1", "triage")
+    backend = _skill_backend(roots)
+    agent = create_deep_agent(
+        model=FakeListChatModel(responses=["unused"]),
+        backend=backend,
+        skills=_skill_sources(roots),
+        subagents=[],
+    )
+    stream = agent.astream(
+        {"messages": [HumanMessage(content="inspect workload health")]}, stream_mode="updates"
+    )
+    update = await anext(stream)
+    await stream.aclose()
+    metadata = update["SkillsMiddleware.before_agent"]["skills_metadata"]
+    discovered = {skill["name"] for skill in metadata}
+
+    assert discovered == {"reference", "safe"}
 
 
 async def test_repository_resolver_rejects_malicious_persisted_content_root(tmp_path: Path) -> None:
