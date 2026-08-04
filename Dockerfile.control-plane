@@ -1,0 +1,42 @@
+# syntax=docker/dockerfile:1.7
+
+FROM node:24-alpine AS workbench-builder
+WORKDIR /build/web
+COPY web/package.json web/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
+FROM python:3.13-slim-bookworm AS python-dependencies
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy
+WORKDIR /app
+RUN python -m pip install --no-cache-dir uv==0.11.28
+COPY pyproject.toml uv.lock ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --no-install-project
+
+FROM python:3.13-slim-bookworm AS runtime
+ENV PATH=/app/.venv/bin:$PATH \
+    PYTHONPATH=/app/src \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+WORKDIR /app
+RUN groupadd --gid 10001 tianji \
+    && useradd --uid 10001 --gid tianji --no-create-home \
+        --home-dir /nonexistent --shell /usr/sbin/nologin tianji \
+    && mkdir -p /app/data /app/config \
+    && chown -R 10001:10001 /app
+COPY --from=python-dependencies --chown=10001:10001 /app/.venv /app/.venv
+COPY --chown=10001:10001 src /app/src
+COPY --from=workbench-builder --chown=10001:10001 \
+    /build/src/tianji_ops_agent/web/dist /app/src/tianji_ops_agent/web/dist
+COPY --chown=10001:10001 migrations /app/migrations
+COPY --chown=10001:10001 skills /app/skills
+COPY --chown=10001:10001 config/model_profiles.example.json /app/config/model_profiles.json
+USER 10001:10001
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).read()"]
+CMD ["uvicorn", "tianji_ops_agent.api.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]

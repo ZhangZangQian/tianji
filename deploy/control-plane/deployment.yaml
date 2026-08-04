@@ -1,0 +1,88 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tianji-control-plane
+  namespace: tianji-system
+  labels:
+    app.kubernetes.io/name: tianji-control-plane
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tianji-control-plane
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tianji-control-plane
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: control-plane
+          image: tianji-ops-agent-control-plane:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: TIANJI_AGENT_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: tianji-control-plane-secrets
+                  key: database-url
+            - name: TIANJI_AGENT_JWT_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: tianji-control-plane-secrets
+                  key: jwt-signing-key
+            - name: TIANJI_AGENT_JWT_ISSUER
+              valueFrom:
+                configMapKeyRef:
+                  name: tianji-control-plane-config
+                  key: jwt-issuer
+            - name: TIANJI_AGENT_JWT_AUDIENCE
+              valueFrom:
+                configMapKeyRef:
+                  name: tianji-control-plane-config
+                  key: jwt-audience
+            - name: TIANJI_AGENT_RUNTIME_COMPOSITION_FACTORY
+              valueFrom:
+                configMapKeyRef:
+                  name: tianji-control-plane-config
+                  key: runtime-composition-factory
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: data
+              mountPath: /app/data
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+        - name: data
+          emptyDir:
+            sizeLimit: 1Gi
