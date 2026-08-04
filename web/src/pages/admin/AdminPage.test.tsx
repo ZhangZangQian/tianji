@@ -24,7 +24,13 @@ describe('AdminPage', () => {
       expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer memory-only-token')
       if (path === '/v1/admin/clusters') return Promise.resolve(jsonResponse([{ id: 'cluster-1', name: 'Payments' }]))
       if (path === '/v1/admin/models') return Promise.resolve(jsonResponse([{ id: 'model-1', provider: 'openai', model: 'gpt-5' }]))
-      if (path === '/v1/admin/skills') return Promise.resolve(jsonResponse([{ name: 'triage', description: 'Triage incidents' }]))
+      if (path === '/v1/admin/skills?profile=default') {
+        return Promise.resolve(jsonResponse({
+          profile: 'default',
+          reference: [{ name: 'triage', description: 'Triage incidents' }],
+          installed: [],
+        }))
+      }
       throw new Error(`Unexpected request: ${path}`)
     })
     vi.stubGlobal('fetch', fetchMock)
@@ -49,7 +55,13 @@ describe('AdminPage', () => {
       if (actor === 'Bearer actor-a') {
         if (path === '/v1/admin/clusters') return Promise.resolve(jsonResponse([{ id: 'a-1', name: 'Actor A cluster' }]))
         if (path === '/v1/admin/models') return Promise.resolve(jsonResponse([{ id: 'a-2', provider: 'actor-a', model: 'model-a' }]))
-        if (path === '/v1/admin/skills') return Promise.resolve(jsonResponse([{ name: 'actor-a', description: 'Actor A skill' }]))
+        if (path === '/v1/admin/skills?profile=default') {
+          return Promise.resolve(jsonResponse({
+            profile: 'default',
+            reference: [{ name: 'actor-a', description: 'Actor A skill' }],
+            installed: [],
+          }))
+        }
       }
       if (actor === 'Bearer actor-b') {
         return new Promise<Response>((resolve) => actorBResponses.push(resolve))
@@ -74,7 +86,11 @@ describe('AdminPage', () => {
 
     actorBResponses[0]?.(jsonResponse([{ id: 'b-1', name: 'Actor B cluster' }]))
     actorBResponses[1]?.(jsonResponse([{ id: 'b-2', provider: 'actor-b', model: 'model-b' }]))
-    actorBResponses[2]?.(jsonResponse([{ name: 'actor-b', description: 'Actor B skill' }]))
+    actorBResponses[2]?.(jsonResponse({
+      profile: 'default',
+      reference: [{ name: 'actor-b', description: 'Actor B skill' }],
+      installed: [],
+    }))
     expect(await screen.findByText('Actor B cluster')).toBeInTheDocument()
   })
 })

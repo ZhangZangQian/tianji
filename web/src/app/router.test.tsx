@@ -63,7 +63,11 @@ describe('workbench routes', () => {
     server.use(
       http.get('/v1/admin/clusters', () => HttpResponse.json([])),
       http.get('/v1/admin/models', () => HttpResponse.json([])),
-      http.get('/v1/admin/skills', () => HttpResponse.json([])),
+      http.get('/v1/admin/skills', () => HttpResponse.json({
+        profile: 'default',
+        reference: [{ name: 'triage', description: 'Triage incidents' }],
+        installed: [],
+      })),
     )
     renderRoute('/admin')
 

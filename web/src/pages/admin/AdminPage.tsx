@@ -2,11 +2,11 @@ import { useQuery } from '@tanstack/react-query'
 import { Card, List, Result, Space, Typography } from 'antd'
 
 import { useAuthStore } from '@/features/auth-session/model/auth-store'
+import { useSkillManagement } from '@/features/skill-administration/api/useSkillAdministration'
 import { apiRequest } from '@/shared/api/api-client'
 
 type ClusterCatalogEntry = { id: string; name: string; external_id?: string; environment_id?: string | null }
 type ModelCatalogEntry = { id: string; provider: string; model: string }
-type SkillCatalogEntry = { name: string; description: string }
 
 export function AdminPage() {
   const token = useAuthStore((state) => state.token)
@@ -20,11 +20,7 @@ export function AdminPage() {
     queryFn: () => apiRequest<ModelCatalogEntry[]>('/v1/admin/models', { token }),
     enabled: Boolean(token),
   })
-  const skills = useQuery({
-    queryKey: ['admin', 'skills'],
-    queryFn: () => apiRequest<SkillCatalogEntry[]>('/v1/admin/skills', { token }),
-    enabled: Boolean(token),
-  })
+  const skills = useSkillManagement('default')
   if (!token) {
     return (
       <Result
@@ -58,7 +54,7 @@ export function AdminPage() {
         <CatalogCard
           title="Skills"
           loading={skills.isLoading}
-          entries={skills.data ?? []}
+          entries={skills.data?.reference ?? []}
           render={(entry) => `${entry.name} · ${entry.description}`}
         />
       </Space>
