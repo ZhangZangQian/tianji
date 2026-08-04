@@ -26,19 +26,19 @@ function renderDrawer(overrides: Partial<React.ComponentProps<typeof SkillPackag
 
 describe('SkillPackageDrawer', () => {
   it.each([
-    ['no file', undefined],
-    ['an empty ZIP', new File([], 'safe.zip', { type: 'application/zip' })],
-    ['a text file', new File(['not a package'], 'safe.txt', { type: 'text/plain' })],
-    ['a ZIP larger than 2 MiB', tooLarge],
-  ])('does not submit %s', async (_, file) => {
-    const user = userEvent.setup()
+    ['no file', undefined, 'Select a Skill package ZIP file.'],
+    ['an empty ZIP', new File([], 'safe.zip', { type: 'application/zip' }), 'Skill packages cannot be empty.'],
+    ['a text file', new File(['not a package'], 'safe.txt', { type: 'text/plain' }), 'Skill packages must use a .zip filename.'],
+    ['a ZIP larger than 2 MiB', tooLarge, 'Skill packages cannot exceed 2 MiB.'],
+  ])('does not submit %s', async (_, file, expectedError) => {
+    const user = userEvent.setup({ applyAccept: false })
     const { onSubmit } = renderDrawer()
 
     if (file) await user.upload(screen.getByLabelText('Skill package ZIP file'), file)
     await user.click(screen.getByRole('button', { name: 'Install Skill' }))
 
     expect(onSubmit).not.toHaveBeenCalled()
-    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(expectedError)
   })
 
   it('accepts a ZIP at exactly the 2 MiB limit', async () => {
@@ -86,7 +86,7 @@ describe('SkillPackageDrawer', () => {
     expect(screen.getByText('safe.zip')).toBeInTheDocument()
 
     rerender(
-      <SkillPackageDrawer error={null} mode="upgrade" skillName="safe" onClose={onClose} onSubmit={vi.fn()} open pending={false} />,
+      <SkillPackageDrawer key="upgrade:safe" error={null} mode="upgrade" skillName="safe" onClose={onClose} onSubmit={vi.fn()} open pending={false} />,
     )
     expect(screen.queryByText('safe.zip')).not.toBeInTheDocument()
     expect(screen.getByText('Skill: safe')).toBeInTheDocument()
@@ -94,5 +94,28 @@ describe('SkillPackageDrawer', () => {
 
     await user.click(screen.getByRole('button', { name: 'Close' }))
     expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('does not resurrect a replaced mode\'s selected file or validation error', async () => {
+    const user = userEvent.setup({ applyAccept: false })
+    const { onClose, rerender } = renderDrawer()
+    const nonZip = new File(['not a package'], 'safe.txt', { type: 'text/plain' })
+
+    await user.upload(screen.getByLabelText('Skill package ZIP file'), nonZip)
+    await user.click(screen.getByRole('button', { name: 'Install Skill' }))
+    expect(screen.getByText('safe.txt')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('Skill packages must use a .zip filename.')
+
+    rerender(
+      <SkillPackageDrawer key="upgrade:safe" error={null} mode="upgrade" profile="default" skillName="safe" onClose={onClose} onSubmit={vi.fn()} open pending={false} />,
+    )
+    expect(screen.queryByText('safe.txt')).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    rerender(
+      <SkillPackageDrawer key="install" error={null} mode="install" onClose={onClose} onSubmit={vi.fn()} open pending={false} />,
+    )
+    expect(screen.queryByText('safe.txt')).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })

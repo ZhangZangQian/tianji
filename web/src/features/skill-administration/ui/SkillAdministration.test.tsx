@@ -166,6 +166,38 @@ describe('SkillAdministration', () => {
     expect(screen.getByRole('button', { name: 'Enable safe version 11111111' })).toBeInTheDocument()
   })
 
+  it('submits an open upgrade for the profile that selected its version', async () => {
+    const user = userEvent.setup()
+    useAuthStore.getState().setToken('memory-only-token')
+    const fetchMock = vi.fn().mockImplementation((path: string) => {
+      if (path === '/v1/admin/skills?profile=default') return Promise.resolve(jsonResponse(management()))
+      if (path === '/v1/admin/skills?profile=profile-a') return Promise.resolve(jsonResponse(management({ profile: 'profile-a', installed: [installed] })))
+      if (path === '/v1/admin/skills?profile=profile-b') return Promise.resolve(jsonResponse(management({ profile: 'profile-b' })))
+      if (path.startsWith('/v1/admin/skills/safe/upgrade?profile=')) {
+        return Promise.resolve(jsonResponse({ id: 'assignment-a', installed_skill_id: installed.id, profile: 'profile-a', enabled: true }))
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderFeature()
+
+    await screen.findByText('triage')
+    await user.clear(screen.getByLabelText('Agent profile'))
+    await user.type(screen.getByLabelText('Agent profile'), 'profile-a')
+    await user.click(await screen.findByRole('button', { name: 'Upgrade safe version abcdef12' }))
+    expect(screen.getByText('Profile: profile-a')).toBeInTheDocument()
+
+    await user.clear(screen.getByLabelText('Agent profile'))
+    await user.type(screen.getByLabelText('Agent profile'), 'profile-b')
+    await screen.findByText('Installed versions for profile-b')
+    expect(screen.getByText('Profile: profile-a')).toBeInTheDocument()
+    await user.upload(screen.getByLabelText('Skill package ZIP file'), new File(['PK\u0003\u0004'], 'safe.zip', { type: 'application/zip' }))
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Upgrade Skill' }))
+
+    await waitFor(() => expect(fetchMock.mock.calls.map(([path]) => path)).toContain('/v1/admin/skills/safe/upgrade?profile=profile-a'))
+    expect(fetchMock.mock.calls.map(([path]) => path)).not.toContain('/v1/admin/skills/safe/upgrade?profile=profile-b')
+  })
+
   it('sends the selected profile for enable and disable and only refetches Skill data', async () => {
     const user = userEvent.setup()
     useAuthStore.getState().setToken('memory-only-token')

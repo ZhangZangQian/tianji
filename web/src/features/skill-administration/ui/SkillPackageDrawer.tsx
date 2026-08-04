@@ -7,6 +7,7 @@ const MAX_PACKAGE_SIZE = 2 * 1024 * 1024
 export type SkillPackageDrawerProps = {
   mode: 'install' | 'upgrade'
   skillName?: string
+  profile?: string
   open: boolean
   pending: boolean
   error: string | null
@@ -22,43 +23,37 @@ function packageError(file: File | null): string | null {
   return null
 }
 
-export function SkillPackageDrawer({ mode, skillName, open, pending, error, onClose, onSubmit }: SkillPackageDrawerProps) {
+export function SkillPackageDrawer({ mode, skillName, profile, open, pending, error, onClose, onSubmit }: SkillPackageDrawerProps) {
   const [file, setFile] = useState<File | null>(null)
-  const [fileScope, setFileScope] = useState<string | null>(null)
   const [validationError, setValidationError] = useState<string | null>(null)
-  const scope = `${mode}:${skillName ?? ''}`
-  const selectedFile = fileScope === scope ? file : null
 
   const uploadProps: UploadProps = {
     accept: '.zip,application/zip,application/x-zip-compressed',
     beforeUpload: () => false,
-    fileList: selectedFile ? [{ uid: 'skill-package', name: selectedFile.name, status: 'done', originFileObj: selectedFile as UploadFile['originFileObj'] }] : [],
+    fileList: file ? [{ uid: 'skill-package', name: file.name, status: 'done', originFileObj: file as UploadFile['originFileObj'] }] : [],
     maxCount: 1,
     onChange: (info) => {
       if (info.file.status === 'removed') {
         setFile(null)
-        setFileScope(null)
         setValidationError(null)
         return
       }
       const selected = info.file instanceof File ? info.file : info.file.originFileObj
       setFile(selected ?? null)
-      setFileScope(scope)
       setValidationError(null)
     },
   }
 
   async function submit() {
-    const nextValidationError = packageError(selectedFile)
+    const nextValidationError = packageError(file)
     if (nextValidationError) {
       setValidationError(nextValidationError)
       return
     }
-    if (!selectedFile) return
+    if (!file) return
     try {
-      await onSubmit(selectedFile)
+      await onSubmit(file)
       setFile(null)
-      setFileScope(null)
       setValidationError(null)
       onClose()
     } catch {
@@ -68,7 +63,6 @@ export function SkillPackageDrawer({ mode, skillName, open, pending, error, onCl
 
   function close() {
     setFile(null)
-    setFileScope(null)
     setValidationError(null)
     onClose()
   }
@@ -80,6 +74,7 @@ export function SkillPackageDrawer({ mode, skillName, open, pending, error, onCl
     <Drawer destroyOnHidden={false} onClose={close} open={open} size="default" title={mode === 'install' ? 'Install Skill' : 'Upgrade Skill'}>
       <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
         {mode === 'upgrade' && <Typography.Text>Skill: {skillName}</Typography.Text>}
+        {mode === 'upgrade' && profile && <Typography.Text>Profile: {profile}</Typography.Text>}
         {displayedError && <Alert showIcon title={displayedError} type="error" />}
         <Upload.Dragger aria-label="Skill package ZIP file" {...uploadProps}>
           <Typography.Text strong>Drop a Skill package ZIP here</Typography.Text>

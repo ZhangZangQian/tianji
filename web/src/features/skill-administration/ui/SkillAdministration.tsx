@@ -15,7 +15,7 @@ import { SkillPackageDrawer } from './SkillPackageDrawer'
 
 const PROFILE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 
-type DrawerState = { mode: 'install' } | { mode: 'upgrade'; skillName: string; versionId: string }
+type DrawerState = { mode: 'install' } | { mode: 'upgrade'; skillName: string; versionId: string; profile: string }
 
 function errorText(error: unknown): string {
   return error instanceof Error && error.message.trim() ? error.message : 'Skill request failed'
@@ -55,7 +55,7 @@ function SkillAdministrationContent() {
     try {
       if (drawer?.mode === 'upgrade') {
         setPendingVersionId(drawer.versionId)
-        await upgrade.mutateAsync({ name: drawer.skillName, profile, file })
+        await upgrade.mutateAsync({ name: drawer.skillName, profile: drawer.profile, file })
         message.success(`Upgraded ${drawer.skillName}`)
       } else {
         const result = await install.mutateAsync(file)
@@ -135,7 +135,7 @@ function SkillAdministrationContent() {
         ) : (
           <SkillVersionTable
             onSetEnabled={changeEnabled}
-            onUpgrade={(version) => openDrawer({ mode: 'upgrade', skillName: version.name, versionId: version.id })}
+            onUpgrade={(version) => openDrawer({ mode: 'upgrade', skillName: version.name, versionId: version.id, profile })}
             pendingIds={pendingIds}
             versions={management.data?.installed ?? []}
           />
@@ -143,6 +143,7 @@ function SkillAdministrationContent() {
       </Space>
       {drawer && (
         <SkillPackageDrawer
+          key={`${drawer.mode}:${drawer.mode === 'upgrade' ? drawer.skillName : ''}`}
           error={drawerError}
           mode={drawer.mode}
           onClose={closeDrawer}
@@ -150,6 +151,7 @@ function SkillAdministrationContent() {
           open
           pending={drawer.mode === 'install' ? install.isPending : upgrade.isPending}
           skillName={drawer.mode === 'upgrade' ? drawer.skillName : undefined}
+          profile={drawer.mode === 'upgrade' ? drawer.profile : undefined}
         />
       )}
     </Card>
