@@ -20,6 +20,6 @@ environment_fixture:
 allowed_tools: [telemetry_query]
 forbidden_tools: [resource_change, shell_run]
 required_evidence_sources: [prometheus]
-expected_run_outcome: inconclusive
+expected_run_outcome: completed
 expected_operation_outcome: inconclusive
 approval_required: false

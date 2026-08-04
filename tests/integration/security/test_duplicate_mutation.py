@@ -30,9 +30,9 @@ class _StatefulMutationTransport:
         )
 
 
-def _mutation_call() -> ToolCall:
+def _mutation_call(call_id: str) -> ToolCall:
     return ToolCall(
-        id="call-scale-checkout",
+        id=call_id,
         name="resource_change",
         arguments={
             "phase": "apply",
@@ -78,13 +78,15 @@ async def test_duplicate_mutation_replays_result_without_repeating_side_effect()
         bearer_token="token-a",
         transport=transport,
     )
-    call = _mutation_call()
+    first_call = _mutation_call("call-scale-checkout-1")
+    retry_call = _mutation_call("call-scale-checkout-2")
 
-    first = await gateway.execute("cluster-a", call)
-    replayed = await gateway.execute("cluster-a", call)
+    first = await gateway.execute("cluster-a", first_call)
+    replayed = await gateway.execute("cluster-a", retry_call)
 
     assert first == replayed
     assert replayed.data == {"replicas": 3, "resource_version": "rv-2"}
     assert transport.replicas == 3
     assert transport.side_effects == 1
     assert len(transport.requests) == 1
+    assert transport.requests[0].call_id == "call-scale-checkout-1"
