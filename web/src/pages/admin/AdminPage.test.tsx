@@ -43,13 +43,16 @@ describe('AdminPage', () => {
 
     expect(await screen.findByText('Payments')).toBeInTheDocument()
     expect(screen.getByText('openai · gpt-5')).toBeInTheDocument()
-    expect(screen.getByText('triage · Triage incidents')).toBeInTheDocument()
+    expect(screen.getByText('triage')).toBeInTheDocument()
+    expect(screen.getByText('Triage incidents')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Install Skill' })).toBeInTheDocument()
+    expect(screen.getByText(/Skill lifecycle management/)).toBeInTheDocument()
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
     expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
   it('removes actor A catalog data before actor B pending queries render', async () => {
-    const actorBResponses: Array<(response: Response) => void> = []
+    const actorBResponses = new Map<string, (response: Response) => void>()
     const fetchMock = vi.fn().mockImplementation((path: string, init?: RequestInit) => {
       const actor = new Headers(init?.headers).get('Authorization')
       if (actor === 'Bearer actor-a') {
@@ -64,7 +67,7 @@ describe('AdminPage', () => {
         }
       }
       if (actor === 'Bearer actor-b') {
-        return new Promise<Response>((resolve) => actorBResponses.push(resolve))
+        return new Promise<Response>((resolve) => actorBResponses.set(path, resolve))
       }
       throw new Error(`Unexpected request: ${path}`)
     })
@@ -79,14 +82,14 @@ describe('AdminPage', () => {
     expect(await screen.findByText('Actor A cluster')).toBeInTheDocument()
     useAuthStore.getState().setToken('actor-b')
 
-    await vi.waitFor(() => expect(actorBResponses).toHaveLength(3))
+    await vi.waitFor(() => expect(actorBResponses.size).toBe(3))
     expect(screen.queryByText('Actor A cluster')).not.toBeInTheDocument()
     expect(screen.queryByText('actor-a · model-a')).not.toBeInTheDocument()
-    expect(screen.queryByText('actor-a · Actor A skill')).not.toBeInTheDocument()
+    expect(screen.queryByText('Actor A skill')).not.toBeInTheDocument()
 
-    actorBResponses[0]?.(jsonResponse([{ id: 'b-1', name: 'Actor B cluster' }]))
-    actorBResponses[1]?.(jsonResponse([{ id: 'b-2', provider: 'actor-b', model: 'model-b' }]))
-    actorBResponses[2]?.(jsonResponse({
+    actorBResponses.get('/v1/admin/clusters')?.(jsonResponse([{ id: 'b-1', name: 'Actor B cluster' }]))
+    actorBResponses.get('/v1/admin/models')?.(jsonResponse([{ id: 'b-2', provider: 'actor-b', model: 'model-b' }]))
+    actorBResponses.get('/v1/admin/skills?profile=default')?.(jsonResponse({
       profile: 'default',
       reference: [{ name: 'actor-b', description: 'Actor B skill' }],
       installed: [],

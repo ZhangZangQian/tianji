@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Card, List, Result, Space, Typography } from 'antd'
 
 import { useAuthStore } from '@/features/auth-session/model/auth-store'
-import { useSkillManagement } from '@/features/skill-administration/api/useSkillAdministration'
+import { SkillAdministration } from '@/features/skill-administration/ui/SkillAdministration'
 import { apiRequest } from '@/shared/api/api-client'
 
 type ClusterCatalogEntry = { id: string; name: string; external_id?: string; environment_id?: string | null }
@@ -20,7 +20,6 @@ export function AdminPage() {
     queryFn: () => apiRequest<ModelCatalogEntry[]>('/v1/admin/models', { token }),
     enabled: Boolean(token),
   })
-  const skills = useSkillManagement('default')
   if (!token) {
     return (
       <Result
@@ -36,7 +35,7 @@ export function AdminPage() {
         Administration
       </Typography.Title>
       <Typography.Paragraph>
-        Read-only catalogs are served by the administrator-authorized API boundary.
+        Administrator-authorized cluster and model catalogs, plus Skill lifecycle management for each Agent profile.
       </Typography.Paragraph>
       <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
         <CatalogCard
@@ -51,12 +50,7 @@ export function AdminPage() {
           entries={models.data ?? []}
           render={(entry) => `${entry.provider} · ${entry.model}`}
         />
-        <CatalogCard
-          title="Skills"
-          loading={skills.isLoading}
-          entries={skills.data?.reference ?? []}
-          render={(entry) => `${entry.name} · ${entry.description}`}
-        />
+        <SkillAdministration />
       </Space>
     </section>
   )

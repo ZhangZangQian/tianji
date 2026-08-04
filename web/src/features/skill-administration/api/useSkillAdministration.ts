@@ -30,10 +30,11 @@ function requireBearerToken(): string {
 
 export function useSkillManagement(profile: string) {
   const token = useAuthStore((state) => state.token)
+  const validProfile = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(profile)
   return useQuery({
     queryKey: skillKeys.management(profile),
     queryFn: () => getSkillManagement(requireBearerToken(), profile),
-    enabled: Boolean(token),
+    enabled: Boolean(token) && validProfile,
   })
 }
 
