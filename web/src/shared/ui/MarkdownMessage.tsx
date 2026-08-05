@@ -3,8 +3,8 @@ import ReactMarkdown from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
 import remarkGfm from 'remark-gfm'
 
-import './markdown.css'
 import 'highlight.js/styles/github.css'
+import './markdown.css'
 
 export const MarkdownMessage = memo(function MarkdownMessage({ text }: { text: string }) {
   return (

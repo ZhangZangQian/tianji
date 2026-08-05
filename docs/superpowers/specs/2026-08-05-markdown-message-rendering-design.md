@@ -15,7 +15,7 @@ Approach A: `react-markdown` + `remark-gfm` + `rehype-highlight`.
 - `react-markdown` parses Markdown into React elements. Raw HTML in message text is escaped by default and dangerous URLs (`javascript:`, …) are rejected by its default `urlTransform` — no `dangerouslySetInnerHTML`, no separate sanitizer.
 - `remark-gfm` adds tables, task lists, strikethrough, and autolinks.
 - `rehype-highlight` (highlight.js) adds syntax-highlighting classes to fenced code blocks.
-- Styling is applied per-node through `react-markdown`'s `components` map plus a small theme-aware CSS file for block-level elements (`pre`, `table`, `blockquote`, `a`).
+- Styling is applied via a scoped `markdown.css` (class `.tianji-markdown`) using react-markdown's default elements as-is — no `components` map.
 
 ## 3. Frontend Changes
 
@@ -31,16 +31,12 @@ Approach A: `react-markdown` + `remark-gfm` + `rehype-highlight`.
 Props: `{ text: string }`. Renders:
 
 ```tsx
-<ReactMarkdown
-  remarkPlugins={[remarkGfm]}
-  rehypePlugins={[rehypeHighlight]}
-  components={{ a, pre, code, table, blockquote, ... }}
->
+<ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]}>
   {text}
 </ReactMarkdown>
 ```
 
-- `components` map styles links with the theme primary color, code blocks with a monospace stack and background, tables with bordered rows, and blockquotes with a left rule.
+- No `components` map is used — all elements render with react-markdown's defaults and all styling lives in `markdown.css`, scoped under the `.tianji-markdown` wrapper class (see §3.4).
 - The component is memoized (`React.memo`) so re-parsing only happens when `text` actually changes (i.e., on each streamed delta, never on unrelated re-renders).
 
 ### 3.3 Message timeline: `web/src/pages/workspace/ui/MessageTimeline.tsx`

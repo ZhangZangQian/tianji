@@ -36,4 +36,9 @@ describe('MarkdownMessage', () => {
     expect(document.querySelector('[onerror]')).toBeNull()
     expect(screen.getByText(/<img src=x onerror="alert\(1\)">/)).not.toBeNull()
   })
+
+  it('does not render javascript: links as clickable hrefs', () => {
+    render(<MarkdownMessage text={'[x](javascript:alert(1))'} />)
+    expect(document.querySelector('a[href^="javascript:"]')).toBeNull()
+  })
 })
