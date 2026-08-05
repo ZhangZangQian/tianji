@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
+import '@/shared/i18n'
 import { ApprovalCard } from '@/entities/approval/ui/ApprovalCard'
 import { EvidenceLink } from '@/entities/evidence/ui/EvidenceLink'
 

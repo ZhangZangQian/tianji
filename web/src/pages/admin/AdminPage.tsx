@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Card, List, Result, Space, Typography } from 'antd'
+import { useTranslation } from 'react-i18next'
 
 import { useAuthStore } from '@/features/auth-session/model/auth-store'
 import { ExecutorConnections } from '@/features/executor-administration/ui/ExecutorConnections'
@@ -10,6 +11,7 @@ type ClusterCatalogEntry = { id: string; name: string; external_id?: string; env
 type ModelCatalogEntry = { id: string; provider: string; model: string }
 
 export function AdminPage() {
+  const { t } = useTranslation()
   const token = useAuthStore((state) => state.token)
   const clusters = useQuery({
     queryKey: ['admin', 'clusters'],
@@ -25,29 +27,27 @@ export function AdminPage() {
     return (
       <Result
         status="403"
-        title={<Typography.Title level={2}>Administrator access required</Typography.Title>}
-        subTitle="Provide a bearer token and the server will enforce the administrator role."
+        title={<Typography.Title level={2}>{t('admin.accessRequired')}</Typography.Title>}
+        subTitle={t('admin.accessRequiredHint')}
       />
     )
   }
   return (
     <section aria-labelledby="admin-title">
       <Typography.Title id="admin-title" level={2}>
-        Administration
+        {t('admin.title')}
       </Typography.Title>
-      <Typography.Paragraph>
-        Administrator-authorized cluster, executor, and model catalogs, plus Skill lifecycle management for each Agent profile.
-      </Typography.Paragraph>
+      <Typography.Paragraph>{t('admin.description')}</Typography.Paragraph>
       <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
         <CatalogCard
-          title="Clusters"
+          title={t('admin.clusters')}
           loading={clusters.isLoading}
           entries={clusters.data ?? []}
           render={(entry) => entry.name}
         />
         <ExecutorConnections />
         <CatalogCard
-          title="Models"
+          title={t('admin.models')}
           loading={models.isLoading}
           entries={models.data ?? []}
           render={(entry) => `${entry.provider} · ${entry.model}`}
@@ -69,10 +69,11 @@ function CatalogCard<Entry>({
   entries: Entry[]
   render(entry: Entry): string
 }) {
+  const { t } = useTranslation()
   return (
     <Card size="small" title={title} loading={loading}>
       <List
-        locale={{ emptyText: 'No entries available' }}
+        locale={{ emptyText: t('admin.noEntries') }}
         dataSource={entries}
         renderItem={(entry) => <List.Item>{render(entry)}</List.Item>}
       />

@@ -1,5 +1,6 @@
 import { Alert, Button, Card, Space, Tag, Typography } from 'antd'
 import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
 
 import type { WorkspaceApproval } from '@/entities/agent-event/model/types'
 
@@ -12,6 +13,7 @@ export function ApprovalCard({
   disabled?: boolean
   onDecision(id: string, approved: boolean): Promise<void>
 }) {
+  const { t } = useTranslation()
   const [submitting, setSubmitting] = useState(false)
   const [status, setStatus] = useState(approval.status)
   const [failed, setFailed] = useState(false)
@@ -29,15 +31,15 @@ export function ApprovalCard({
   }
   const terminal = status !== 'pending'
   return (
-    <Card size="small" title="Approval required" extra={<Tag>{status}</Tag>}>
+    <Card size="small" title={t('approvals.required')} extra={<Tag>{status}</Tag>}>
       <Typography.Paragraph>{approval.summary}</Typography.Paragraph>
-      {failed && <Alert type="error" showIcon title="Approval decision failed. Try again." />}
+      {failed && <Alert type="error" showIcon title={t('approvals.decisionFailed')} />}
       <Space style={{ marginTop: 12 }}>
         <Button type="primary" disabled={disabled || terminal} loading={submitting} onClick={() => void decide(true)}>
-          Approve
+          {t('approvals.approve')}
         </Button>
         <Button danger disabled={disabled || terminal || submitting} onClick={() => void decide(false)}>
-          Reject
+          {t('approvals.reject')}
         </Button>
       </Space>
     </Card>

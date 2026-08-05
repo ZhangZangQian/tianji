@@ -1,6 +1,7 @@
 import { Alert, Button, Drawer, Space, Typography, Upload } from 'antd'
 import type { UploadFile, UploadProps } from 'antd'
 import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
 
 const MAX_PACKAGE_SIZE = 2 * 1024 * 1024
 
@@ -15,17 +16,18 @@ export type SkillPackageDrawerProps = {
   onSubmit(file: File): Promise<void>
 }
 
-function packageError(file: File | null): string | null {
-  if (!file) return 'Select a Skill package ZIP file.'
-  if (!file.name.toLowerCase().endsWith('.zip')) return 'Skill packages must use a .zip filename.'
-  if (file.size <= 0) return 'Skill packages cannot be empty.'
-  if (file.size > MAX_PACKAGE_SIZE) return 'Skill packages cannot exceed 2 MiB.'
-  return null
-}
-
 export function SkillPackageDrawer({ mode, skillName, profile, open, pending, error, onClose, onSubmit }: SkillPackageDrawerProps) {
+  const { t } = useTranslation()
   const [file, setFile] = useState<File | null>(null)
   const [validationError, setValidationError] = useState<string | null>(null)
+
+  function packageError(selected: File | null): string | null {
+    if (!selected) return t('skills.validationZipRequired')
+    if (!selected.name.toLowerCase().endsWith('.zip')) return t('skills.validationZipExtension')
+    if (selected.size <= 0) return t('skills.validationZipEmpty')
+    if (selected.size > MAX_PACKAGE_SIZE) return t('skills.validationZipTooLarge')
+    return null
+  }
 
   const uploadProps: UploadProps = {
     accept: '.zip,application/zip,application/x-zip-compressed',
@@ -71,7 +73,7 @@ export function SkillPackageDrawer({ mode, skillName, profile, open, pending, er
     onClose()
   }
 
-  const submitLabel = mode === 'install' ? 'Install Skill' : 'Upgrade Skill'
+  const submitLabel = mode === 'install' ? t('skills.install') : t('skills.upgradeSkill')
   const displayedError = validationError ?? error
 
   return (
@@ -83,16 +85,16 @@ export function SkillPackageDrawer({ mode, skillName, profile, open, pending, er
       onClose={close}
       open={open}
       size="default"
-      title={mode === 'install' ? 'Install Skill' : 'Upgrade Skill'}
+      title={submitLabel}
     >
       <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-        {mode === 'upgrade' && <Typography.Text>Skill: {skillName}</Typography.Text>}
-        {mode === 'upgrade' && profile && <Typography.Text>Profile: {profile}</Typography.Text>}
+        {mode === 'upgrade' && <Typography.Text>{t('skills.skillField', { name: skillName })}</Typography.Text>}
+        {mode === 'upgrade' && profile && <Typography.Text>{t('skills.profileField', { profile })}</Typography.Text>}
         {displayedError && <Alert showIcon title={displayedError} type="error" />}
-        <Upload.Dragger aria-label="Skill package ZIP file" {...uploadProps}>
-          <Typography.Text strong>Drop a Skill package ZIP here</Typography.Text>
+        <Upload.Dragger aria-label={t('skills.zipAriaLabel')} {...uploadProps}>
+          <Typography.Text strong>{t('skills.dropZip')}</Typography.Text>
           <br />
-          <Typography.Text type="secondary">One ZIP file, up to 2 MiB.</Typography.Text>
+          <Typography.Text type="secondary">{t('skills.zipHint')}</Typography.Text>
         </Upload.Dragger>
         <Button disabled={pending} loading={pending} onClick={submit} type="primary">
           {submitLabel}

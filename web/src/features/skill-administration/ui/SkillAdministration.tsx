@@ -1,5 +1,6 @@
 import { App, Alert, Button, Card, Input, Space, Spin, Typography } from 'antd'
 import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
 
 import { SkillVersionTable } from '@/entities/skill/ui/SkillVersionTable'
 import type { InstalledSkillVersion } from '@/entities/skill/model/types'
@@ -16,10 +17,6 @@ import { SkillPackageDrawer } from './SkillPackageDrawer'
 
 type DrawerState = { mode: 'install' } | { mode: 'upgrade'; skillName: string; versionId: string; profile: string }
 
-function errorText(error: unknown): string {
-  return error instanceof Error && error.message.trim() ? error.message : 'Skill request failed'
-}
-
 export function SkillAdministration() {
   const token = useAuthStore((state) => state.token)
   return <SkillAdministrationContent key={token ?? 'unauthenticated'} />
@@ -27,6 +24,7 @@ export function SkillAdministration() {
 
 function SkillAdministrationContent() {
   const { message } = App.useApp()
+  const { t } = useTranslation()
   const [profileInput, setProfileInput] = useState('default')
   const [drawer, setDrawer] = useState<DrawerState | null>(null)
   const [drawerError, setDrawerError] = useState<string | null>(null)
@@ -38,6 +36,10 @@ function SkillAdministrationContent() {
   const install = useInstallSkill()
   const setEnabled = useSetSkillEnabled()
   const upgrade = useUpgradeSkill()
+
+  function errorText(error: unknown): string {
+    return error instanceof Error && error.message.trim() ? error.message : t('skills.requestFailed')
+  }
 
   function openDrawer(nextDrawer: DrawerState) {
     setDrawerError(null)
@@ -55,10 +57,10 @@ function SkillAdministrationContent() {
       if (drawer?.mode === 'upgrade') {
         setPendingVersionId(drawer.versionId)
         await upgrade.mutateAsync({ name: drawer.skillName, profile: drawer.profile, file })
-        message.success(`Upgraded ${drawer.skillName}`)
+        message.success(t('skills.upgraded', { name: drawer.skillName }))
       } else {
         const result = await install.mutateAsync(file)
-        message.success(`Installed ${result.name} (${result.digest.slice(0, 8)})`)
+        message.success(t('skills.installed', { name: result.name, digest: result.digest.slice(0, 8) }))
       }
     } catch (error) {
       setDrawerError(errorText(error))
@@ -78,7 +80,7 @@ function SkillAdministrationContent() {
         profile,
         enabled,
       })
-      message.success(`${enabled ? 'Enabled' : 'Disabled'} ${version.name}`)
+      message.success(t(enabled ? 'skills.enabledToast' : 'skills.disabledToast', { name: version.name }))
     } catch (error) {
       setActionError(errorText(error))
     } finally {
@@ -92,36 +94,34 @@ function SkillAdministrationContent() {
 
   return (
     <Card
-      extra={<Button onClick={() => openDrawer({ mode: 'install' })} type="primary">Install Skill</Button>}
+      extra={<Button onClick={() => openDrawer({ mode: 'install' })} type="primary">{t('skills.install')}</Button>}
       size="small"
-      title={`Skills for Agent profile ${validProfile ? profile : 'invalid'}`}
+      title={t('skills.forProfile', { profile: validProfile ? profile : t('skills.invalidProfile') })}
     >
       <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-        <Typography.Paragraph type="secondary">
-          Manage immutable organization Skill versions and their selected-profile activation.
-        </Typography.Paragraph>
+        <Typography.Paragraph type="secondary">{t('skills.manageHint')}</Typography.Paragraph>
         <label htmlFor="skill-profile-input">
-          <Typography.Text strong>Agent profile</Typography.Text>
+          <Typography.Text strong>{t('skills.agentProfile')}</Typography.Text>
         </label>
         <Input
-          aria-label="Agent profile"
+          aria-label={t('skills.agentProfile')}
           id="skill-profile-input"
           onChange={(event) => setProfileInput(event.target.value)}
           status={profileInput && !validProfile ? 'error' : undefined}
           value={profileInput}
         />
-        {!validProfile && <Alert title="Use an identifier containing letters, numbers, underscores, or hyphens." type="warning" />}
+        {!validProfile && <Alert title={t('skills.validationProfileIdentifier')} type="warning" />}
         {actionError && <Alert showIcon title={actionError} type="error" />}
         {management.isError ? (
           <Alert
             action={(
               <Button
-                aria-label="Retry Skill management"
+                aria-label={t('skills.retryAria')}
                 loading={management.isFetching}
                 onClick={() => void management.refetch()}
                 size="small"
               >
-                Retry
+                {t('skills.retry')}
               </Button>
             )}
             showIcon
@@ -130,8 +130,8 @@ function SkillAdministrationContent() {
           />
         ) : (
           <>
-            <Card size="small" title="Reference Skills">
-              <Typography.Text type="secondary">Built-in, read-only reference Skills</Typography.Text>
+            <Card size="small" title={t('skills.referenceSkills')}>
+              <Typography.Text type="secondary">{t('skills.referenceDescription')}</Typography.Text>
               <Space orientation="vertical" size="small" style={{ display: 'flex' }}>
                 {(management.data?.reference ?? []).map((reference) => (
                   <Space key={reference.name} orientation="vertical" size={0}>
@@ -141,14 +141,16 @@ function SkillAdministrationContent() {
                 ))}
                 {!management.data?.reference?.length && (
                   <Typography.Text type="secondary">
-                    {validProfile ? 'No reference Skills available' : 'Enter a valid profile'}
+                    {validProfile ? t('skills.noReferenceSkills') : t('skills.enterValidProfile')}
                   </Typography.Text>
                 )}
               </Space>
             </Card>
-            <Typography.Title level={4}>Installed versions for {validProfile ? profile : 'an invalid profile'}</Typography.Title>
+            <Typography.Title level={4}>
+              {t('skills.installedVersions', { name: validProfile ? profile : t('skills.invalidProfilePhrase') })}
+            </Typography.Title>
             {management.isLoading ? (
-              <Spin aria-label="Loading Skills" />
+              <Spin aria-label={t('skills.loadingAria')} />
             ) : (
               <SkillVersionTable
                 onSetEnabled={changeEnabled}

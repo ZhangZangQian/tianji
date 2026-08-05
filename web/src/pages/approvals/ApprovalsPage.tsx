@@ -1,5 +1,8 @@
+import { useTranslation } from 'react-i18next'
+
 import { MilestoneEmptyState } from '@/shared/ui/MilestoneEmptyState'
 
 export function ApprovalsPage() {
-  return <MilestoneEmptyState title="Approvals" description="Pending and decided approvals will appear here." />
+  const { t } = useTranslation()
+  return <MilestoneEmptyState title={t('pages.approvals.title')} description={t('pages.approvals.description')} />
 }

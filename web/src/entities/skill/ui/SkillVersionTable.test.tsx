@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
+import '@/shared/i18n'
 import type { InstalledSkillVersion } from '@/entities/skill/model/types'
 
 import { SkillVersionTable } from './SkillVersionTable'

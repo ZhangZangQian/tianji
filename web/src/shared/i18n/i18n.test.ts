@@ -64,3 +64,10 @@ describe('navigation labels', () => {
     expect(enUS['nav.workspace']).toBe('Workspace')
   })
 })
+
+describe('admin keys', () => {
+  it('admin title translated', () => {
+    expect(zhCN['admin.title']).toBe('管理')
+    expect(enUS['admin.title']).toBe('Administration')
+  })
+})
