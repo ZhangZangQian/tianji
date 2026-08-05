@@ -1,6 +1,7 @@
 import { Empty, Flex, Typography } from 'antd'
 
 import type { WorkspaceMessage } from '@/entities/agent-event/model/types'
+import { MarkdownMessage } from '@/shared/ui/MarkdownMessage'
 
 export function MessageTimeline({ messages }: { messages: WorkspaceMessage[] }) {
   if (messages.length === 0) {
@@ -11,9 +12,13 @@ export function MessageTimeline({ messages }: { messages: WorkspaceMessage[] }) 
       {messages.map((message) => (
         <article key={message.id} aria-label={`${message.author} message`}>
           <Typography.Text strong>{message.author === 'user' ? 'You' : 'Agent'}</Typography.Text>
-          <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', marginBottom: 0 }}>
-            {message.text || 'Waiting for Agent…'}
-          </Typography.Paragraph>
+          {message.text ? (
+            <MarkdownMessage text={message.text} />
+          ) : (
+            <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', marginBottom: 0 }}>
+              Waiting for Agent…
+            </Typography.Paragraph>
+          )}
         </article>
       ))}
     </Flex>
