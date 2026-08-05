@@ -17,6 +17,7 @@ from tianji_ops_agent.agent.contracts import AgentRuntime, RunContext, TextInput
 from tianji_ops_agent.api.dependencies import get_actor
 from tianji_ops_agent.domain.models import Actor, Scope
 from tianji_ops_agent.domain.states import RunStatus
+from tianji_ops_agent.i18n import tr
 from tianji_ops_agent.sessions.repository import AgentRunRecord, ConversationRecord, OperationRecord
 from tianji_ops_agent.sessions.service import SessionService
 
@@ -200,7 +201,7 @@ async def create_conversation(
     actor: Annotated[Actor, Depends(get_actor)],
 ) -> dict[str, object]:
     services = _services(request)
-    _authorize_scope(actor, payload.scope)
+    _authorize_scope(actor, payload.scope, _locale(request))
     context = {"scope": payload.scope.model_dump(mode="json")}
     conversation = ConversationRecord.new(
         organization_id=actor.organization_id,
@@ -222,7 +223,9 @@ async def submit_message(
     actor: Annotated[Actor, Depends(get_actor)],
 ) -> dict[str, object]:
     services = _services(request)
-    conversation = await _conversation_for_actor(services, conversation_id, actor)
+    conversation = await _conversation_for_actor(
+        services, conversation_id, actor, _locale(request)
+    )
     run = await services.sessions.handle_input(
         conversation_id=conversation.id,
         input_text=payload.text,
@@ -242,7 +245,7 @@ async def run_events(
     actor: Annotated[Actor, Depends(get_actor)],
 ) -> StreamingResponse:
     services = _services(request)
-    await _run_for_actor(services, run_id, actor)
+    await _run_for_actor(services, run_id, actor, _locale(request))
     last_event_id = _last_event_id(request)
     return StreamingResponse(
         _stream_events(request, services, run_id, last_event_id),
@@ -261,7 +264,7 @@ async def cancel_run(
     actor: Annotated[Actor, Depends(get_actor)],
 ) -> dict[str, object]:
     services = _services(request)
-    run = await _run_for_actor(services, run_id, actor)
+    run = await _run_for_actor(services, run_id, actor, _locale(request))
     if run.status in _TERMINAL_RUN_STATUSES:
         return _run_response(run)
     cancelled = await services.cancel(run_id)
@@ -278,9 +281,16 @@ async def get_operation(
     try:
         operation = await services.sessions.repositories.operations.get(operation_id)
     except (KeyError, LookupError, ValueError) as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Operation not found") from exc
-    await _run_for_actor(services, operation.run_id, actor)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=tr("errors.operation_not_found", _locale(request)),
+        ) from exc
+    await _run_for_actor(services, operation.run_id, actor, _locale(request))
     return _operation_response(operation)
+
+
+def _locale(request: Request) -> str:
+    return getattr(request.state, "locale", "en-US")
 
 
 def _services(request: Request) -> ChatRouteServices:
@@ -288,56 +298,63 @@ def _services(request: Request) -> ChatRouteServices:
     if not isinstance(services, ChatRouteServices):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Chat service unavailable",
+            detail=tr("errors.chat_service_unavailable", _locale(request)),
         )
     return services
 
 
 async def _conversation_for_actor(
-    services: ChatRouteServices, conversation_id: str, actor: Actor
+    services: ChatRouteServices,
+    conversation_id: str,
+    actor: Actor,
+    locale: str,
 ) -> ConversationRecord:
     try:
         conversation = await services.sessions.repositories.conversations.get(conversation_id)
     except (KeyError, LookupError, ValueError) as exc:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found"
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=tr("errors.conversation_not_found", locale),
         ) from exc
     if conversation.organization_id != actor.organization_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=tr("errors.forbidden", locale))
     try:
         persisted_scope = ConversationScopeInput.model_validate(
             conversation.context.get("scope", {})
         )
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden") from exc
-    _authorize_scope(actor, persisted_scope)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=tr("errors.forbidden", locale)) from exc
+    _authorize_scope(actor, persisted_scope, locale)
     return conversation
 
 
 async def _run_for_actor(
-    services: ChatRouteServices, run_id: str, actor: Actor
+    services: ChatRouteServices,
+    run_id: str,
+    actor: Actor,
+    locale: str,
 ) -> AgentRunRecord:
     try:
         run = await services.sessions.repositories.runs.get(run_id)
     except (KeyError, LookupError, ValueError) as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
-    await _conversation_for_actor(services, run.conversation_id, actor)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=tr("errors.run_not_found", locale)) from exc
+    await _conversation_for_actor(services, run.conversation_id, actor, locale)
     return run
 
 
-def _authorize_scope(actor: Actor, scope: ConversationScopeInput) -> None:
+def _authorize_scope(actor: Actor, scope: ConversationScopeInput, locale: str) -> None:
     if "admin" in actor.roles:
         return
     if scope.environment is not None and not _claim_allows(
         actor.roles, "environment", scope.environment
     ):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=tr("errors.forbidden", locale))
     if any(not _claim_allows(actor.roles, "cluster", cluster) for cluster in scope.cluster_ids):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=tr("errors.forbidden", locale))
     if any(
         not _claim_allows(actor.roles, "namespace", namespace) for namespace in scope.namespaces
     ):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=tr("errors.forbidden", locale))
 
 
 def _claim_allows(roles: frozenset[str], dimension: str, value: str) -> bool:
@@ -371,12 +388,12 @@ def _last_event_id(request: Request) -> int:
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid Last-Event-ID",
+            detail=tr("errors.invalid_last_event_id", _locale(request)),
         ) from exc
     if position < 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid Last-Event-ID",
+            detail=tr("errors.invalid_last_event_id", _locale(request)),
         )
     return position
 

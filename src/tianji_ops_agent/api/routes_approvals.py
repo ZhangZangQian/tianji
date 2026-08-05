@@ -19,6 +19,7 @@ from tianji_ops_agent.approvals.service import (
     ApprovalUnauthorized,
 )
 from tianji_ops_agent.domain.models import Actor
+from tianji_ops_agent.i18n import tr
 
 _MAX_DECISION_BODY_BYTES = 16_384
 _MAX_REASON_BYTES = 2_048
@@ -48,14 +49,20 @@ async def approval_decision(
     if services is None:
         return _error_response(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            "Approval service unavailable",
+            tr("errors.approval_service_unavailable", _locale(request)),
         )
     try:
         actor = await services.actor_resolver.resolve(request)
     except Exception:  # noqa: BLE001 - authentication backend errors stay generic
-        return _error_response(status.HTTP_503_SERVICE_UNAVAILABLE, "Approval unavailable")
+        return _error_response(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            tr("Approval unavailable", _locale(request)),
+        )
     if actor is None:
-        return _error_response(status.HTTP_401_UNAUTHORIZED, "Unauthorized")
+        return _error_response(
+            status.HTTP_401_UNAUTHORIZED,
+            tr("errors.unauthorized", _locale(request)),
+        )
 
     parsed = await _decision_json(request)
     if isinstance(parsed, JSONResponse):
@@ -69,16 +76,35 @@ async def approval_decision(
             reason=reason,
         )
     except ApprovalNotFound:
-        return _error_response(status.HTTP_404_NOT_FOUND, "Approval not found")
+        return _error_response(
+            status.HTTP_404_NOT_FOUND,
+            tr("errors.approval_not_found", _locale(request)),
+        )
     except ApprovalUnauthorized:
-        return _error_response(status.HTTP_403_FORBIDDEN, "Forbidden")
+        return _error_response(
+            status.HTTP_403_FORBIDDEN,
+            tr("errors.forbidden", _locale(request)),
+        )
     except ApprovalExpired:
-        return _error_response(status.HTTP_409_CONFLICT, "Approval expired")
+        return _error_response(
+            status.HTTP_409_CONFLICT,
+            tr("errors.approval_expired", _locale(request)),
+        )
     except (ApprovalAlreadyDecided, ApprovalBindingMismatch):
-        return _error_response(status.HTTP_409_CONFLICT, "Approval conflict")
+        return _error_response(
+            status.HTTP_409_CONFLICT,
+            tr("errors.approval_conflict", _locale(request)),
+        )
     except Exception:  # noqa: BLE001 - parsed body must not escape through traceback
-        return _error_response(status.HTTP_500_INTERNAL_SERVER_ERROR, "Internal server error")
+        return _error_response(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            tr("errors.internal_server_error", _locale(request)),
+        )
     return {"id": decided.id, "status": decided.status}
+
+
+def _locale(request: Request) -> str:
+    return getattr(request.state, "locale", "en-US")
 
 
 def _services(request: Request) -> ApprovalRouteServices | None:
@@ -93,16 +119,19 @@ async def _decision_json(request: Request) -> tuple[bool, str | None] | JSONResp
         if len(body) > _MAX_DECISION_BODY_BYTES:
             return _error_response(
                 status.HTTP_413_CONTENT_TOO_LARGE,
-                "Request body too large",
+                tr("errors.request_body_too_large", _locale(request)),
             )
     try:
         payload = json.loads(bytes(body), object_pairs_hook=_reject_duplicate_pairs)
     except (json.JSONDecodeError, UnicodeDecodeError, ValueError, RecursionError):
-        return _error_response(status.HTTP_400_BAD_REQUEST, "Malformed JSON body")
+        return _error_response(
+            status.HTTP_400_BAD_REQUEST,
+            tr("errors.malformed_json_body", _locale(request)),
+        )
     if not isinstance(payload, dict) or not isinstance(payload.get("approved"), bool):
         return _error_response(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "Invalid approval decision",
+            tr("errors.invalid_approval_decision", _locale(request)),
         )
     reason = payload.get("reason")
     if reason is not None and (
@@ -110,7 +139,7 @@ async def _decision_json(request: Request) -> tuple[bool, str | None] | JSONResp
     ):
         return _error_response(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "Invalid approval decision",
+            tr("errors.invalid_approval_decision", _locale(request)),
         )
     return cast(bool, payload["approved"]), reason
 

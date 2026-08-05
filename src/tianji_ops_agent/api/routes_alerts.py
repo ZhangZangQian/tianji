@@ -11,6 +11,7 @@ from typing import Never, cast
 from fastapi import APIRouter, Request, status
 from starlette.responses import JSONResponse
 
+from tianji_ops_agent.i18n import tr
 from tianji_ops_agent.incidents.service import (
     AlertBatch,
     AlertValidationError,
@@ -42,18 +43,21 @@ async def alertmanager_webhook(request: Request) -> dict[str, object] | JSONResp
     if services is None:
         return _error_response(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            "Alert ingestion unavailable",
+            tr("errors.alert_ingestion_unavailable", _locale(request)),
         )
     try:
         organization_id = await services.authenticator.authenticate(
             request.headers.get("X-Tianji-Webhook-Token")
         )
     except WebhookAuthenticationError:
-        return _error_response(status.HTTP_401_UNAUTHORIZED, "Unauthorized")
+        return _error_response(
+            status.HTTP_401_UNAUTHORIZED,
+            tr("errors.unauthorized", _locale(request)),
+        )
     except Exception:  # noqa: BLE001 - prevent secret-bearing traceback escape
         return _error_response(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            "Alert ingestion unavailable",
+            tr("errors.alert_ingestion_unavailable", _locale(request)),
         )
 
     try:
@@ -61,7 +65,7 @@ async def alertmanager_webhook(request: Request) -> dict[str, object] | JSONResp
     except Exception:  # noqa: BLE001 - prevent raw-body traceback escape
         return _error_response(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
-            "Internal server error",
+            tr("errors.internal_server_error", _locale(request)),
         )
     if isinstance(payload, JSONResponse):
         return payload
@@ -72,18 +76,22 @@ async def alertmanager_webhook(request: Request) -> dict[str, object] | JSONResp
     except AlertValidationError:
         return _error_response(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "Invalid alert payload",
+            tr("errors.invalid_alert_payload", _locale(request)),
         )
     except Exception:  # noqa: BLE001 - prevent parsed-payload traceback escape
         return _error_response(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
-            "Internal server error",
+            tr("errors.internal_server_error", _locale(request)),
         )
     if services.start_run is not None:
         for result in results:
             if result.created_new_run and result.run_id is not None:
                 await services.start_run(result.run_id)
     return {"results": [asdict(result) for result in results]}
+
+
+def _locale(request: Request) -> str:
+    return getattr(request.state, "locale", "en-US")
 
 
 def _services(request: Request) -> AlertRouteServices | None:
@@ -100,7 +108,7 @@ async def _authenticated_json(request: Request) -> dict[str, object] | JSONRespo
         if len(body) > _MAX_WEBHOOK_BODY_BYTES:
             return _error_response(
                 status.HTTP_413_CONTENT_TOO_LARGE,
-                "Request body too large",
+                tr("errors.request_body_too_large", _locale(request)),
             )
     malformed = False
     payload: object = None
@@ -116,12 +124,12 @@ async def _authenticated_json(request: Request) -> dict[str, object] | JSONRespo
     if malformed:
         return _error_response(
             status.HTTP_400_BAD_REQUEST,
-            "Malformed JSON body",
+            tr("errors.malformed_json_body", _locale(request)),
         )
     if not isinstance(payload, dict):
         return _error_response(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "Invalid alert payload",
+            tr("errors.invalid_alert_payload", _locale(request)),
         )
     return cast(dict[str, object], payload)
 
