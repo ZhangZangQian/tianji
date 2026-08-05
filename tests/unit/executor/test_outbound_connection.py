@@ -5,6 +5,8 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from websockets.exceptions import ConnectionClosedError
+from websockets.frames import Close
 
 from tianji_ops_agent.adapters.cluster_gateway import ClusterGateway, ClusterTokenBinding
 from tianji_ops_agent.domain.models import Actor, Scope, ToolCall, ToolResult
@@ -187,3 +189,43 @@ async def test_permanent_control_plane_identity_rejection_ends_real_reconnect_lo
 
     with pytest.raises(ValueError, match="identity mismatch"):
         await client.run_forever("wss://control-plane.example/connect", "token-a")
+
+
+@pytest.mark.asyncio
+async def test_transient_connection_close_reconnects() -> None:
+    """Would fail if a non-policy WebSocket close stopped the Executor reconnect loop."""
+    connections = (_Connection([]), _Connection([]))
+
+    class _Connections:
+        def __init__(self) -> None:
+            self.index = 0
+
+        def __aiter__(self) -> _Connections:
+            return self
+
+        async def __anext__(self) -> _Connection:
+            if self.index == len(connections):
+                raise StopAsyncIteration
+            connection = connections[self.index]
+            self.index += 1
+            return connection
+
+    client = OutboundExecutorClient(
+        identity=ExecutorIdentity("org-1", "cluster-a", "executor-a"), handler=_Handler()
+    )
+    attempts: list[int] = []
+
+    async def run_connection(connection: _Connection) -> None:
+        del connection
+        attempts.append(len(attempts))
+        if len(attempts) == 1:
+            raise ConnectionClosedError(Close(1011, "transient"), Close(1011, "transient"), True)
+
+    client.run_connection = run_connection  # type: ignore[method-assign]
+
+    from unittest.mock import patch
+
+    with patch("websockets.asyncio.client.connect", return_value=_Connections()):
+        await client.run_forever("wss://control-plane.example/connect", "token-a")
+
+    assert attempts == [0, 1]

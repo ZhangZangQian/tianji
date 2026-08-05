@@ -20,6 +20,7 @@ from tianji_ops_agent.agent.events import (
 from tianji_ops_agent.agent.events import (
     RunResumed as AgentRunResumed,
 )
+from tianji_ops_agent.domain.models import ToolResult
 from tianji_ops_agent.domain.reducer import InvalidTransition, reduce_run
 from tianji_ops_agent.domain.states import (
     ApprovalRequested,
@@ -379,6 +380,20 @@ def _reduce_agent_event(
             return state
         return reduce_run(state, OperationToolCalled(tool_name=event.tool_name))
     if isinstance(event, ToolCallCompleted):
+        evidence_references = _verified_evidence_references(event.result)
+        if (
+            event.tool_name in _VERIFICATION_TOOL_NAMES
+            and state.operation is not None
+            and state.operation.status is OperationStatus.VERIFYING
+            and evidence_references
+        ):
+            return reduce_run(
+                state,
+                OperationClosed(
+                    outcome=OperationOutcome.VERIFIED,
+                    evidence_references=evidence_references,
+                ),
+            )
         if (
             event.tool_name in _MUTATION_TOOL_NAMES
             and _tool_result_status(event.result) == "success"
@@ -429,6 +444,23 @@ def _tool_result_status(result: object) -> str | None:
         return None
     status = value.get("status")
     return status if isinstance(status, str) else None
+
+
+def _verified_evidence_references(result: object) -> tuple[str, ...]:
+    """Return only canonical evidence URIs from a successful ToolResult."""
+    if isinstance(result, ToolResult):
+        tool_result = result
+    else:
+        value = _tool_result_mapping(result)
+        if value is None:
+            return ()
+        try:
+            tool_result = ToolResult.model_validate(value)
+        except ValueError:
+            return ()
+    if tool_result.status != "success":
+        return ()
+    return tuple(reference.uri for reference in tool_result.evidence_refs)
 
 
 def _tool_result_mapping(result: object) -> Mapping[str, object] | None:

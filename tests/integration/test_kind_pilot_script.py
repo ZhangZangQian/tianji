@@ -60,10 +60,37 @@ def test_live_pilot_acceptance_posts_to_control_plane_and_preserves_cluster_isol
 
         def do_GET(self) -> None:
             received.append((self.path, dict(self.headers.items()), None))
+            if self.path == "/v1/admin/executors":
+                body = json.dumps(
+                    [
+                        {
+                            "cluster_id": "cluster-a",
+                            "executor_id": "executor-cluster-a",
+                            "connected": True,
+                            "connected_at": "2026-08-05T00:00:00+00:00",
+                            "last_heartbeat_at": None,
+                        },
+                        {
+                            "cluster_id": "cluster-b",
+                            "executor_id": "executor-cluster-b",
+                            "connected": True,
+                            "connected_at": "2026-08-05T00:00:00+00:00",
+                            "last_heartbeat_at": None,
+                        },
+                    ]
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             body = (
                 b'id: 1\n'
                 b'event: run_finished\n'
-                b'data: {"type":"run_finished","outcome":"completed"}\n\n'
+                b'data: {"type":"run_finished","outcome":"completed",'
+                b'"operation":{"outcome":"verified",'
+                b'"evidence_references":["evidence://kubernetes/payments"]}}\n\n'
             )
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -144,7 +171,11 @@ fi
     assert "pilot_recovery" not in calls
     assert "exec deployment/tianji-executor" not in calls
     assert "--context kind-tianji-pilot-cluster-b -n payments get deployment payments" in calls
-    post_path, post_headers, post_payload = received[0]
+    admin_path, admin_headers, admin_payload = received[0]
+    assert admin_path == "/v1/admin/executors"
+    assert admin_headers["Authorization"] == "Bearer jwt-secret-value"
+    assert admin_payload is None
+    post_path, post_headers, post_payload = received[1]
     assert post_path == "/v1/alerts/alertmanager"
     assert post_headers["X-Tianji-Webhook-Token"] == "webhook-secret-value"
     assert "Authorization" not in post_headers
@@ -153,10 +184,10 @@ fi
             {
                 "annotations": {"summary": "Payments workload unavailable"},
                 "endsAt": "0001-01-01T00:00:00Z",
-                "fingerprint": "kind-pilot-cluster-a-payments-scale",
+                "fingerprint": "kind-pilot-cluster-a-payments-unavailable",
                 "generatorURL": "https://prometheus.example.test/graph?g0.expr=up",
                 "labels": {
-                    "alertname": "PilotPaymentsScale",
+                    "alertname": "PilotWorkloadUnavailable",
                     "cluster": "cluster-a",
                     "namespace": "payments",
                     "service": "payments",
@@ -168,22 +199,22 @@ fi
         ],
         "commonAnnotations": {"summary": "Payments workload unavailable"},
         "commonLabels": {
-            "alertname": "PilotPaymentsScale",
+            "alertname": "PilotWorkloadUnavailable",
             "cluster": "cluster-a",
             "namespace": "payments",
             "service": "payments",
             "severity": "critical",
         },
         "externalURL": "https://alertmanager.example.test",
-        "groupKey": '{}:{alertname="PilotPaymentsScale"}',
-        "groupLabels": {"alertname": "PilotPaymentsScale"},
+        "groupKey": '{}:{alertname="PilotWorkloadUnavailable"}',
+        "groupLabels": {"alertname": "PilotWorkloadUnavailable"},
         "notification_reason": "firing",
         "receiver": "tianji",
         "status": "firing",
         "truncatedAlerts": 0,
         "version": "4",
     }
-    get_path, get_headers, get_payload = received[1]
+    get_path, get_headers, get_payload = received[2]
     assert get_path == "/v1/runs/run-live-acceptance/events"
     assert get_headers["Authorization"] == "Bearer jwt-secret-value"
     assert get_payload is None

@@ -203,7 +203,9 @@ class OutboundExecutorClient:
         ):
             try:
                 await self.run_connection(cast(ExecutorWireConnection, connection))
-            except ConnectionClosed:
+            except ConnectionClosed as exc:
+                if exc.rcvd is not None and exc.rcvd.code == 1008:
+                    raise
                 continue
 
     async def _heartbeat_loop(self, connection: ExecutorWireConnection, generation: object) -> None:

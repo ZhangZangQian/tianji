@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -24,12 +24,25 @@ from tianji_ops_agent.agent.runtime import DeepAgentRuntime, RunContext
 from tianji_ops_agent.agent.tool_adapters import ToolAdapterContext, build_tool_adapters
 from tianji_ops_agent.api.executor_connection import install_executor_connection_route
 from tianji_ops_agent.api.routes_chat import ChatRouteServices
-from tianji_ops_agent.domain.models import ImpactAssessment, RiskLevel, ToolCall, ToolResult
+from tianji_ops_agent.domain.models import (
+    EvidenceRef,
+    ImpactAssessment,
+    RiskLevel,
+    ToolCall,
+    ToolResult,
+)
+from tianji_ops_agent.domain.states import ConversationStatus, RunSnapshot
 from tianji_ops_agent.executor.outbound import ExecutorIdentity, OutboundExecutorClient
 from tianji_ops_agent.executor.protocol import ExecuteRequest, ExecuteResult
-from tianji_ops_agent.sessions.repository import AgentRunRecord, ConversationRecord
+from tianji_ops_agent.sessions.repository import (
+    AgentRunRecord,
+    ApplicationEventRecord,
+    ConversationRecord,
+    OperationRecord,
+)
+from tianji_ops_agent.sessions.service import SessionService
 from tianji_ops_agent.skills.registry import SkillRegistry
-from tianji_ops_agent.tools.builtins import ResourceChangeInput
+from tianji_ops_agent.tools.builtins import ResourceChangeInput, ResourceQueryInput
 from tianji_ops_agent.tools.gateway import ToolGateway
 from tianji_ops_agent.tools.policy import DefaultPolicyEngine
 from tianji_ops_agent.tools.registry import ToolRegistry, ToolSpec
@@ -77,11 +90,31 @@ class _RecordingRequestHandler:
     def __init__(self, trusted_cluster_id: str) -> None:
         self._trusted_cluster_id = trusted_cluster_id
         self.resource_changes: list[tuple[str, str]] = []
+        self.resource_queries: list[tuple[str, str]] = []
 
     async def handle(self, request: ExecuteRequest) -> ExecuteResult:
         assert request.cluster_id == self._trusted_cluster_id
         if request.tool == "resource_change":
             self.resource_changes.append((request.cluster_id, request.call_id))
+        if request.tool == "resource_query":
+            self.resource_queries.append((request.cluster_id, request.call_id))
+            return ExecuteResult(
+                protocol_version=request.protocol_version,
+                call_id=request.call_id,
+                completed_at=datetime(2026, 8, 5, tzinfo=UTC),
+                result=ToolResult.succeeded(
+                    summary=f"verified by {self._trusted_cluster_id}",
+                    evidence_refs=(
+                        EvidenceRef(
+                            uri="evidence://kubernetes/payments-ready",
+                            source="kubernetes",
+                            captured_at=datetime(2026, 8, 5, tzinfo=UTC),
+                            content_sha256="a" * 64,
+                            redaction_version="v1",
+                        ),
+                    ),
+                ),
+            )
         return ExecuteResult(
             protocol_version=request.protocol_version,
             call_id=request.call_id,
@@ -92,25 +125,71 @@ class _RecordingRequestHandler:
 
 class _Runs:
     def __init__(self, run: AgentRunRecord) -> None:
-        self._run = run
+        self.record = run
 
     async def get(self, run_id: str) -> AgentRunRecord:
-        assert run_id == self._run.id
-        return self._run
+        assert run_id == self.record.id
+        return self.record
+
+    async def get_for_update(self, run_id: str) -> AgentRunRecord:
+        return await self.get(run_id)
+
+    async def update_snapshot(self, run_id: str, snapshot: RunSnapshot) -> AgentRunRecord:
+        assert run_id == self.record.id
+        self.record = self.record.with_snapshot(snapshot)
+        return self.record
+
+    async def has_active_for_conversation(
+        self, conversation_id: str, *, excluding_run_id: str | None = None
+    ) -> bool:
+        del conversation_id, excluding_run_id
+        return False
 
 
 class _Conversations:
     def __init__(self, conversation: ConversationRecord) -> None:
-        self._conversation = conversation
+        self.record = conversation
 
     async def get(self, conversation_id: str) -> ConversationRecord:
-        assert conversation_id == self._conversation.id
-        return self._conversation
+        assert conversation_id == self.record.id
+        return self.record
+
+    async def get_for_update(self, conversation_id: str) -> ConversationRecord:
+        return await self.get(conversation_id)
+
+    async def update_status(
+        self, conversation_id: str, status: ConversationStatus
+    ) -> ConversationRecord:
+        assert conversation_id == self.record.id
+        self.record = self.record.with_status(status)
+        return self.record
 
 
 class _Operations:
-    async def for_run(self, run_id: str) -> None:
-        del run_id
+    def __init__(self) -> None:
+        self.record: OperationRecord | None = None
+
+    async def add(self, operation: OperationRecord) -> None:
+        self.record = operation
+
+    async def update(self, operation: OperationRecord) -> None:
+        self.record = operation
+
+    async def for_run(self, run_id: str) -> OperationRecord | None:
+        if self.record is None:
+            return None
+        assert run_id == self.record.run_id
+        return self.record
+
+
+class _Events:
+    def __init__(self) -> None:
+        self.records: list[ApplicationEventRecord] = []
+
+    async def append(self, event: ApplicationEventRecord) -> ApplicationEventRecord:
+        stored = event.with_position(len(self.records) + 1)
+        self.records.append(stored)
+        return stored
 
 
 class _Repositories:
@@ -118,19 +197,11 @@ class _Repositories:
         self.runs = _Runs(run)
         self.conversations = _Conversations(conversation)
         self.operations = _Operations()
+        self.application_events = _Events()
 
-
-class _Sessions:
-    def __init__(self, repositories: _Repositories) -> None:
-        self.repositories = repositories
-        self.events: list[object] = []
-
-    async def apply_agent_event(self, run_id: str, event: object) -> None:
-        assert run_id == self.repositories.runs._run.id
-        self.events.append(event)
-
-    async def cancel_run(self, run_id: str) -> AgentRunRecord:
-        return await self.repositories.runs.get(run_id)
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[_Repositories]:
+        yield self
 
 
 class _Audit:
@@ -237,6 +308,17 @@ async def test_alert_created_run_uses_real_websocket_executors_and_mutates_only_
             contextual_implementation=dispatch_change,
             impact_analyzer=assessed_low_impact,
         )
+        registry.register(
+            ToolSpec(
+                name="resource_query",
+                input_model=ResourceQueryInput,
+                capability="read",
+                default_risk=RiskLevel.READ,
+                reversible=True,
+                supports_dry_run=False,
+            ),
+            contextual_implementation=dispatch_change,
+        )
         tool_gateway = ToolGateway(registry, DefaultPolicyEngine(), _Audit())
         model = _Model(
             responses=[
@@ -252,14 +334,30 @@ async def test_alert_created_run_uses_real_websocket_executors_and_mutates_only_
                                 "namespace": "payments",
                                 "name": "payments",
                                 "replicas": 1,
-                                "idempotency_key": "alert-scale-cluster-a",
+                                "idempotency_key": "alert-change-cluster-a",
                             },
-                            "id": "scale-cluster-a",
+                            "id": "change-cluster-a",
                             "type": "tool_call",
                         }
                     ],
                 ),
-                AIMessage(content="workload recovered"),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "resource_query",
+                            "args": {
+                                "operation": "get",
+                                "kind": "Deployment",
+                                "namespace": "payments",
+                                "name": "payments",
+                            },
+                            "id": "verify-cluster-a",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+                AIMessage(content="workload verification complete"),
             ]
         )
         def alert_tool_provider(context: RunContext) -> list[BaseTool]:
@@ -295,9 +393,9 @@ async def test_alert_created_run_uses_real_websocket_executors_and_mutates_only_
         run = AgentRunRecord.new(
             conversation_id=conversation.id, input_text="Recover WorkloadUnavailable"
         )
-        sessions = _Sessions(_Repositories(run, conversation))
+        repositories = _Repositories(run, conversation)
         services = ChatRouteServices(
-            sessions=sessions,  # type: ignore[arg-type]
+            sessions=SessionService(repositories),  # type: ignore[arg-type]
             runtime=runtime,
             agent_profile="default",
             model_profile="test-model",
@@ -309,11 +407,17 @@ async def test_alert_created_run_uses_real_websocket_executors_and_mutates_only_
         assert services.active_tasks == {}
         assert gateway.connection_health("cluster-a").connected is True
         assert gateway.connection_health("cluster-b").connected is True
-        assert handler_a.resource_changes == [("cluster-a", "scale-cluster-a")]
+        assert handler_a.resource_changes == [("cluster-a", "change-cluster-a")]
+        assert handler_a.resource_queries == [("cluster-a", "verify-cluster-a")]
         assert handler_b.resource_changes == []
+        assert handler_b.resource_queries == []
         assert all(cluster_id == "cluster-a" for cluster_id, _ in handler_a.resource_changes)
         assert all(cluster_id == "cluster-b" for cluster_id, _ in handler_b.resource_changes)
-        assert model.calls == 2
+        operation = await repositories.operations.for_run(run.id)
+        assert operation is not None
+        assert operation.outcome is not None and operation.outcome.value == "verified"
+        assert operation.snapshot.evidence_references == ("evidence://kubernetes/payments-ready",)
+        assert model.calls == 3
     finally:
         if services is not None:
             await services.shutdown()

@@ -351,10 +351,10 @@ async def test_second_successful_mutation_reuses_executing_operation(
     assert stored.snapshot.operation.status.value == "executing"
 
 
-async def test_post_mutation_evidence_requires_explicit_verified_closure(
+async def test_successful_verification_with_canonical_evidence_closes_operation_verified(
     session_service: SessionService, repositories: _MemoryRepositories
 ) -> None:
-    """Would fail if an arbitrary evidence-bearing query could self-certify Verified."""
+    """Would fail if successful post-mutation verification could not govern a Verified close."""
     run = await session_service.create_run(conversation_id="conv-1", input_text="scale api")
     await session_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
     await session_service.apply_agent_event(
@@ -393,22 +393,77 @@ async def test_post_mutation_evidence_requires_explicit_verified_closure(
             result={
                 "status": "success",
                 "summary": "workload is healthy",
-                "evidence_refs": [{"uri": "evidence://prometheus/after-change"}],
+                "evidence_refs": [
+                    {
+                        "uri": "evidence://prometheus/after-change",
+                        "source": "prometheus",
+                        "captured_at": "2026-08-05T00:00:00Z",
+                        "content_sha256": "a" * 64,
+                        "redaction_version": "v1",
+                    }
+                ],
             },
         ),
     )
 
     assert observed.snapshot.operation is not None
-    assert observed.snapshot.operation.status.value == "verifying"
+    assert observed.snapshot.operation.status.value == "closed"
+    assert observed.snapshot.operation.outcome is not None
+    assert observed.snapshot.operation.outcome.value == "verified"
+    assert observed.snapshot.operation.evidence_references == (
+        "evidence://prometheus/after-change",
+    )
     operation = await repositories.operations.for_run(run.id)
     assert operation is not None
+    assert operation.outcome is not None and operation.outcome.value == "verified"
 
-    stored = await session_service.close_operation(
-        operation.id,
-        outcome="verified",
-        evidence_references=("evidence://prometheus/after-change",),
+
+async def test_verification_without_successful_evidence_remains_non_verified(
+    session_service: SessionService,
+) -> None:
+    """Would fail if an empty verification result could close an Operation as Verified."""
+    run = await session_service.create_run(conversation_id="conv-1", input_text="inspect api")
+    await session_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-change",
+            tool_name="resource_change",
+            arguments={"operation": "scale", "replicas": 2},
+        ),
     )
-    assert stored.outcome is not None and stored.outcome.value == "verified"
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallCompleted(
+            call_id="call-change",
+            tool_name="resource_change",
+            result={"status": "success", "summary": "workload changed"},
+        ),
+    )
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-verify",
+            tool_name="resource_query",
+            arguments={"kind": "Deployment", "name": "api"},
+        ),
+    )
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallCompleted(
+            call_id="call-verify",
+            tool_name="resource_query",
+            result={"status": "success", "summary": "query returned no evidence"},
+        ),
+    )
+    stored = await session_service.apply_agent_event(
+        run.id,
+        RunFinished(outcome="completed", consumed_budget=_budget()),
+    )
+
+    assert stored.snapshot.operation is not None
+    assert stored.snapshot.operation.outcome is not None
+    assert stored.snapshot.operation.outcome.value == "inconclusive"
 
 
 async def test_change_history_query_does_not_start_post_mutation_verification(
