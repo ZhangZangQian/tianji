@@ -1,6 +1,7 @@
 .tianji-markdown {
   white-space: pre-wrap;
   word-break: break-word;
+  line-height: 1.6;
 }
 
 .tianji-markdown > :first-child {
@@ -9,6 +10,26 @@
 
 .tianji-markdown > :last-child {
   margin-bottom: 0;
+}
+
+.tianji-markdown p,
+.tianji-markdown ul,
+.tianji-markdown ol,
+.tianji-markdown pre,
+.tianji-markdown blockquote,
+.tianji-markdown dl,
+.tianji-markdown dd {
+  margin: 0.4em 0;
+}
+
+.tianji-markdown h1,
+.tianji-markdown h2,
+.tianji-markdown h3,
+.tianji-markdown h4,
+.tianji-markdown h5,
+.tianji-markdown h6 {
+  margin: 0.8em 0 0.4em;
+  line-height: 1.3;
 }
 
 .tianji-markdown a {
