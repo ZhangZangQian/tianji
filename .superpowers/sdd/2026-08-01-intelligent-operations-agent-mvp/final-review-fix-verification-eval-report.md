@@ -105,3 +105,49 @@ Success: no issues found in 5 source files
   added optional field.
 - This report covers only the verification/eval slice; whole-branch gates and
   other final-review findings remain owned by the coordinating agent.
+
+## Fix round 1: corrective-mutation proposal race
+
+### Root cause
+
+The original correlation fix cleared `expected_verification_call_id` only on a
+successful corrective `ToolCallCompleted`. A `resource_change` or `shell_run`
+proposal while an operation was verifying did not change state. Consequently,
+the previous verification completion could still match and close the operation
+between proposal and completion; a failed correction preserved the stale ID.
+
+### RED evidence
+
+```text
+uv run pytest tests/unit/sessions/test_service.py -k corrective_mutation_proposal_invalidates -v
+2 failed, 34 deselected
+```
+
+Both the success and failure variants observed `call-verify` still present
+immediately after `call-corrective-change` was proposed.
+
+### Fix and GREEN evidence
+
+`VerificationInvalidated` is a framework-neutral reducer event. When a
+corrective mutation is proposed while verifying, `SessionService` reduces it
+immediately to clear only the expected verification ID; the operation remains
+verifying until the mutation result arrives. This blocks the stale completion
+in either interleaving while preserving the existing successful-mutation
+transition to executing.
+
+```text
+uv run pytest tests/unit/sessions/test_service.py -k 'corrective_mutation_proposal_invalidates or successful_mutation_after_verification or latest_proposed_verification' -v
+4 passed, 32 deselected
+
+uv run pytest tests/unit/domain/test_reducer.py tests/unit/sessions/test_service.py -k 'verification or corrective' -v
+11 passed, 41 deselected
+
+uv run pytest tests/integration/test_postgres_repositories.py -k verification_call_id -v
+1 passed, 35 deselected
+
+uv run ruff check src/tianji_ops_agent/domain/states.py src/tianji_ops_agent/domain/reducer.py src/tianji_ops_agent/sessions/service.py tests/unit/sessions/test_service.py
+All checks passed!
+
+uv run mypy --strict src/tianji_ops_agent/domain/states.py src/tianji_ops_agent/domain/reducer.py src/tianji_ops_agent/sessions/service.py
+Success: no issues found in 3 source files
+```

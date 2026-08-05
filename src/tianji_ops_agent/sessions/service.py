@@ -39,6 +39,7 @@ from tianji_ops_agent.domain.states import (
     RunResumed,
     RunSnapshot,
     RunStatus,
+    VerificationInvalidated,
     VerificationStarted,
 )
 from tianji_ops_agent.evidence.bounds import JsonBounder, JsonBounds, bound_text, fit_json_bytes
@@ -375,6 +376,11 @@ def _reduce_agent_event(
         if event.tool_name not in _OPERATION_TOOL_NAMES:
             return state
         if state.operation is not None:
+            if (
+                state.operation.status is OperationStatus.VERIFYING
+                and event.tool_name in _MUTATION_TOOL_NAMES
+            ):
+                return reduce_run(state, VerificationInvalidated())
             if (
                 state.operation.status
                 in {OperationStatus.EXECUTING, OperationStatus.VERIFYING}

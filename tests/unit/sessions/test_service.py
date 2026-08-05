@@ -674,6 +674,71 @@ async def test_successful_mutation_after_verification_returns_to_executing(
     assert getattr(stored.snapshot.operation, "expected_verification_call_id", None) is None
 
 
+@pytest.mark.parametrize(
+    ("mutation_result", "expected_status"),
+    [
+        ({"status": "success", "summary": "corrective change completed"}, "executing"),
+        ({"status": "failed", "summary": "corrective change rejected"}, "verifying"),
+    ],
+    ids=["success", "failure"],
+)
+async def test_corrective_mutation_proposal_invalidates_old_verification_before_completion(
+    session_service: SessionService,
+    verifying_operation: _OperationalRun,
+    mutation_result: dict[str, str],
+    expected_status: str,
+) -> None:
+    """Would fail if a stale verification could win after a corrective mutation was proposed."""
+    proposed = await session_service.apply_agent_event(
+        verifying_operation.run_id,
+        ToolCallProposed(
+            call_id="call-corrective-change",
+            tool_name="resource_change",
+            arguments={"operation": "scale", "replicas": 3},
+        ),
+    )
+    assert proposed.snapshot.operation is not None
+    assert proposed.snapshot.operation.status.value == "verifying"
+    assert proposed.snapshot.operation.expected_verification_call_id is None
+
+    stale = await session_service.apply_agent_event(
+        verifying_operation.run_id,
+        ToolCallCompleted(
+            call_id="call-verify",
+            tool_name="resource_query",
+            result={
+                "status": "success",
+                "summary": "old post-change observation",
+                "evidence_refs": [
+                    {
+                        "uri": "evidence://kubernetes/old-observation",
+                        "source": "kubernetes",
+                        "captured_at": "2026-08-05T00:00:00Z",
+                        "content_sha256": "a" * 64,
+                        "redaction_version": "v1",
+                    }
+                ],
+            },
+        ),
+    )
+    assert stale.snapshot.operation is not None
+    assert stale.snapshot.operation.status.value == "verifying"
+    assert stale.snapshot.operation.outcome is None
+    assert stale.snapshot.operation.expected_verification_call_id is None
+
+    completed = await session_service.apply_agent_event(
+        verifying_operation.run_id,
+        ToolCallCompleted(
+            call_id="call-corrective-change",
+            tool_name="resource_change",
+            result=mutation_result,
+        ),
+    )
+    assert completed.snapshot.operation is not None
+    assert completed.snapshot.operation.status.value == expected_status
+    assert completed.snapshot.operation.expected_verification_call_id is None
+
+
 async def test_completed_read_only_run_closes_operation_as_investigated(
     session_service: SessionService,
 ) -> None:

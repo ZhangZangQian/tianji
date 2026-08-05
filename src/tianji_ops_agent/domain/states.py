@@ -106,6 +106,10 @@ class VerificationStarted(DomainEvent):
     call_id: str
 
 
+class VerificationInvalidated(DomainEvent):
+    pass
+
+
 class OperationClosed(DomainEvent):
     outcome: OperationOutcome
     evidence_references: tuple[str, ...] = ()

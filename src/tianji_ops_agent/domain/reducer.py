@@ -15,6 +15,7 @@ from tianji_ops_agent.domain.states import (
     RunResumed,
     RunSnapshot,
     RunStatus,
+    VerificationInvalidated,
     VerificationStarted,
 )
 
@@ -97,6 +98,23 @@ def reduce_run(state: RunSnapshot, event: DomainEvent) -> RunSnapshot:
                         "status": OperationStatus.VERIFYING,
                         "expected_verification_call_id": event.call_id,
                     }
+                )
+            }
+        )
+    if isinstance(event, VerificationInvalidated):
+        _require(
+            state.status is RunStatus.RUNNING
+            and state.operation is not None
+            and state.operation.status is OperationStatus.VERIFYING,
+            state,
+            event,
+        )
+        operation_snapshot = state.operation
+        assert operation_snapshot is not None
+        return state.model_copy(
+            update={
+                "operation": operation_snapshot.model_copy(
+                    update={"expected_verification_call_id": None}
                 )
             }
         )
