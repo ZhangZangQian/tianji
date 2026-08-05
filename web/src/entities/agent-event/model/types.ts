@@ -32,6 +32,19 @@ export type WorkspaceMessage = {
   text: string
 }
 
+export type WorkspaceTimelineItem =
+  | { kind: 'message'; position: number | null; id: string; author: 'user' | 'agent'; text: string }
+  | {
+      kind: 'tool-call'
+      position: number
+      callId: string
+      toolName: string
+      status: 'proposed' | 'completed'
+      arguments?: unknown
+      result?: unknown
+    }
+  | { kind: 'approval'; position: number; id: string; summary: string; status: 'pending' | 'approved' | 'rejected' }
+
 export type WorkspaceToolCall = {
   callId: string
   toolName: string
@@ -61,9 +74,7 @@ export type WorkspaceActivity = {
 
 export type WorkspaceState = {
   status: WorkspaceStatus
-  messages: WorkspaceMessage[]
-  toolCalls: WorkspaceToolCall[]
-  approvals: WorkspaceApproval[]
+  timeline: WorkspaceTimelineItem[]
   evidence: string[]
   activities: WorkspaceActivity[]
   operation: WorkspaceOperation | null

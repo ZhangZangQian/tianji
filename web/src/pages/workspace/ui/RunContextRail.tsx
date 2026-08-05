@@ -4,9 +4,9 @@ import { useState } from 'react'
 import { semanticTokens } from '@/app/theme/tokens'
 import type {
   WorkspaceActivity,
-  WorkspaceApproval,
   WorkspaceOperation,
   WorkspaceStatus,
+  WorkspaceTimelineItem,
 } from '@/entities/agent-event/model/types'
 import { EvidenceLink } from '@/entities/evidence/ui/EvidenceLink'
 
@@ -14,8 +14,8 @@ import { formatStatus } from './status'
 
 type RailState = {
   status: WorkspaceStatus
+  timeline: WorkspaceTimelineItem[]
   evidence: string[]
-  approvals: WorkspaceApproval[]
   activities: WorkspaceActivity[]
   operation?: WorkspaceOperation | null
   budget?: Record<string, unknown> | null
@@ -76,7 +76,9 @@ function RailContent({ state }: { state: RailState }) {
         )}
       </Card>
       <Card size="small" title="Approvals">
-        <Typography.Text>{state.approvals.filter((item) => item.status === 'pending').length} pending</Typography.Text>
+        <Typography.Text>
+          {state.timeline.filter((item) => item.kind === 'approval' && item.status === 'pending').length} pending
+        </Typography.Text>
       </Card>
       <Card size="small" title="Operation outcome">
         {state.operation ? (

@@ -232,7 +232,7 @@ describe('WorkspacePage', () => {
 
   it('moves the context rail into a drawer on compact layouts', async () => {
     const user = userEvent.setup()
-    render(<RunContextRail state={{ status: 'queued', evidence: [], approvals: [], activities: [] }} compact />)
+    render(<RunContextRail state={{ status: 'queued', timeline: [], evidence: [], activities: [] }} compact />)
 
     await user.click(screen.getByRole('button', { name: 'Run details' }))
 
@@ -247,7 +247,7 @@ describe('WorkspacePage', () => {
         state={{
           status: 'streaming',
           evidence: [],
-          approvals: [],
+          timeline: [],
           activities: [{ id: 'event-1', label: 'phase changed', detail: 'Investigating payments' }],
           budget: { model_turns: 2, elapsed_seconds: 1.5 },
         }}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { createInitialWorkspaceState, workspaceReducer } from './workspace-reducer'
+import { createInitialWorkspaceState, sortTimeline, workspaceReducer } from './workspace-reducer'
 
 describe('workspaceReducer', () => {
   it('represents the complete run presentation lifecycle', () => {
@@ -68,8 +68,62 @@ describe('workspaceReducer', () => {
       event: { type: 'message_delta', text: 'hello' },
     })
 
-    expect(replayed.messages.at(-1)?.text).toBe('hello')
+    expect(replayed.timeline.at(-1)).toMatchObject({ kind: 'message', author: 'agent', text: 'hello' })
     expect(replayed.lastEventId).toBe(7)
+  })
+
+  it('interleaves tool calls chronologically before the anchored agent reply', () => {
+    const submitted = workspaceReducer(createInitialWorkspaceState(), {
+      type: 'message_submitted',
+      text: '现在有 k8s 集群吗',
+    })
+    const proposed = workspaceReducer(submitted, {
+      type: 'agent_event',
+      position: 2,
+      event: { type: 'tool_call_proposed', call_id: 'call-1', tool_name: 'discover', arguments: {} },
+    })
+    const completed = workspaceReducer(proposed, {
+      type: 'agent_event',
+      position: 3,
+      event: {
+        type: 'tool_call_completed',
+        call_id: 'call-1',
+        tool_name: 'discover',
+        result: '{"data":{"clusters":[]}}',
+      },
+    })
+    const delta = workspaceReducer(completed, {
+      type: 'agent_event',
+      position: 4,
+      event: { type: 'message_delta', text: '当前没有可用集群' },
+    })
+
+    // Append order keeps the submit-time placeholder before later events…
+    expect(delta.timeline.map((item) => item.kind)).toEqual(['message', 'message', 'tool-call'])
+    // …but position-based ordering places the tool call before the anchored agent reply.
+    const ordered = sortTimeline(delta.timeline)
+    expect(ordered.map((item) => item.kind)).toEqual(['message', 'tool-call', 'message'])
+    expect(ordered[0]).toMatchObject({ kind: 'message', author: 'user', text: '现在有 k8s 集群吗' })
+    expect(ordered[1]).toMatchObject({ kind: 'tool-call', callId: 'call-1', status: 'completed' })
+    expect(ordered[2]).toMatchObject({ kind: 'message', author: 'agent', text: '当前没有可用集群' })
+    // The agent reply anchors at its first delta; the tool call anchors at proposal.
+    expect(ordered[1].position).toBe(2)
+    expect(ordered[2].position).toBe(4)
+  })
+
+  it('sorts pending null-position items (placeholder agent message) before tool calls', () => {
+    const submitted = workspaceReducer(createInitialWorkspaceState(), {
+      type: 'message_submitted',
+      text: 'hi',
+    })
+    const proposed = workspaceReducer(submitted, {
+      type: 'agent_event',
+      position: 2,
+      event: { type: 'tool_call_proposed', call_id: 'call-1', tool_name: 'discover', arguments: {} },
+    })
+
+    const ordered = sortTimeline(proposed.timeline)
+    expect(ordered.map((item) => item.kind)).toEqual(['message', 'message', 'tool-call'])
   })
 
   it('keeps unknown events visible as safe generic activity', () => {

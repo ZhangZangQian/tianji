@@ -7,11 +7,15 @@ export function ToolCallCard({ toolCall }: { toolCall: WorkspaceToolCall }) {
     <Card size="small" title={toolCall.toolName} extra={<Tag>{toolCall.status}</Tag>}>
       <Descriptions column={1} size="small">
         <Descriptions.Item label="Arguments">
-          <Typography.Text code>{boundedJson(toolCall.arguments)}</Typography.Text>
+          <Typography.Text code style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+            {boundedJson(toolCall.arguments)}
+          </Typography.Text>
         </Descriptions.Item>
         {toolCall.status === 'completed' && (
           <Descriptions.Item label="Result">
-            <Typography.Text code>{boundedJson(toolCall.result)}</Typography.Text>
+            <Typography.Text code style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+              {boundedJson(toolCall.result)}
+            </Typography.Text>
           </Descriptions.Item>
         )}
       </Descriptions>

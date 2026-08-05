@@ -1,7 +1,6 @@
 import { Card, Flex, Grid } from 'antd'
 import { useEffect, useMemo, useReducer, useState } from 'react'
 
-import { ApprovalCard } from '@/entities/approval/ui/ApprovalCard'
 import { createInitialWorkspaceState, workspaceReducer } from '@/entities/agent-event/model/workspace-reducer'
 import { useApprovalDecision } from '@/features/approval-decision/api/useApprovalDecision'
 import { useAuthStore } from '@/features/auth-session/model/auth-store'
@@ -17,7 +16,6 @@ import { ConversationHeader } from './ui/ConversationHeader'
 import { MessageComposer } from './ui/MessageComposer'
 import { MessageTimeline } from './ui/MessageTimeline'
 import { RunContextRail } from './ui/RunContextRail'
-import { ToolCallCard } from './ui/ToolCallCard'
 
 const DEFAULT_SCOPE: ConversationScope = { environment: null, cluster_ids: [], namespaces: [] }
 
@@ -117,16 +115,11 @@ export function WorkspacePage() {
         <Flex gap={16} align="flex-start" wrap={compactRail}>
           <Card style={{ flex: '1 1 520px', minWidth: 0 }}>
             <Flex vertical gap={16}>
-              <MessageTimeline messages={state.messages} />
-              {state.toolCalls.map((toolCall) => <ToolCallCard key={toolCall.callId} toolCall={toolCall} />)}
-              {state.approvals.map((approval) => (
-                <ApprovalCard
-                  key={approval.id}
-                  approval={approval}
-                  disabled={cancellationRequested || cancelRun.isPending}
-                  onDecision={decideApproval}
-                />
-              ))}
+              <MessageTimeline
+                items={state.timeline}
+                approvalsDisabled={cancellationRequested || cancelRun.isPending}
+                onApprovalDecision={decideApproval}
+              />
               <MessageComposer
                 draft={draft}
                 disabled={!token || sendMessage.isPending || cancellationRequested || cancelRun.isPending}
