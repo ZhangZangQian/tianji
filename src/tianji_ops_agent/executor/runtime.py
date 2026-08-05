@@ -93,11 +93,14 @@ def create_app(
         finally:
             app.state.ready = False
             if connection_task is not None:
-                connection_task.cancel()
-                try:
-                    await connection_task
-                except CancelledError:
-                    pass
+                if connection_task.done():
+                    connection_task.exception()
+                else:
+                    connection_task.cancel()
+                    try:
+                        await connection_task
+                    except CancelledError:
+                        pass
             await facade.close()
 
     app = FastAPI(title="Tianji Cluster Executor", lifespan=lifespan)

@@ -175,6 +175,24 @@ class _RollbackFreshMigration(Exception):
     pass
 
 
+async def test_migrations_reapply_from_the_database_ledger_and_leave_repositories_usable(
+    database: PostgresDatabase,
+) -> None:
+    """Would fail if a second control-plane startup replayed non-idempotent migration DDL."""
+    await database.apply_migrations(PROJECT_ROOT / "migrations")
+    await database.apply_migrations(PROJECT_ROOT / "migrations")
+
+    rows = await database.fetch_all("SELECT name FROM tianji_schema_migrations ORDER BY name")
+    assert [row["name"] for row in rows] == [
+        path.name for path in sorted((PROJECT_ROOT / "migrations").glob("*.sql"))
+    ]
+    repositories = PostgresRepositories(database)
+    organization = await repositories.organizations.create(
+        slug=f"migration-ledger-{uuid4().hex}", name="Migration ledger verification"
+    )
+    assert organization.id
+
+
 async def test_migrations_apply_to_a_fresh_schema(database: PostgresDatabase) -> None:
     """Would fail if fresh-install DDL diverged from the idempotent upgrade migration."""
     schema_name = f"migration_verify_{uuid4().hex}"
