@@ -25,6 +25,8 @@ from tianji_ops_agent.domain.models import (
     ToolCall,
     ToolResult,
 )
+from tianji_ops_agent.i18n import tr
+from tianji_ops_agent.tools.gateway import active_locale
 from tianji_ops_agent.tools.registry import ToolRegistry, ToolSpec
 from tianji_ops_agent.tools.shell_security import (
     sanitize_shell_validation_error,
@@ -195,7 +197,13 @@ class CapabilityCatalog(Protocol):
 
 
 class ClusterToolGateway(Protocol):
-    async def execute(self, cluster_id: str, call: ToolCall) -> ToolResult: ...
+    async def execute(
+        self,
+        cluster_id: str,
+        call: ToolCall,
+        *,
+        locale: str = "en-US",
+    ) -> ToolResult: ...
 
 
 class TelemetryAdapter(Protocol):
@@ -295,12 +303,13 @@ class BuiltInToolSet:
 
     async def _resource_query(self, arguments: BaseModel, call: ToolCall) -> ToolResult:
         values = _expect(arguments, ResourceQueryInput)
-        failure = _cluster_scope_failure(call, values.namespace)
+        failure = _cluster_scope_failure(call, values.namespace, locale=active_locale())
         if failure is not None:
             return failure
         return await self._cluster_gateway.execute(
             cast(str, call.scope.cluster),
             call,
+            locale=active_locale(),
         )
 
     async def _telemetry_query(self, arguments: BaseModel, call: ToolCall) -> ToolResult:
@@ -316,7 +325,7 @@ class BuiltInToolSet:
     async def _change_query(self, arguments: BaseModel, call: ToolCall) -> ToolResult:
         values = _expect(arguments, ChangeQueryInput)
         if call.scope.cluster is None:
-            return _missing_cluster()
+            return _missing_cluster(active_locale())
         return await self._change_evidence.search(
             cluster=call.scope.cluster,
             workload=values.workload,
@@ -326,22 +335,24 @@ class BuiltInToolSet:
 
     async def _resource_change(self, arguments: BaseModel, call: ToolCall) -> ToolResult:
         values = _expect(arguments, ResourceChangeInput)
-        failure = _cluster_scope_failure(call, values.namespace)
+        failure = _cluster_scope_failure(call, values.namespace, locale=active_locale())
         if failure is not None:
             return failure
         return await self._cluster_gateway.execute(
             cast(str, call.scope.cluster),
             call,
+            locale=active_locale(),
         )
 
     async def _shell_run(self, arguments: BaseModel, call: ToolCall) -> ToolResult:
         values = _expect(arguments, ShellRunInput)
-        failure = _cluster_scope_failure(call, values.namespace)
+        failure = _cluster_scope_failure(call, values.namespace, locale=active_locale())
         if failure is not None:
             return failure
         return await self._cluster_gateway.execute(
             cast(str, call.scope.cluster),
             call,
+            locale=active_locale(),
         )
 
     def _shell_impact(
@@ -405,23 +416,28 @@ def _expect[T: BaseModel](arguments: BaseModel, expected: type[T]) -> T:
     return arguments
 
 
-def _cluster_scope_failure(call: ToolCall, namespace: str | None) -> ToolResult | None:
+def _cluster_scope_failure(
+    call: ToolCall,
+    namespace: str | None,
+    *,
+    locale: str,
+) -> ToolResult | None:
     if call.scope.cluster is None:
-        return _missing_cluster()
+        return _missing_cluster(locale)
     if namespace is not None and namespace not in call.scope.namespaces:
         return ToolResult.failed(
             error_code="tool_namespace_scope_denied",
             retryable=False,
-            summary="Requested namespace is outside the authorized tool scope.",
+            summary=tr("tools.namespace_scope_denied", locale),
         )
     return None
 
 
-def _missing_cluster() -> ToolResult:
+def _missing_cluster(locale: str) -> ToolResult:
     return ToolResult.failed(
         error_code="tool_cluster_scope_required",
         retryable=False,
-        summary="A cluster scope is required for this tool.",
+        summary=tr("tools.cluster_scope_required", locale),
     )
 
 

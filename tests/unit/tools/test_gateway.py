@@ -337,6 +337,73 @@ async def test_gateway_validates_before_authorization_and_policy() -> None:
     assert audit.events[-1].call.arguments == {}
 
 
+async def test_gateway_validation_summary_localized() -> None:
+    calls = 0
+
+    async def query_implementation(_: BaseModel) -> ToolResult:
+        nonlocal calls
+        calls += 1
+        return ToolResult.succeeded(summary="unexpected")
+
+    audit = RecordingAuditSink()
+    spec = _spec("resource_query", QueryInput, "read", RiskLevel.READ)
+    gateway = ToolGateway(
+        _registry(spec, query_implementation), DefaultPolicyEngine(), audit
+    )
+
+    result = await gateway.execute(
+        _call("resource_query", {"unknown": "value"}),
+        locale="zh-CN",
+    )
+
+    assert isinstance(result, ToolResult)
+    assert result.error_code == "invalid_arguments"
+    assert "匹配" in result.summary
+    assert calls == 0
+    assert audit.events[-1].outcome == "validation_failed"
+
+
+async def test_tool_adapter_locale_threads_into_gateway_summary() -> None:
+    registry = ToolRegistry()
+
+    async def implementation(_: BaseModel, call: ToolCall) -> ToolResult:
+        return {"status": "bogus", "summary": "unrecognized"}
+
+    registry.register(
+        _spec("resource_query", QueryInput, "read", RiskLevel.READ),
+        contextual_implementation=implementation,
+    )
+    audit = RecordingAuditSink()
+    gateway = ToolGateway(registry, DefaultPolicyEngine(), audit)
+    context = ToolAdapterContext(
+        actor=_actor(),
+        target_scopes=(
+            Scope(
+                organization_id="org-1",
+                environment="prod",
+                cluster="cluster-a",
+                namespaces=("payments",),
+            ),
+        ),
+        locale="zh-CN",
+    )
+
+    tool = build_tool_adapters(gateway, registry.specs(), context)[0]
+    result = await tool.ainvoke(
+        {
+            "type": "tool_call",
+            "id": "langchain-call-zh",
+            "name": "resource_query",
+            "args": {"kind": "Pod"},
+        }
+    )
+
+    content = json.loads(result.content)
+    assert content["status"] == "failed"
+    assert content["error_code"] == "unknown_result"
+    assert "无法识别" in content["summary"]
+
+
 async def test_contextual_implementation_policy_and_audit_share_canonical_arguments() -> None:
     """Would fail if policy/audit saw strings while the implementation saw coerced integers."""
     audit = RecordingAuditSink()

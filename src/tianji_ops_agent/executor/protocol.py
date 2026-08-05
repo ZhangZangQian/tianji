@@ -163,6 +163,7 @@ class ExecuteRequest(VersionedMessage):
     idempotency_key: str | None = None
     operation_kind: Literal["read", "mutation"] = "mutation"
     authorized_scope: ExecutorAuthorization | None = None
+    locale: str = "en-US"
 
     @field_validator("call_id", "cluster_id", "tool", mode="after")
     @classmethod

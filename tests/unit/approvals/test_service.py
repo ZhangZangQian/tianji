@@ -665,6 +665,29 @@ async def test_rejection_resumes_with_structured_denied_tool_result(
     assert resumer.calls[0][1][_binding().interrupt_id].approved is False
 
 
+async def test_denied_result_summary_uses_run_locale(
+    approval_service: ApprovalService,
+    repositories: _MemoryRepositories,
+) -> None:
+    """Would fail if the rejected summary ignored the persisted run's locale."""
+    request = _approval_request()
+    approval = await _request(approval_service, request)
+    await approval_service.decide(
+        approval.id,
+        actor=Actor(id="approver-1", organization_id=ORG_ID, roles=APPROVER_ROLES),
+        approved=False,
+    )
+    repositories.runs.records[RUN_ID] = replace(
+        repositories.runs.records[RUN_ID],
+        locale="zh-CN",
+    )
+
+    denied = await approval_service.denied_result(approval.id, request)
+
+    assert denied.status == "denied"
+    assert denied.summary == "该操作已被授权审批人拒绝。"
+
+
 async def test_expired_approval_fails_closed_without_resume(
     repositories: _MemoryRepositories,
     resumer: _CapturingResumer,

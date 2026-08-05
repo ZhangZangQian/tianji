@@ -140,6 +140,7 @@ async def test_request_handler_dispatches_query_and_preserves_wire_correlation()
         idempotency_key="call-1",
         operation_kind="read",
         authorized_scope=_authorization(),
+        locale="en-US",
     )
 
     envelope = await handler.handle(request)
@@ -177,6 +178,7 @@ async def test_request_handler_dispatches_preview_then_apply_with_required_claim
         idempotency_key="run-1:change",
         operation_kind="mutation",
         authorized_scope=_authorization(),
+        locale="en-US",
     )
     preview = await handler.handle(preview_request)
     apply_request = ExecuteRequest(
@@ -194,6 +196,7 @@ async def test_request_handler_dispatches_preview_then_apply_with_required_claim
         idempotency_key="run-1:change",
         operation_kind="mutation",
         authorized_scope=_authorization(),
+        locale="en-US",
     )
 
     applied = await handler.handle(apply_request)
@@ -275,6 +278,22 @@ async def test_gateway_preview_then_apply_uses_phase_aware_idempotency_and_repla
     assert facade.patch_calls == 3
 
 
+async def test_gateway_localizes_unavailable_connection_summary() -> None:
+    """Would fail if the zh-CN locale did not translate gateway failure summaries."""
+    now = datetime(2026, 8, 1, tzinfo=UTC)
+    gateway = ClusterGateway(token_bindings=(), clock=lambda: now)
+
+    result = await gateway.execute(
+        "cluster-a",
+        _tool_call("call-localized", {"operation": "scale", "kind": "Deployment", "name": "api"}),
+        locale="zh-CN",
+    )
+
+    assert result.status == "failed"
+    assert result.error_code == "executor_unavailable"
+    assert "没有可用的已认证 Executor 连接" in result.summary
+
+
 async def test_request_handler_rejects_unknown_tool_and_expired_request() -> None:
     """Would fail if Executor dispatch accepted arbitrary tools or stale authorization."""
     now = datetime(2026, 8, 1, tzinfo=UTC)
@@ -290,6 +309,7 @@ async def test_request_handler_rejects_unknown_tool_and_expired_request() -> Non
         arguments={},
         deadline=now + timedelta(minutes=1),
         operation_kind="read",
+        locale="en-US",
     )
     expired = unknown.model_copy(
         update={

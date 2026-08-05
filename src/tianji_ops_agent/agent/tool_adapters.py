@@ -23,6 +23,7 @@ class ToolAdapterContext:
     target_scopes: tuple[Scope, ...]
     source: Literal["interactive", "automation", "skill"] = "interactive"
     policy_profile: str = "default"
+    locale: str = "en-US"
 
     def __init__(
         self,
@@ -32,6 +33,7 @@ class ToolAdapterContext:
         scope: Scope | None = None,
         source: Literal["interactive", "automation", "skill"] = "interactive",
         policy_profile: str = "default",
+        locale: str = "en-US",
     ) -> None:
         """Bind all scopes, accepting the old single-scope keyword during migration."""
         if scope is not None:
@@ -42,6 +44,7 @@ class ToolAdapterContext:
         object.__setattr__(self, "target_scopes", target_scopes)
         object.__setattr__(self, "source", source)
         object.__setattr__(self, "policy_profile", policy_profile)
+        object.__setattr__(self, "locale", locale)
         self.__post_init__()
 
     def __post_init__(self) -> None:
@@ -90,6 +93,7 @@ def _build_tool_adapter(
                 policy_profile=context.policy_profile,
             ),
             approval_grant=current_approval_grant(),
+            locale=context.locale,
         )
         return result.model_dump(mode="json")
 
