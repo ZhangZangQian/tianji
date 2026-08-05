@@ -18,3 +18,9 @@ def test_unknown_key_returns_key():
 def test_interpolation():
     assert tr("skills.unknown_version_named", "zh-CN", name="probe") == "未知的 Skill 版本：probe"
     assert tr("skills.unknown_version_named", "en-US", name="probe") == "unknown Skill version: probe"
+
+def test_skill_error_translation():
+    assert tr("skills.assignment_org_mismatch", "zh-CN") == "分配的组织与请求的组织不匹配"
+
+def test_skill_error_with_param():
+    assert tr("skills.unknown_version_named", "zh-CN", name="probe") == "未知的 Skill 版本：probe"

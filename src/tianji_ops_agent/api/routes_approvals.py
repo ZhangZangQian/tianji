@@ -56,7 +56,7 @@ async def approval_decision(
     except Exception:  # noqa: BLE001 - authentication backend errors stay generic
         return _error_response(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            tr("Approval unavailable", _locale(request)),
+            tr("errors.approval_unavailable", _locale(request)),
         )
     if actor is None:
         return _error_response(

@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import cast
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import SecretStr
@@ -28,6 +30,8 @@ from tianji_ops_agent.api.routes_approvals import router as approvals_router
 from tianji_ops_agent.api.routes_chat import ChatRouteServices
 from tianji_ops_agent.api.routes_chat import router as chat_router
 from tianji_ops_agent.config import Settings, get_settings
+from tianji_ops_agent.i18n import tr
+from tianji_ops_agent.i18n.catalog import CATALOG
 from tianji_ops_agent.i18n.locale import normalize_locale
 from tianji_ops_agent.incidents.service import (
     IncidentIngestionConfig,
@@ -120,6 +124,20 @@ def create_app(
     app.include_router(approvals_router)
     app.include_router(chat_router)
     app.include_router(admin_router)
+
+    @app.exception_handler(RequestValidationError)
+    async def _localized_validation_errors(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        locale = getattr(request.state, "locale", "en-US")
+        translated = []
+        for error in exc.errors():
+            raw_msg = error.get("msg", "")
+            candidate = raw_msg.removeprefix("Value error, ")
+            translated.append(
+                {**error, "msg": tr(candidate, locale) if candidate in CATALOG else raw_msg}
+            )
+        return JSONResponse(status_code=422, content={"detail": jsonable_encoder(translated)})
 
     _bind_workbench_assets(app, web_dist or _WEB_ROOT / "dist")
 

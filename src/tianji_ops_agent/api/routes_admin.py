@@ -111,7 +111,14 @@ async def list_skills(
             actor=actor,
         )
     except InvalidSkillPackage as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=tr(
+                exc.message_key or str(exc),
+                _locale(request),
+                **exc.message_params,
+            ),
+        ) from exc
     services = _services(request)
     entries = sorted(
         (entry for entry in services.skill_registry.configured_root.iterdir() if entry.is_dir()),
@@ -154,7 +161,14 @@ async def install_skill(
             actor=actor,
         )
     except InvalidSkillPackage as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=tr(
+                exc.message_key or str(exc),
+                _locale(request),
+                **exc.message_params,
+            ),
+        ) from exc
     return {"name": installed.name, "digest": installed.digest, "version": installed.version}
 
 
@@ -203,9 +217,23 @@ async def upgrade_skill(
             actor=actor,
         )
     except InvalidSkillPackage as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=tr(
+                exc.message_key or str(exc),
+                _locale(request),
+                **exc.message_params,
+            ),
+        ) from exc
     except UnknownSkillVersion as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=tr(
+                exc.message_key or str(exc),
+                _locale(request),
+                **exc.message_params,
+            ),
+        ) from exc
     return _assignment_response(assignment)
 
 
@@ -290,9 +318,23 @@ async def _set_skill_enabled(
             actor=actor,
         )
     except InvalidSkillPackage as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=tr(
+                exc.message_key or str(exc),
+                _locale(request),
+                **exc.message_params,
+            ),
+        ) from exc
     except UnknownSkillVersion as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=tr(
+                exc.message_key or str(exc),
+                _locale(request),
+                **exc.message_params,
+            ),
+        ) from exc
 
 
 def _assignment_response(assignment: SkillAssignmentRecord) -> dict[str, object]:

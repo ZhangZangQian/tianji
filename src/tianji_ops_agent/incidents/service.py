@@ -77,6 +77,17 @@ _DUMMY_CREDENTIAL = WebhookCredentialRecord.from_secret(
 class AlertValidationError(ValueError):
     """The authenticated webhook body cannot produce an unambiguous incident identity."""
 
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        message_key: str | None = None,
+        message_params: Mapping[str, object] | None = None,
+    ) -> None:
+        self.message_key = message_key
+        self.message_params = dict(message_params or {})
+        super().__init__(message or message_key or "invalid alert payload")
+
 
 class WebhookAuthenticationError(ValueError):
     """The webhook credential is missing, malformed, inactive, or incorrect."""
@@ -197,11 +208,15 @@ class IncidentService:
 
     async def _normalize_batch(self, alert_batch: AlertBatch) -> tuple[_NormalizedAlert, ...]:
         if not alert_batch.organization_id.strip():
-            raise AlertValidationError("organization identity is required")
+            raise AlertValidationError(
+                "organization identity is required", message_key="incidents.org_identity_required"
+            )
         payload = alert_batch.payload
         _validate_input_json_bounds(payload)
         if _required_string(payload, "version", description="version") != "4":
-            raise AlertValidationError("Alertmanager webhook version must be 4")
+            raise AlertValidationError(
+                "Alertmanager webhook version must be 4", message_key="incidents.webhook_version"
+            )
         _required_string(payload, "groupKey", description="groupKey")
         truncated_alerts = payload.get("truncatedAlerts")
         if type(truncated_alerts) is not int or truncated_alerts < 0:
@@ -210,25 +225,40 @@ class IncidentService:
             )
         top_level_status = _required_string(payload, "status", description="status")
         if top_level_status not in _ALERT_STATUSES:
-            raise AlertValidationError("Alertmanager batch status is invalid")
+            raise AlertValidationError(
+                "Alertmanager batch status is invalid", message_key="incidents.batch_status_invalid"
+            )
         _required_string(payload, "receiver", description="receiver")
         _validate_string_map(payload.get("groupLabels"), description="groupLabels")
         _validate_string_map(payload.get("commonLabels"), description="commonLabels")
         _validate_string_map(payload.get("commonAnnotations"), description="commonAnnotations")
         _required_string(payload, "externalURL", description="externalURL")
         if "notification_reason" in payload and not isinstance(payload["notification_reason"], str):
-            raise AlertValidationError("Alertmanager notification_reason must be a string")
+            raise AlertValidationError(
+                "Alertmanager notification_reason must be a string",
+                message_key="incidents.notification_reason_type",
+            )
         raw_alerts = payload.get("alerts")
         if not isinstance(raw_alerts, Sequence) or isinstance(raw_alerts, (str, bytes, bytearray)):
-            raise AlertValidationError("alerts must be an array")
+            raise AlertValidationError(
+                "alerts must be an array", message_key="incidents.alerts_array_required"
+            )
         if not raw_alerts:
-            raise AlertValidationError("alerts must not be empty")
+            raise AlertValidationError(
+                "alerts must not be empty", message_key="incidents.alerts_not_empty"
+            )
         if len(raw_alerts) > _MAX_ALERTS_PER_BATCH:
-            raise AlertValidationError("alert batch exceeds the alert limit")
+            raise AlertValidationError(
+                "alert batch exceeds the alert limit", message_key="incidents.batch_too_large"
+            )
         normalized: list[_NormalizedAlert] = []
         for index, raw_alert in enumerate(raw_alerts):
             if not isinstance(raw_alert, Mapping):
-                raise AlertValidationError(f"alert {index} must be an object")
+                raise AlertValidationError(
+                    f"alert {index} must be an object",
+                    message_key="incidents.alert_object_required",
+                    message_params={"index": index},
+                )
             normalized.append(
                 await self._normalize_alert(
                     organization_id=alert_batch.organization_id,
@@ -249,7 +279,11 @@ class IncidentService:
     ) -> _NormalizedAlert:
         status = raw_alert.get("status")
         if not isinstance(status, str) or status not in _ALERT_STATUSES:
-            raise AlertValidationError(f"alert {index} status is invalid")
+            raise AlertValidationError(
+                f"alert {index} status is invalid",
+                message_key="incidents.alert_status_invalid",
+                message_params={"index": index},
+            )
         labels = _validate_labels(raw_alert.get("labels"), index=index)
         alert_name = _required_label(
             labels,
@@ -267,7 +301,11 @@ class IncidentService:
             organization_id, cluster_external_id
         )
         if cluster is None:
-            raise AlertValidationError(f"alert {index} references an unknown cluster")
+            raise AlertValidationError(
+                f"alert {index} references an unknown cluster",
+                message_key="incidents.alert_unknown_cluster",
+                message_params={"index": index},
+            )
         starts_at = _rfc3339(raw_alert.get("startsAt"), field="startsAt", index=index)
         ends_at = _rfc3339(raw_alert.get("endsAt"), field="endsAt", index=index)
         remaining_labels = {
@@ -369,7 +407,10 @@ class IncidentService:
                     )
                 )
             if incident is None:
-                raise AlertValidationError("resolved alert has no matching incident")
+                raise AlertValidationError(
+                    "resolved alert has no matching incident",
+                    message_key="incidents.no_matching_incident",
+                )
             updated = incident.with_payload(
                 alert.payload,
                 status="resolved" if incident.status == "active" else incident.status,
@@ -483,23 +524,51 @@ def _parse_presented_token(presented_token: str) -> tuple[str, str] | None:
 
 def _validate_labels(value: object, *, index: int) -> dict[str, str]:
     if not isinstance(value, Mapping):
-        raise AlertValidationError(f"alert {index} labels must be an object")
+        raise AlertValidationError(
+            f"alert {index} labels must be an object",
+            message_key="incidents.labels_object_required",
+            message_params={"index": index},
+        )
     if len(value) > _MAX_LABELS:
-        raise AlertValidationError(f"alert {index} has too many labels")
+        raise AlertValidationError(
+            f"alert {index} has too many labels",
+            message_key="incidents.labels_too_many",
+            message_params={"index": index},
+        )
     labels: dict[str, str] = {}
     for raw_key, raw_value in value.items():
         if not isinstance(raw_key, str) or not isinstance(raw_value, str):
-            raise AlertValidationError(f"alert {index} labels must contain strings")
+            raise AlertValidationError(
+                f"alert {index} labels must contain strings",
+                message_key="incidents.labels_string_values",
+                message_params={"index": index},
+            )
         key = raw_key.strip()
         label_value = raw_value
         if not key:
-            raise AlertValidationError(f"alert {index} label keys must not be blank")
+            raise AlertValidationError(
+                f"alert {index} label keys must not be blank",
+                message_key="incidents.label_key_blank",
+                message_params={"index": index},
+            )
         if len(key.encode("utf-8")) > _MAX_LABEL_KEY_BYTES:
-            raise AlertValidationError(f"alert {index} label key is too large")
+            raise AlertValidationError(
+                f"alert {index} label key is too large",
+                message_key="incidents.label_key_too_large",
+                message_params={"index": index},
+            )
         if len(label_value.encode("utf-8")) > _MAX_LABEL_VALUE_BYTES:
-            raise AlertValidationError(f"alert {index} label value is too large")
+            raise AlertValidationError(
+                f"alert {index} label value is too large",
+                message_key="incidents.label_value_too_large",
+                message_params={"index": index},
+            )
         if key in labels:
-            raise AlertValidationError(f"alert {index} has a duplicate normalized label key")
+            raise AlertValidationError(
+                f"alert {index} has a duplicate normalized label key",
+                message_key="incidents.label_key_duplicate",
+                message_params={"index": index},
+            )
         labels[key] = label_value
     return labels
 

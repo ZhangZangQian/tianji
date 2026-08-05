@@ -179,3 +179,16 @@ def test_admin_invalid_content_length_in_zh(tmp_path: Path) -> None:
         )
     assert response.status_code == 400
     assert response.json()["detail"] == "无效的 Content-Length"
+
+
+def test_validation_error_detail_in_zh() -> None:
+    with _client() as client:
+        response = client.post(
+            "/v1/conversations/missing/messages",
+            json={"text": "   "},
+            headers={"Authorization": f"Bearer {_token()}", "Accept-Language": "zh-CN"},
+        )
+    assert response.status_code == 422
+    details = response.json()["detail"]
+    assert isinstance(details, list) and details
+    assert any("消息不能为空" in item.get("msg", "") for item in details)

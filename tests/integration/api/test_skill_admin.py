@@ -286,3 +286,27 @@ async def test_admin_install_enable_disable_and_upgrade_skill(tmp_path: Path) ->
     assert upgraded.status_code == 200
     assert upgraded.json()["installed_skill_id"] != enabled.json()["installed_skill_id"]
     assert mismatched.status_code == 400
+
+
+async def test_skill_upgrade_name_mismatch_detail_follows_accept_language(
+    tmp_path: Path,
+) -> None:
+    """Would fail if InvalidSkillPackage details did not follow the request locale."""
+    app = _app(tmp_path, Actor(id="admin-1", organization_id="org-1", roles=frozenset({"admin"})))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        english = await client.post(
+            "/v1/admin/skills/not-safe/upgrade?profile=default",
+            content=_archive("v3"),
+        )
+        chinese = await client.post(
+            "/v1/admin/skills/not-safe/upgrade?profile=default",
+            content=_archive("v3"),
+            headers={"Accept-Language": "zh-CN"},
+        )
+
+    assert english.status_code == 400
+    assert english.json()["detail"] == "upgrade path Skill name does not match archive"
+    assert chinese.status_code == 400
+    assert chinese.json()["detail"] == "升级路径的 Skill 名称与压缩包不匹配"
