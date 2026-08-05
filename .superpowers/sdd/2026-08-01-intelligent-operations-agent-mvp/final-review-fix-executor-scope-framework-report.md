@@ -231,8 +231,8 @@ Regression tests:
 ## Commits
 
 - `f8e1224` — `fix: govern multi-scope executor composition`
-- report commit follows separately so this document can reference the fixed
-  implementation hash.
+- `3922ef4` — `docs: record executor scope framework fixes`
+- `d909fbe` — `fix: support default Kubernetes pod logs`
 
 ## Behavior and design notes
 
@@ -267,4 +267,77 @@ Regression tests:
   documented split pod-log stream parameter and on the chosen sandbox image
   containing the reviewed command tooling.
 - The user-owned untracked `.idea/` directory was preserved and excluded from
-  both commits.
+  all scoped commits.
+
+## Fix round 1: default-cluster pod-log compatibility
+
+### Reviewer finding and root cause
+
+The fixed-diff review identified an Important production compatibility gap:
+`InClusterKubernetesFacade` always requested `stream=Stdout` and
+`stream=Stderr`. Current Kubernetes documentation states that split container
+log streams are alpha and require the `PodLogsQuerySplitStreams` feature gate.
+The shipped Kind pilot creates ordinary default clusters and does not enable
+that gate, so a completed sandbox Job could be converted into
+`shell_execution_failed` solely because log retrieval returned HTTP 400.
+
+Context7 verification used:
+
+```text
+npx ctx7@latest docs /tomplus/kubernetes_asyncio "read_namespaced_pod_log stream query parameter Stdout Stderr Kubernetes PodLogsQuerySplitStreams feature gate compatibility and server requirements"
+
+npx ctx7@latest library Kubernetes "PodLogsQuerySplitStreams feature gate stream Stdout Stderr pod log API compatibility"
+Selected: /kubernetes/website
+
+npx ctx7@latest docs /kubernetes/website "PodLogsQuerySplitStreams feature gate alpha default status stream query Stdout Stderr pod logs Kubernetes API"
+```
+
+The official Kubernetes result explicitly says that fetching a specific
+`Stdout` or `Stderr` stream requires `PodLogsQuerySplitStreams`.
+
+### RED evidence
+
+```text
+uv run pytest tests/unit/executor/test_kubernetes.py -k 'falls_back_when_split_log_streams_are_disabled' -v
+1 failed, 30 deselected
+```
+
+The fake API returned the feature-gate HTTP 400 on the first split-stream call;
+the production facade raised `KubernetesApiError` and never attempted an
+ordinary combined log read.
+
+### Fix and GREEN evidence
+
+The facade still requests separately bounded stdout/stderr streams when the
+cluster supports them. If that API returns HTTP 400, it retries once without the
+alpha `stream` parameter, applies the full combined-byte bound, returns the
+interleaved result as stdout, and leaves stderr empty. Authorization failures,
+missing resources, and other status codes still fail closed without fallback.
+
+```text
+uv run pytest tests/unit/executor/test_kubernetes.py -k 'falls_back_when_split_log_streams_are_disabled or production_facade_polls_terminal_condition_and_bounds_pod_logs' -v
+3 passed, 28 deselected in 0.25s
+```
+
+Fresh final gates after the fallback:
+
+```text
+uv run pytest -q
+719 passed, 7 skipped in 13.77s
+
+uv run ruff check .
+All checks passed!
+
+uv run mypy --strict src/tianji_ops_agent tests/evals/runner.py
+Success: no issues found in 70 source files
+
+uv run python -m compileall -q src tests
+exit 0, no output
+
+git diff --check
+exit 0, no output
+```
+
+Fix commit:
+
+- `d909fbe` — `fix: support default Kubernetes pod logs`
