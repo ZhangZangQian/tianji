@@ -1,5 +1,7 @@
 import { Badge, Button, Card, Descriptions, Drawer, Empty, Flex, List, Typography } from 'antd'
+import type { TFunction } from 'i18next'
 import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
 
 import { semanticTokens } from '@/app/theme/tokens'
 import type {
@@ -22,35 +24,40 @@ type RailState = {
 }
 
 export function RunContextRail({ state, compact }: { state: RailState; compact: boolean }) {
+  const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const content = <RailContent state={state} />
   if (compact) {
     return (
       <>
-        <Button onClick={() => setOpen(true)}>Run details</Button>
-        <Drawer title="Run details" open={open} onClose={() => setOpen(false)} size={360}>
+        <Button onClick={() => setOpen(true)}>{t('workspace.runDetails')}</Button>
+        <Drawer title={t('workspace.runDetails')} open={open} onClose={() => setOpen(false)} size={360}>
           {content}
         </Drawer>
       </>
     )
   }
   return (
-    <aside aria-label="Run details" style={{ width: semanticTokens.layout.contextRailWidth, flex: '0 0 auto' }}>
+    <aside aria-label={t('workspace.runDetails')} style={{ width: semanticTokens.layout.contextRailWidth, flex: '0 0 auto' }}>
       {content}
     </aside>
   )
 }
 
 function RailContent({ state }: { state: RailState }) {
+  const { t } = useTranslation()
+  const pendingCount = state.timeline.filter(
+    (item) => item.kind === 'approval' && item.status === 'pending',
+  ).length
   return (
     <Flex vertical gap={12}>
-      <Card size="small" title="Run status">
+      <Card size="small" title={t('workspace.runStatus')}>
         <Badge status={state.status === 'failed' ? 'error' : state.status === 'completed' ? 'success' : 'processing'} />{' '}
-        <Typography.Text>{formatStatus(state.status)}</Typography.Text>
+        <Typography.Text>{formatStatus(state.status, t)}</Typography.Text>
       </Card>
-      <Card size="small" title="Phase timeline">
+      <Card size="small" title={t('workspace.phaseTimeline')}>
         {state.activities.length ? (
-          <ol aria-label="Run activity" style={{ margin: 0, paddingInlineStart: 20 }}>
+          <ol aria-label={t('workspace.runActivity')} style={{ margin: 0, paddingInlineStart: 20 }}>
             {state.activities.map((activity) => (
               <li key={activity.id}>
                 <Typography.Text strong>{toTitle(activity.label)}</Typography.Text>
@@ -59,36 +66,34 @@ function RailContent({ state }: { state: RailState }) {
             ))}
           </ol>
         ) : (
-          <Typography.Text type="secondary">Waiting for Run activity.</Typography.Text>
+          <Typography.Text type="secondary">{t('workspace.waitingForActivity')}</Typography.Text>
         )}
       </Card>
-      <Card size="small" title="Budget and elapsed">
+      <Card size="small" title={t('workspace.budgetElapsed')}>
         <Descriptions column={1} size="small">
-          <Descriptions.Item label="Usage">{formatBudget(state.budget)}</Descriptions.Item>
-          <Descriptions.Item label="Elapsed">{formatElapsed(state.budget)}</Descriptions.Item>
+          <Descriptions.Item label={t('workspace.usage')}>{formatBudget(state.budget, t)}</Descriptions.Item>
+          <Descriptions.Item label={t('workspace.elapsed')}>{formatElapsed(state.budget, t)}</Descriptions.Item>
         </Descriptions>
       </Card>
-      <Card size="small" title="Evidence">
+      <Card size="small" title={t('workspace.evidence')}>
         {state.evidence.length ? (
           <List dataSource={state.evidence} renderItem={(uri) => <List.Item><EvidenceLink uri={uri} /></List.Item>} />
         ) : (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No evidence yet" />
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('workspace.noEvidence')} />
         )}
       </Card>
-      <Card size="small" title="Approvals">
-        <Typography.Text>
-          {state.timeline.filter((item) => item.kind === 'approval' && item.status === 'pending').length} pending
-        </Typography.Text>
+      <Card size="small" title={t('workspace.approvals')}>
+        <Typography.Text>{t('workspace.pendingCount', { n: pendingCount })}</Typography.Text>
       </Card>
-      <Card size="small" title="Operation outcome">
+      <Card size="small" title={t('workspace.operationOutcome')}>
         {state.operation ? (
           <Descriptions column={1} size="small">
-            <Descriptions.Item label="Tool">{state.operation.tool_name}</Descriptions.Item>
-            <Descriptions.Item label="Status">{state.operation.status}</Descriptions.Item>
-            <Descriptions.Item label="Outcome">{state.operation.outcome ?? 'Pending'}</Descriptions.Item>
+            <Descriptions.Item label={t('workspace.tool')}>{state.operation.tool_name}</Descriptions.Item>
+            <Descriptions.Item label={t('workspace.status')}>{state.operation.status}</Descriptions.Item>
+            <Descriptions.Item label={t('workspace.outcome')}>{state.operation.outcome ?? t('workspace.pending')}</Descriptions.Item>
           </Descriptions>
         ) : (
-          <Typography.Text type="secondary">No Operation created.</Typography.Text>
+          <Typography.Text type="secondary">{t('workspace.noOperation')}</Typography.Text>
         )}
       </Card>
     </Flex>
@@ -99,14 +104,16 @@ function toTitle(value: string): string {
   return value.replace(/\b\w/g, (letter) => letter.toUpperCase())
 }
 
-function formatBudget(budget: Record<string, unknown> | null | undefined): string {
+function formatBudget(budget: Record<string, unknown> | null | undefined, t: TFunction): string {
   const modelTurns = readFiniteNumber(budget?.model_turns)
-  return modelTurns === null ? 'Not reported' : `${modelTurns} model turn${modelTurns === 1 ? '' : 's'}`
+  return modelTurns === null
+    ? t('workspace.notReported')
+    : t('workspace.modelTurns', { count: modelTurns, n: modelTurns })
 }
 
-function formatElapsed(budget: Record<string, unknown> | null | undefined): string {
+function formatElapsed(budget: Record<string, unknown> | null | undefined, t: TFunction): string {
   const elapsed = readFiniteNumber(budget?.elapsed_seconds)
-  return elapsed === null ? 'Not reported' : `${elapsed}s elapsed`
+  return elapsed === null ? t('workspace.notReported') : t('workspace.elapsedSeconds', { n: elapsed })
 }
 
 function readFiniteNumber(value: unknown): number | null {

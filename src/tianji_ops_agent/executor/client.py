@@ -12,6 +12,7 @@ from tianji_ops_agent.domain.models import ToolResult, thaw_json_value
 from tianji_ops_agent.executor.kubernetes import KubernetesExecutor
 from tianji_ops_agent.executor.protocol import ExecuteRequest, ExecuteResult
 from tianji_ops_agent.executor.sandbox import ShellRunRequest, ShellSandbox
+from tianji_ops_agent.i18n import tr
 
 
 class ExecutorDisconnected(ConnectionError):
@@ -53,7 +54,7 @@ class KubernetesRequestHandler:
             return ToolResult.failed(
                 error_code="deadline_expired",
                 retryable=False,
-                summary="Executor request deadline expired.",
+                summary=tr("executor.request_deadline_expired", request.locale),
             )
         arguments = cast(dict[str, object], thaw_json_value(request.arguments))
         if request.tool == "resource_query":
@@ -67,7 +68,7 @@ class KubernetesRequestHandler:
         return ToolResult.failed(
             error_code="unsupported_executor_tool",
             retryable=False,
-            summary="Executor tool is not supported.",
+            summary=tr("executor.tool_not_supported", request.locale),
         )
 
     async def _query(self, arguments: Mapping[str, object]) -> ToolResult:
@@ -95,7 +96,7 @@ class KubernetesRequestHandler:
             return ToolResult.failed(
                 error_code="operation_kind_mismatch",
                 retryable=False,
-                summary="Kubernetes change requires a mutation request.",
+                summary=tr("executor.change_requires_mutation", request.locale),
             )
         patch = arguments.get("patch")
         common: dict[str, object] = {
@@ -125,7 +126,7 @@ class KubernetesRequestHandler:
         return ToolResult.failed(
             error_code="change_phase_required",
             retryable=False,
-            summary="Kubernetes change phase must be preview or apply.",
+            summary=tr("executor.change_phase_invalid", request.locale),
         )
 
     async def _shell(
@@ -139,13 +140,13 @@ class KubernetesRequestHandler:
             return ToolResult.failed(
                 error_code="shell_sandbox_unavailable",
                 retryable=False,
-                summary="Restricted shell execution is not configured on this Executor.",
+                summary=tr("executor.shell_not_configured", request.locale),
             )
         if request.authorized_scope is None:
             return ToolResult.failed(
                 error_code="authorized_scope_required",
                 retryable=False,
-                summary="Shell execution requires authorized scope claims.",
+                summary=tr("executor.shell_requires_scope", request.locale),
             )
         namespace = _optional_text(arguments.get("namespace"))
         if namespace is None and len(request.authorized_scope.namespaces) == 1:
@@ -169,7 +170,7 @@ class KubernetesRequestHandler:
             return ToolResult.failed(
                 error_code="invalid_shell_request",
                 retryable=False,
-                summary="Shell request did not match the restricted Executor schema.",
+                summary=tr("executor.shell_schema_mismatch", request.locale),
             )
         return await self._shell_sandbox.run(shell_request)
 

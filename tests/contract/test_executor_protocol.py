@@ -1,9 +1,11 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
 
 from tianji_ops_agent.domain.models import ToolResult
+from tianji_ops_agent.executor.client import KubernetesRequestHandler
 from tianji_ops_agent.executor.protocol import (
     ClusterWideMutationGrant,
     ExecuteRequest,
@@ -187,3 +189,78 @@ def test_cluster_wide_mutation_grant_is_versioned_bound_and_credential_free() ->
     assert "credential" not in encoded.lower()
     with pytest.raises(ValidationError):
         grant.model_copy(update={"expires_at": "2026-07-31T23:59:59Z"})
+
+
+@pytest.mark.parametrize(
+    "overrides, error_code, expected_summary",
+    [
+        (
+            {"deadline": datetime(2026, 8, 1, tzinfo=UTC) - timedelta(seconds=1)},
+            "deadline_expired",
+            "Executor 请求已超过截止时间。",
+        ),
+        (
+            {"tool": "unsupported_tool"},
+            "unsupported_executor_tool",
+            "Executor 不支持该工具。",
+        ),
+        (
+            {"tool": "resource_change", "operation_kind": "read"},
+            "operation_kind_mismatch",
+            "Kubernetes 变更需要 mutation 请求。",
+        ),
+        (
+            {"tool": "resource_change", "operation_kind": "mutation", "arguments": {}},
+            "change_phase_required",
+            "Kubernetes 变更阶段必须是 preview 或 apply。",
+        ),
+        (
+            {"tool": "shell_run", "arguments": {}},
+            "shell_sandbox_unavailable",
+            "此 Executor 未配置受限 Shell 执行。",
+        ),
+    ],
+)
+async def test_handler_summaries_localize_zh_requests(
+    overrides: dict[str, object],
+    error_code: str,
+    expected_summary: str,
+) -> None:
+    """Would fail if Executor-side failure summaries stayed hardcoded English."""
+    now = datetime(2026, 8, 1, tzinfo=UTC)
+    handler = KubernetesRequestHandler(cast(Any, object()), clock=lambda: now)
+    request = ExecuteRequest(
+        protocol_version="1",
+        call_id="call-1",
+        cluster_id="cluster-a",
+        locale="zh-CN",
+        tool="resource_query",
+        arguments={"kind": "Pod"},
+        deadline=now + timedelta(minutes=1),
+        operation_kind="mutation",
+    )
+    request = request.model_copy(update=cast(dict[str, object], overrides))
+
+    envelope = await handler.handle(request)
+
+    assert envelope.result.error_code == error_code
+    assert envelope.result.summary == expected_summary
+
+
+async def test_handler_summaries_keep_english_for_default_locale() -> None:
+    """Would fail if the default en-US request stopped receiving English summaries."""
+    now = datetime(2026, 8, 1, tzinfo=UTC)
+    handler = KubernetesRequestHandler(cast(Any, object()), clock=lambda: now)
+    request = ExecuteRequest(
+        protocol_version="1",
+        call_id="call-1",
+        cluster_id="cluster-a",
+        tool="resource_query",
+        arguments={"kind": "Pod"},
+        deadline=now - timedelta(seconds=1),
+    )
+
+    envelope = await handler.handle(request)
+
+    assert envelope.result.error_code == "deadline_expired"
+    assert envelope.result.summary == "Executor request deadline expired."

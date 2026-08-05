@@ -118,3 +118,9 @@ src/tianji_ops_agent/i18n/
 - 不做翻译管理平台 / CI 自动提取（规模小，手工维护 JSON）
 - 不强制模型生成内容语言（仅提示词引导）
 - 不做用户表 locale 字段 / 多端偏好同步
+
+## 9. 部署注意
+
+- `ExecuteRequest` 新增可选字段 `locale`（默认 "en-US"），用于 Executor 侧结果摘要按 run 语言翻译。
+- 该字段随控制面与 Executor 同仓库同批发布生效；`PROTOCOL_VERSION` 未升级（保持 "1"）。
+- 混合版本部署（旧 Executor + 新控制面）不受支持：旧 Executor 在 `extra="forbid"` 下会拒绝含 `locale` 的请求。假设控制面与 Executor 始终同批发布。

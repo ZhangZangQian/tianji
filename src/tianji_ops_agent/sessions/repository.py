@@ -66,6 +66,7 @@ class AgentRunRecord:
     snapshot: RunSnapshot
     created_at: datetime
     updated_at: datetime
+    locale: str = "en-US"
 
     @classmethod
     def new(
@@ -74,6 +75,7 @@ class AgentRunRecord:
         conversation_id: str,
         input_text: str,
         run_id: str | None = None,
+        locale: str = "en-US",
     ) -> AgentRunRecord:
         now = _now()
         identifier = run_id or str(uuid4())
@@ -84,6 +86,7 @@ class AgentRunRecord:
             snapshot=RunSnapshot.new(identifier),
             created_at=now,
             updated_at=now,
+            locale=locale,
         )
 
     @property

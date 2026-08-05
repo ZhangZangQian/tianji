@@ -1,3 +1,4 @@
+import i18n, { currentLocale } from '@/shared/i18n'
 import { apiPath } from '@/shared/config/runtime-config'
 
 import { ApiError } from './ApiError'
@@ -20,6 +21,7 @@ export async function apiRequest<T = void>(
   const { token, headers: initialHeaders, json, body, ...requestOptions } = options
   const headers = new Headers(initialHeaders)
   if (token) headers.set('Authorization', `Bearer ${token}`)
+  headers.set('Accept-Language', currentLocale())
   let requestBody = body
   if (json !== undefined) {
     headers.set('Content-Type', 'application/json')
@@ -41,7 +43,7 @@ export async function apiRequest<T = void>(
 }
 
 async function toApiError(response: Response): Promise<ApiError> {
-  let detail = response.statusText || 'Request failed'
+  let detail = response.statusText || i18n.t('common.requestFailed')
   const contentType = response.headers.get('Content-Type') ?? ''
   if (contentType.includes('application/json')) {
     try {
@@ -50,7 +52,7 @@ async function toApiError(response: Response): Promise<ApiError> {
         detail = payload.detail
       }
     } catch {
-      detail = response.statusText || 'Request failed'
+      detail = response.statusText || i18n.t('common.requestFailed')
     }
   }
   return new ApiError(response.status, detail, response.headers.get('X-Request-ID'))

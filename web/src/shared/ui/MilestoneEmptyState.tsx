@@ -1,7 +1,9 @@
 import { Empty, Typography } from 'antd'
+import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 
 export function MilestoneEmptyState({ title, description }: { title: string; description: string }) {
+  const { t } = useTranslation()
   return (
     <section aria-labelledby="page-title">
       <Typography.Title id="page-title" level={2}>
@@ -10,8 +12,8 @@ export function MilestoneEmptyState({ title, description }: { title: string; des
       <Empty
         description={
           <span>
-            {description} This capability is available in a later milestone.{' '}
-            <Link to="/workspace">Return to workspace</Link>.
+            {description} {t('common.milestoneLater')}{' '}
+            <Link to="/workspace">{t('common.returnToWorkspace')}</Link>.
           </span>
         }
       />

@@ -1,4 +1,5 @@
 import { Button, Flex, Input } from 'antd'
+import { useTranslation } from 'react-i18next'
 
 export function MessageComposer({
   draft,
@@ -19,13 +20,14 @@ export function MessageComposer({
   onSend(): void
   onCancel(): void
 }) {
+  const { t } = useTranslation()
   return (
     <Flex vertical gap={10}>
       <Input.TextArea
-        aria-label="Message"
+        aria-label={t('workspace.message')}
         rows={3}
         value={draft}
-        placeholder="What changed in payments?"
+        placeholder={t('workspace.composerPlaceholder')}
         onChange={(event) => onDraftChange(event.target.value)}
         onPressEnter={(event) => {
           if (!event.shiftKey) {
@@ -36,10 +38,10 @@ export function MessageComposer({
       />
       <Flex justify="space-between">
         <Button disabled={!canCancel || cancelling} loading={cancelling} onClick={onCancel}>
-          Cancel Run
+          {t('workspace.cancelRun')}
         </Button>
         <Button type="primary" disabled={disabled || !draft.trim()} loading={sending} onClick={onSend}>
-          Send
+          {t('workspace.send')}
         </Button>
       </Flex>
     </Flex>

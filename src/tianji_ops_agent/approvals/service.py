@@ -24,6 +24,7 @@ from tianji_ops_agent.domain.models import (
 )
 from tianji_ops_agent.evidence.bounds import bound_text
 from tianji_ops_agent.evidence.redaction import Redactor
+from tianji_ops_agent.i18n import tr
 from tianji_ops_agent.sessions.service import SessionService
 from tianji_ops_agent.storage.repositories import (
     ApprovalGenerationRecord,
@@ -696,9 +697,10 @@ class ApprovalService:
         )
         if not valid:
             raise ApprovalBindingMismatch("rejection is not valid for the current tool call")
+        locale = await _run_locale(self._repositories, record.run_id)
         return ToolResult(
             status="denied",
-            summary="The requested operation was rejected by an authorized approver.",
+            summary=tr("approvals.rejected_summary", locale),
             data={"approval_id": record.id},
             retryable=False,
             error_code="approval_rejected",
@@ -742,6 +744,15 @@ class ApprovalService:
 
     def _now(self) -> datetime:
         return _aware_utc(self._clock())
+
+
+async def _run_locale(repositories: RepositoryBundle, run_id: str) -> str:
+    """Resolve the persisted run locale for user-facing approval messages."""
+    try:
+        run = await repositories.runs.get(run_id)
+    except (KeyError, LookupError, ValueError):
+        return "en-US"
+    return run.locale
 
 
 def _request_hash(request: ApprovalRequest, expires_at: datetime) -> str:

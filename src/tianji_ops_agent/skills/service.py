@@ -10,7 +10,7 @@ import stat
 import tempfile
 import unicodedata
 import zipfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import AbstractAsyncContextManager, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -41,9 +41,31 @@ _AGENT_TOOLS = frozenset(
 class InvalidSkillPackage(ValueError):
     """Raised when an upload cannot safely become an installed Skill version."""
 
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        message_key: str | None = None,
+        message_params: Mapping[str, object] | None = None,
+    ) -> None:
+        self.message_key = message_key
+        self.message_params = dict(message_params or {})
+        super().__init__(message or message_key or "invalid skill package")
+
 
 class UnknownSkillVersion(KeyError):
     """Raised when an assignment refers to no installed content digest."""
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        message_key: str | None = None,
+        message_params: Mapping[str, object] | None = None,
+    ) -> None:
+        self.message_key = message_key
+        self.message_params = dict(message_params or {})
+        super().__init__(message or message_key or "unknown skill version")
 
 
 class _InstalledSkills(Protocol):
@@ -180,9 +202,15 @@ class SkillService:
         assignments_by_installed_id: dict[str, SkillAssignmentRecord] = {}
         for assignment in assignments:
             if assignment.organization_id != org_id:
-                raise InvalidSkillPackage("assignment organization does not match requested organization")
+                raise InvalidSkillPackage(
+                    "assignment organization does not match requested organization",
+                    message_key="skills.assignment_org_mismatch",
+                )
             if assignment.installed_skill_id not in installed_by_id:
-                raise InvalidSkillPackage("assignment references unknown installed Skill version")
+                raise InvalidSkillPackage(
+                    "assignment references unknown installed Skill version",
+                    message_key="skills.assignment_unknown_version",
+                )
             assignments_by_installed_id[assignment.installed_skill_id] = assignment
         return tuple(
             ManagedSkillVersion(
@@ -216,7 +244,10 @@ class SkillService:
                 raise InvalidSkillPackage(str(exc)) from exc
             self._validate_metadata(metadata, expected_name=top_level)
             if expected_name is not None and metadata.name != expected_name:
-                raise InvalidSkillPackage("upgrade path Skill name does not match archive")
+                raise InvalidSkillPackage(
+                    "upgrade path Skill name does not match archive",
+                    message_key="skills.upgrade_name_mismatch",
+                )
             digest = _content_digest(skill_directory)
             destination = self._content_root(org_id, metadata.name, digest)
             yield _PreparedSkillPackage(
@@ -397,7 +428,11 @@ class SkillService:
             await repositories.transaction_lock(_assignment_lock_key(org_id, profile, name))
             installed = await repositories.installed_skills.find_by_digest(org_id, name, digest)
             if installed is None:
-                raise UnknownSkillVersion(f"unknown Skill version: {name}/{digest}")
+                raise UnknownSkillVersion(
+                    f"unknown Skill version: {name}/{digest}",
+                    message_key="skills.unknown_version_named",
+                    message_params={"name": f"{name}/{digest}"},
+                )
             if enabled:
                 current, previous_digest = await self._switch_assignment_in_transaction(
                     repositories=repositories,
@@ -439,16 +474,20 @@ class SkillService:
     def _content_root(self, org_id: str, name: str, digest: str) -> Path:
         target = self._data_root / "skills" / org_id / name / digest
         if not target.is_relative_to(self._data_root):
-            raise InvalidSkillPackage("unsafe install destination")
+            raise InvalidSkillPackage("unsafe install destination", message_key="skills.unsafe_destination")
         return target
 
     def _validate_metadata(self, metadata: SkillMetadata, *, expected_name: str) -> None:
         self._validate_name(metadata.name)
         if metadata.name != expected_name:
-            raise InvalidSkillPackage("Skill name must match its top-level directory")
+            raise InvalidSkillPackage("Skill name must match its top-level directory", message_key="skills.name_mismatch")
         unknown_tools = metadata.referenced_tools - _AGENT_TOOLS
         if unknown_tools:
-            raise InvalidSkillPackage(f"Skill references unregistered tools: {sorted(unknown_tools)}")
+            raise InvalidSkillPackage(
+                f"Skill references unregistered tools: {sorted(unknown_tools)}",
+                message_key="skills.unregistered_tools",
+                message_params={"tools": ", ".join(sorted(unknown_tools))},
+            )
 
     @staticmethod
     def _validate_actor(org_id: str, actor: Actor) -> None:
@@ -458,7 +497,11 @@ class SkillService:
     @staticmethod
     def _validate_identifier(value: str, *, kind: str) -> None:
         if _IDENTIFIER.fullmatch(value) is None:
-            raise InvalidSkillPackage(f"unsafe {kind} identifier")
+            raise InvalidSkillPackage(
+                f"unsafe {kind} identifier",
+                message_key="skills.unsafe_identifier",
+                message_params={"kind": kind},
+            )
 
     @staticmethod
     def _validate_name(name: str) -> None:

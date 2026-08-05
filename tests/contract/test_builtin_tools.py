@@ -48,7 +48,14 @@ class FakeClusterGateway:
     def __init__(self) -> None:
         self.calls: list[tuple[str, ToolCall]] = []
 
-    async def execute(self, cluster_id: str, call: ToolCall) -> ToolResult:
+    async def execute(
+        self,
+        cluster_id: str,
+        call: ToolCall,
+        *,
+        locale: str = "en-US",
+    ) -> ToolResult:
+        del locale
         self.calls.append((cluster_id, call))
         return ToolResult.succeeded(summary=f"cluster:{call.name}")
 

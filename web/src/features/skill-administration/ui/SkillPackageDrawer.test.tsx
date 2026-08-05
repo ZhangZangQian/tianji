@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
+import '@/shared/i18n'
 import { SkillPackageDrawer } from './SkillPackageDrawer'
 
 const exactLimit = new File([new Uint8Array(2 * 1024 * 1024)], 'safe.zip', { type: 'application/zip' })

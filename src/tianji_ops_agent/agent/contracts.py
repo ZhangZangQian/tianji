@@ -25,6 +25,7 @@ class RunContext:
     budget: RunBudget = field(default_factory=RunBudget)
     actor: Actor | None = None
     target_scopes: tuple[Scope, ...] = ()
+    locale: str = "en-US"
 
     def __post_init__(self) -> None:
         if self.actor is not None and self.actor.organization_id != self.org_id:

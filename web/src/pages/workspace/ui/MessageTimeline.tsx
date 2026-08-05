@@ -1,4 +1,5 @@
 import { Empty, Flex, Typography } from 'antd'
+import { useTranslation } from 'react-i18next'
 
 import { ApprovalCard } from '@/entities/approval/ui/ApprovalCard'
 import { sortTimeline } from '@/entities/agent-event/model/workspace-reducer'
@@ -15,9 +16,10 @@ export function MessageTimeline({
   approvalsDisabled: boolean
   onApprovalDecision(id: string, approved: boolean): Promise<void>
 }) {
+  const { t } = useTranslation()
   const timeline = sortTimeline(items)
   if (timeline.length === 0) {
-    return <Empty description="Ask an operational question to begin." image={Empty.PRESENTED_IMAGE_SIMPLE} />
+    return <Empty description={t('workspace.startPrompt')} image={Empty.PRESENTED_IMAGE_SIMPLE} />
   }
   return (
     <Flex vertical gap={12} aria-live="polite">
@@ -37,12 +39,14 @@ export function MessageTimeline({
         }
         return (
           <article key={item.id} aria-label={`${item.author} message`}>
-            <Typography.Text strong>{item.author === 'user' ? 'You' : 'Agent'}</Typography.Text>
+            <Typography.Text strong>
+              {item.author === 'user' ? t('workspace.you') : t('workspace.agent')}
+            </Typography.Text>
             {item.text ? (
               <MarkdownMessage text={item.text} />
             ) : (
               <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', marginBottom: 0 }}>
-                Waiting for Agent…
+                {t('workspace.waiting')}
               </Typography.Paragraph>
             )}
           </article>

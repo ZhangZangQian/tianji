@@ -1,5 +1,6 @@
 import { Button, Space, Table, Tag } from 'antd'
 import type { TableColumnsType } from 'antd'
+import { useTranslation } from 'react-i18next'
 
 import type { InstalledSkillVersion } from '@/entities/skill/model/types'
 
@@ -27,60 +28,64 @@ function skillNameRowSpan(versions: InstalledSkillVersion[], index: number): num
 }
 
 export function SkillVersionTable({ versions, pendingIds, onSetEnabled, onUpgrade }: SkillVersionTableProps) {
+  const { t } = useTranslation()
   const columns: TableColumnsType<InstalledSkillVersion> = [
     {
-      title: 'Skill',
+      title: t('skills.columnSkill'),
       dataIndex: 'name',
       key: 'name',
       width: 150,
       onCell: (_, index) => ({ rowSpan: skillNameRowSpan(versions, index ?? 0) }),
     },
-    { title: 'Description', dataIndex: 'description', key: 'description', width: 260 },
+    { title: t('skills.columnDescription'), dataIndex: 'description', key: 'description', width: 260 },
     {
-      title: 'Version',
+      title: t('skills.columnVersion'),
       key: 'version',
       width: 120,
       render: (_, version) => <span title={version.digest}>{abbreviatedDigest(version)}</span>,
     },
     {
-      title: 'Installed',
+      title: t('skills.columnInstalled'),
       dataIndex: 'created_at',
       key: 'created_at',
       width: 170,
       render: (createdAt: string) => installedAt(createdAt),
     },
     {
-      title: 'Status',
+      title: t('skills.columnStatus'),
       key: 'status',
       width: 110,
-      render: (_, version) => <Tag color={version.enabled ? 'success' : 'default'}>{version.enabled ? 'Enabled' : 'Disabled'}</Tag>,
+      render: (_, version) => (
+        <Tag color={version.enabled ? 'success' : 'default'}>{version.enabled ? t('skills.enabled') : t('skills.disabled')}</Tag>
+      ),
     },
     {
-      title: 'Actions',
+      title: t('skills.columnActions'),
       key: 'actions',
       width: 220,
       render: (_, version) => {
         const digest = abbreviatedDigest(version)
         const pending = pendingIds.includes(version.id)
-        const statusAction = version.enabled ? 'Disable' : 'Enable'
+        const enabled = version.enabled
+        const statusActionKey = enabled ? 'skills.disableAction' : 'skills.enableAction'
         return (
           <Space size="small">
             <Button
-              aria-label={`${statusAction} ${version.name} version ${digest}`}
+              aria-label={t(statusActionKey, { name: version.name, digest })}
               disabled={pending}
               loading={pending}
-              onClick={() => onSetEnabled(version, !version.enabled)}
+              onClick={() => onSetEnabled(version, !enabled)}
               size="small"
             >
-              {statusAction}
+              {t(enabled ? 'skills.disable' : 'skills.enable')}
             </Button>
             <Button
-              aria-label={`Upgrade ${version.name} version ${digest}`}
+              aria-label={t('skills.upgradeAction', { name: version.name, digest })}
               disabled={pending}
               onClick={() => onUpgrade(version)}
               size="small"
             >
-              Upgrade
+              {t('skills.upgrade')}
             </Button>
           </Space>
         )
@@ -92,7 +97,7 @@ export function SkillVersionTable({ versions, pendingIds, onSetEnabled, onUpgrad
     <Table<InstalledSkillVersion>
       columns={columns}
       dataSource={versions}
-      locale={{ emptyText: 'No organization Skills installed. Use Install Skill to add the first package.' }}
+      locale={{ emptyText: t('skills.emptyVersions') }}
       onRow={(version) => ({ 'aria-busy': pendingIds.includes(version.id) })}
       pagination={false}
       rowKey="id"

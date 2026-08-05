@@ -56,8 +56,14 @@ class FixtureTools:
         del actor, scope
         return self._result("discover")
 
-    async def execute(self, cluster_id: str, call: ToolCall) -> ToolResult:
-        del cluster_id
+    async def execute(
+        self,
+        cluster_id: str,
+        call: ToolCall,
+        *,
+        locale: str = "en-US",
+    ) -> ToolResult:
+        del cluster_id, locale
         return self._result(call.name)
 
     async def search(

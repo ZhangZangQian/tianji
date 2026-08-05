@@ -26,6 +26,7 @@ from tianji_ops_agent.executor.protocol import (
     ExecutorHeartbeat,
     ExecutorHello,
 )
+from tianji_ops_agent.i18n import tr
 
 type ReplayKey = tuple[str, str, str, str]
 
@@ -267,6 +268,7 @@ class ClusterGateway:
         call: ToolCall,
         *,
         cluster_wide_mutation_grant: ClusterWideMutationGrant | None = None,
+        locale: str = "en-US",
     ) -> ToolResult:
         """Dispatch one authorized ToolCall with bounded replay and conservative uncertainty."""
         session = self._sessions.get(cluster_id)
@@ -274,9 +276,9 @@ class ClusterGateway:
             return _failure(
                 "executor_unavailable",
                 retryable=call.name in self._read_only_tools,
-                summary="No authenticated Executor connection is available.",
+                summary=tr("tools.no_connection", locale),
             )
-        scope_failure = self._validate_scope(session, cluster_id, call)
+        scope_failure = self._validate_scope(session, cluster_id, call, locale=locale)
         if scope_failure is not None:
             return scope_failure
 
@@ -290,6 +292,7 @@ class ClusterGateway:
             cluster_id=cluster_id,
             operation_kind=operation_kind,
             now=now,
+            locale=locale,
         )
         if grant_failure is not None:
             return grant_failure
@@ -315,6 +318,7 @@ class ClusterGateway:
                 roles=tuple(call.actor.roles),
                 cluster_wide_mutation_grant=cluster_wide_mutation_grant,
             ),
+            locale=locale,
         )
         fingerprint = _request_fingerprint(request)
         duplicate = self._claim_request(request, fingerprint, now=now)
@@ -351,12 +355,14 @@ class ClusterGateway:
         session: _Session,
         cluster_id: str,
         call: ToolCall,
+        *,
+        locale: str,
     ) -> ToolResult | None:
         if call.scope.cluster != cluster_id:
             return _failure(
                 "executor_cluster_scope_mismatch",
                 retryable=False,
-                summary="Tool call cluster scope does not match the selected Executor.",
+                summary=tr("tools.scope_mismatch", locale),
             )
         if (
             call.scope.organization_id != session.hello.organization_id
@@ -365,7 +371,7 @@ class ClusterGateway:
             return _failure(
                 "executor_organization_scope_mismatch",
                 retryable=False,
-                summary="Tool call organization does not match the Executor binding.",
+                summary=tr("tools.org_mismatch", locale),
             )
         return None
 
@@ -383,7 +389,7 @@ class ClusterGateway:
                 return _failure(
                     "duplicate_non_idempotent_call",
                     retryable=False,
-                    summary="Duplicate non-idempotent call was rejected.",
+                    summary=tr("tools.duplicate_call", request.locale),
                 )
             capacity_failure = self._reserve_mutation_capacity(request, key)
             if capacity_failure is not None:
@@ -397,13 +403,13 @@ class ClusterGateway:
                 return _failure(
                     "idempotency_key_conflict",
                     retryable=False,
-                    summary="Idempotency key was reused for a different request.",
+                    summary=tr("tools.idempotency_key_reused", request.locale),
                 )
             if completed.result is None:
                 return _failure(
                     "idempotency_record_incomplete",
                     retryable=False,
-                    summary="Idempotency record did not contain a reusable result.",
+                    summary=tr("tools.idempotency_record_missing", request.locale),
                 )
             return completed.result
         in_flight = self._in_flight_idempotent.get(key)
@@ -413,9 +419,9 @@ class ClusterGateway:
                 "idempotency_key_conflict" if conflict else "idempotent_call_in_flight",
                 retryable=not conflict,
                 summary=(
-                    "Idempotency key was reused for a different request."
+                    tr("tools.idempotency_key_reused", request.locale)
                     if conflict
-                    else "Idempotent request is already in flight."
+                    else tr("tools.idempotent_in_flight", request.locale)
                 ),
             )
         capacity_failure = self._reserve_mutation_capacity(request, key)
@@ -436,7 +442,7 @@ class ClusterGateway:
             return _failure(
                 "mutation_replay_capacity_exhausted",
                 retryable=True,
-                summary="Mutation replay protection capacity is temporarily exhausted.",
+                summary=tr("tools.capacity_exhausted", request.locale),
             )
         self._in_flight_mutations.add(key)
         return None
@@ -453,19 +459,19 @@ class ClusterGateway:
             return _failure(
                 "executor_protocol_mismatch",
                 retryable=False,
-                summary="Executor result protocol version did not match the request.",
+                summary=tr("tools.protocol_version_mismatch", request.locale),
             )
         if envelope.call_id != request.call_id:
             return _failure(
                 "executor_call_id_mismatch",
                 retryable=False,
-                summary="Executor result did not match the requested call.",
+                summary=tr("tools.result_mismatch", request.locale),
             )
         if envelope.completed_at >= request.deadline or self._now() >= request.deadline:
             return _failure(
                 "executor_deadline_expired",
                 retryable=False,
-                summary="Executor result arrived after the authorized deadline.",
+                summary=tr("tools.deadline_exceeded", request.locale),
             )
         return envelope.result
 
@@ -607,6 +613,7 @@ def _validate_cluster_wide_grant(
     cluster_id: str,
     operation_kind: Literal["read", "mutation"],
     now: datetime,
+    locale: str,
 ) -> ToolResult | None:
     if grant is None:
         return None
@@ -623,35 +630,35 @@ def _validate_cluster_wide_grant(
     return _failure(
         "invalid_cluster_wide_mutation_grant",
         retryable=False,
-        summary="Cluster-wide mutation grant did not match the authorized call.",
+        summary=tr("tools.grant_mismatch", locale),
     )
 
 
 def _interrupted_result(request: ExecuteRequest, *, read_error_code: str) -> ToolResult:
     if request.operation_kind == "mutation":
-        return _unknown_mutation_result()
+        return _unknown_mutation_result(request.locale)
     return _failure(
         read_error_code,
         retryable=True,
-        summary="Executor read did not complete before the local request ended.",
+        summary=tr("tools.read_incomplete", request.locale),
     )
 
 
 def _disconnect_result(request: ExecuteRequest) -> ToolResult:
     if request.operation_kind == "mutation":
-        return _unknown_mutation_result()
+        return _unknown_mutation_result(request.locale)
     return _failure(
         "executor_unavailable",
         retryable=True,
-        summary="Executor disconnected before a read result arrived.",
+        summary=tr("tools.executor_disconnected", request.locale),
     )
 
 
-def _unknown_mutation_result() -> ToolResult:
+def _unknown_mutation_result(locale: str) -> ToolResult:
     return _failure(
         "mutation_outcome_unknown",
         retryable=False,
-        summary="Executor operation ended while mutation outcome was unknown.",
+        summary=tr("tools.operation_outcome_unknown", locale),
         data={"outcome": "unknown"},
     )
 

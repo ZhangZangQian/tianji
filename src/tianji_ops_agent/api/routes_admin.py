@@ -11,6 +11,7 @@ from tianji_ops_agent.adapters.cluster_gateway import ClusterGateway
 from tianji_ops_agent.agent.model_profiles import ModelProfile
 from tianji_ops_agent.api.dependencies import require_admin
 from tianji_ops_agent.domain.models import Actor
+from tianji_ops_agent.i18n import tr
 from tianji_ops_agent.skills.registry import SkillRegistry
 from tianji_ops_agent.skills.service import (
     MAX_ARCHIVE_BYTES,
@@ -110,7 +111,14 @@ async def list_skills(
             actor=actor,
         )
     except InvalidSkillPackage as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=tr(
+                exc.message_key or str(exc),
+                _locale(request),
+                **exc.message_params,
+            ),
+        ) from exc
     services = _services(request)
     entries = sorted(
         (entry for entry in services.skill_registry.configured_root.iterdir() if entry.is_dir()),
@@ -153,7 +161,14 @@ async def install_skill(
             actor=actor,
         )
     except InvalidSkillPackage as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=tr(
+                exc.message_key or str(exc),
+                _locale(request),
+                **exc.message_params,
+            ),
+        ) from exc
     return {"name": installed.name, "digest": installed.digest, "version": installed.version}
 
 
@@ -202,10 +217,28 @@ async def upgrade_skill(
             actor=actor,
         )
     except InvalidSkillPackage as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=tr(
+                exc.message_key or str(exc),
+                _locale(request),
+                **exc.message_params,
+            ),
+        ) from exc
     except UnknownSkillVersion as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=tr(
+                exc.message_key or str(exc),
+                _locale(request),
+                **exc.message_params,
+            ),
+        ) from exc
     return _assignment_response(assignment)
+
+
+def _locale(request: Request) -> str:
+    return getattr(request.state, "locale", "en-US")
 
 
 def _services(request: Request) -> AdminRouteServices:
@@ -213,7 +246,7 @@ def _services(request: Request) -> AdminRouteServices:
     if not isinstance(services, AdminRouteServices):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Admin service unavailable",
+            detail=tr("errors.admin_service_unavailable", _locale(request)),
         )
     return services
 
@@ -223,7 +256,7 @@ def _skill_service(request: Request) -> SkillService:
     if service is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Skill administration unavailable",
+            detail=tr("errors.skill_admin_unavailable", _locale(request)),
         )
     return service
 
@@ -234,13 +267,13 @@ async def _read_archive(request: Request) -> bytes:
         try:
             declared_length = int(raw_length)
         except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid Content-Length") from exc
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=tr("errors.invalid_content_length", _locale(request))) from exc
         if declared_length < 0:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid Content-Length")
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=tr("errors.invalid_content_length", _locale(request)))
         if declared_length > MAX_ARCHIVE_BYTES:
             raise HTTPException(
                 status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                detail="Skill archive exceeds 2 MiB",
+                detail=tr("errors.skill_archive_too_large", _locale(request)),
             )
     chunks: list[bytes] = []
     size = 0
@@ -250,11 +283,11 @@ async def _read_archive(request: Request) -> bytes:
             if size > MAX_ARCHIVE_BYTES:
                 raise HTTPException(
                     status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                    detail="Skill archive exceeds 2 MiB",
+                    detail=tr("errors.skill_archive_too_large", _locale(request)),
                 )
             chunks.append(chunk)
     except RuntimeError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid request body") from exc
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=tr("errors.invalid_request_body", _locale(request))) from exc
     return b"".join(chunks)
 
 
@@ -285,9 +318,23 @@ async def _set_skill_enabled(
             actor=actor,
         )
     except InvalidSkillPackage as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=tr(
+                exc.message_key or str(exc),
+                _locale(request),
+                **exc.message_params,
+            ),
+        ) from exc
     except UnknownSkillVersion as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=tr(
+                exc.message_key or str(exc),
+                _locale(request),
+                **exc.message_params,
+            ),
+        ) from exc
 
 
 def _assignment_response(assignment: SkillAssignmentRecord) -> dict[str, object]:

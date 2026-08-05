@@ -12,8 +12,13 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from tianji_ops_agent.domain.models import Actor
+from tianji_ops_agent.i18n import tr
 
 _bearer = HTTPBearer(auto_error=False)
+
+
+def _locale(request: Request) -> str:
+    return getattr(request.state, "locale", "en-US")
 
 
 @dataclass(frozen=True)
@@ -93,21 +98,30 @@ async def get_actor(
     if resolver is None or not hasattr(resolver, "resolve"):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Authentication unavailable",
+            detail=tr("errors.authentication_unavailable", _locale(request)),
         )
     try:
         actor = await resolver.resolve(request)
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Authentication unavailable",
+            detail=tr("errors.authentication_unavailable", _locale(request)),
         ) from exc
     if not isinstance(actor, Actor):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=tr("errors.unauthorized", _locale(request)),
+        )
     return actor
 
 
-async def require_admin(actor: Annotated[Actor, Depends(get_actor)]) -> Actor:
+async def require_admin(
+    request: Request,
+    actor: Annotated[Actor, Depends(get_actor)],
+) -> Actor:
     if "admin" not in actor.roles:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=tr("errors.forbidden", _locale(request)),
+        )
     return actor

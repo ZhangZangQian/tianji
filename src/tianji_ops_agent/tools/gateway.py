@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 from collections.abc import Mapping
 from typing import Protocol, cast
 
@@ -23,6 +24,7 @@ from tianji_ops_agent.domain.models import (
     ToolResult,
     thaw_json_value,
 )
+from tianji_ops_agent.i18n import tr
 from tianji_ops_agent.tools.policy import (
     DefaultImpactCalculator,
     ImpactCalculator,
@@ -32,6 +34,15 @@ from tianji_ops_agent.tools.policy import (
 from tianji_ops_agent.tools.registry import RegisteredTool, ToolRegistry, ToolSpec
 
 GatewayResult = ToolResult | ApprovalRequest | PolicyDenied
+
+_active_tool_locale: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "active_tool_locale", default="en-US"
+)
+
+
+def active_locale() -> str:
+    """Return the locale bound to the currently executing tool implementation."""
+    return _active_tool_locale.get()
 
 
 class AuditSink(Protocol):
@@ -91,13 +102,14 @@ class ToolGateway:
         call: ToolCall,
         *,
         approval_grant: ApprovalGrant | None = None,
+        locale: str = "en-US",
     ) -> GatewayResult:
         """Execute the fixed governance path, stopping safely at any failed gate."""
         registered = self._registry.lookup(call.name)
         if registered is None:
             return await self._unknown_tool(call)
 
-        validated = self._validate(registered.spec, call)
+        validated = self._validate(registered.spec, call, locale=locale)
         if isinstance(validated, ToolResult):
             await self._audit(
                 _without_arguments(call),
@@ -181,7 +193,12 @@ class ToolGateway:
                 }
             )
 
-        result, attempts = await self._invoke(registered, validated, canonical_call)
+        result, attempts = await self._invoke(
+            registered,
+            validated,
+            canonical_call,
+            locale=locale,
+        )
         await self._audit(
             canonical_call,
             outcome="completed",
@@ -191,7 +208,7 @@ class ToolGateway:
         )
         return result
 
-    def _validate(self, spec: ToolSpec, call: ToolCall) -> BaseModel | ToolResult:
+    def _validate(self, spec: ToolSpec, call: ToolCall, *, locale: str) -> BaseModel | ToolResult:
         accepted_fields = set(spec.input_model.model_fields)
         accepted_fields.update(
             field.alias
@@ -202,7 +219,7 @@ class ToolGateway:
             return ToolResult.failed(
                 error_code="invalid_arguments",
                 retryable=False,
-                summary="Tool arguments did not match the registered schema.",
+                summary=tr("tools.arguments_mismatch", locale),
             )
         try:
             return spec.input_model.model_validate(call.arguments)
@@ -210,7 +227,7 @@ class ToolGateway:
             return ToolResult.failed(
                 error_code="invalid_arguments",
                 retryable=False,
-                summary="Tool arguments did not match the registered schema.",
+                summary=tr("tools.arguments_mismatch", locale),
             )
 
     async def _unknown_tool(self, call: ToolCall) -> PolicyDenied:
@@ -268,6 +285,22 @@ class ToolGateway:
         registered: RegisteredTool,
         arguments: BaseModel,
         call: ToolCall,
+        *,
+        locale: str,
+    ) -> tuple[ToolResult, int]:
+        token = _active_tool_locale.set(locale)
+        try:
+            return await self._invoke_with_locale(registered, arguments, call, locale=locale)
+        finally:
+            _active_tool_locale.reset(token)
+
+    async def _invoke_with_locale(
+        self,
+        registered: RegisteredTool,
+        arguments: BaseModel,
+        call: ToolCall,
+        *,
+        locale: str,
     ) -> tuple[ToolResult, int]:
         attempts = 0
         while True:
@@ -285,11 +318,11 @@ class ToolGateway:
                     retryable=False,
                 )
             else:
-                result = self._normalize(raw_result)
+                result = self._normalize(raw_result, locale=locale)
             if not self._can_retry(registered.spec, result, attempts):
                 return result, attempts
 
-    def _normalize(self, result: object) -> ToolResult:
+    def _normalize(self, result: object, *, locale: str) -> ToolResult:
         if isinstance(result, ToolResult):
             return result
         if isinstance(result, Mapping):
@@ -300,7 +333,7 @@ class ToolGateway:
         return ToolResult.failed(
             error_code="unknown_result",
             retryable=False,
-            summary="Tool returned an unrecognized result.",
+            summary=tr("tools.unknown_result", locale),
         )
 
     def _trusted_impact(

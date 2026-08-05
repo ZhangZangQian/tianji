@@ -861,3 +861,62 @@ async def test_executor_handler_rejects_string_shell_command_before_job_creation
 
     assert envelope.result.error_code == "invalid_shell_request"
     assert facade.jobs == []
+
+
+async def test_executor_handler_localizes_shell_scope_requirement(
+    shell_sandbox: ShellSandbox,
+) -> None:
+    """Would fail if the shell scope-requirement summary ignored request locale."""
+    now = datetime(2026, 8, 1, tzinfo=UTC)
+    handler = KubernetesRequestHandler(
+        cast(Any, object()),
+        shell_sandbox=shell_sandbox,
+        clock=lambda: now,
+    )
+    request = ExecuteRequest(
+        protocol_version="1",
+        call_id="call-shell",
+        cluster_id="cluster-a",
+        organization_id="org-1",
+        tool="shell_run",
+        arguments={"namespace": "payments", "command": ["kubectl", "get", "pods"]},
+        deadline=now + timedelta(seconds=30),
+        operation_kind="mutation",
+        locale="zh-CN",
+    )
+
+    envelope = await handler.handle(request)
+
+    assert envelope.result.error_code == "authorized_scope_required"
+    assert envelope.result.summary == "Shell 执行需要授权的范围声明。"
+
+
+async def test_executor_handler_localizes_invalid_shell_schema(
+    shell_sandbox: ShellSandbox,
+    facade: FakeShellKubernetesFacade,
+) -> None:
+    """Would fail if the shell schema-mismatch summary ignored request locale."""
+    now = datetime(2026, 8, 1, tzinfo=UTC)
+    handler = KubernetesRequestHandler(
+        cast(Any, object()),
+        shell_sandbox=shell_sandbox,
+        clock=lambda: now,
+    )
+    request = ExecuteRequest(
+        protocol_version="1",
+        call_id="call-shell",
+        cluster_id="cluster-a",
+        organization_id="org-1",
+        tool="shell_run",
+        arguments={"namespace": "payments", "command": "kubectl get pods"},
+        deadline=now + timedelta(seconds=30),
+        operation_kind="mutation",
+        authorized_scope=_authorization(),
+        locale="zh-CN",
+    )
+
+    envelope = await handler.handle(request)
+
+    assert envelope.result.error_code == "invalid_shell_request"
+    assert envelope.result.summary == "Shell 请求与受限的 Executor 模式不匹配。"
+    assert facade.jobs == []

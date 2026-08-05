@@ -207,7 +207,11 @@ def _tools_for_context(
     return build_tool_adapters(
         gateway,
         registry.specs(),
-        ToolAdapterContext(actor=context.actor, target_scopes=context.target_scopes),
+        ToolAdapterContext(
+            actor=context.actor,
+            target_scopes=context.target_scopes,
+            locale=context.locale,
+        ),
     )
 
 
