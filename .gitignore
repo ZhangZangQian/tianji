@@ -1,5 +1,12 @@
 .superpowers/
 .worktrees/
+.agents/
+.claude/
+.idea/
+.playwright-mcp/
+.zcode/
+.DS_Store
+.env
 __pycache__/
 .mypy_cache/
 .pytest_cache/

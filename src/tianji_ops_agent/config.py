@@ -19,7 +19,11 @@ class ExecutorTokenBindingSettings(BaseModel):
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="TIANJI_AGENT_", env_file=".env")
+    model_config = SettingsConfigDict(
+        env_prefix="TIANJI_AGENT_",
+        env_file=".env",
+        dotenv_filtering="match_prefix",
+    )
 
     database_url: str
     service_name: str = "tianji-ops-agent"

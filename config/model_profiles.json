@@ -1,22 +1,14 @@
 {
   "profiles": [
     {
-      "id": "openai-triage",
+      "id": "deepseek",
       "provider": "openai",
-      "model": "gpt-5-mini",
+      "model": "deepseek-v4-flash",
       "generation": {
-        "temperature": 0
+        "temperature": 0,
+        "base_url": "https://api.deepseek.com"
       },
-      "credential_env_var": "OPENAI_API_KEY"
-    },
-    {
-      "id": "anthropic-analysis",
-      "provider": "anthropic",
-      "model": "claude-sonnet-4-6",
-      "generation": {
-        "temperature": 0.1
-      },
-      "credential_env_var": "ANTHROPIC_API_KEY"
+      "credential_env_var": "DEEPSEEK_API_KEY"
     }
   ]
 }
