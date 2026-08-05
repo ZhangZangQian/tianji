@@ -52,6 +52,12 @@ describe('catalog parity', () => {
   })
 })
 
+describe('workspace keys', () => {
+  it('workspace keys translated', () => {
+    expect(zhCN['workspace.send']).toBe('发送')
+  })
+})
+
 describe('navigation labels', () => {
   it('navigation labels translated', () => {
     expect(zhCN['nav.workspace']).toBe('工作台')

@@ -1,16 +1,18 @@
 import { Card, Descriptions, Tag, Typography } from 'antd'
+import { useTranslation } from 'react-i18next'
 
 import type { WorkspaceToolCall } from '@/entities/agent-event/model/types'
 
 export function ToolCallCard({ toolCall }: { toolCall: WorkspaceToolCall }) {
+  const { t } = useTranslation()
   return (
     <Card size="small" title={toolCall.toolName} extra={<Tag>{toolCall.status}</Tag>}>
       <Descriptions column={1} size="small">
-        <Descriptions.Item label="Arguments">
+        <Descriptions.Item label={t('workspace.arguments')}>
           <Typography.Text code>{boundedJson(toolCall.arguments)}</Typography.Text>
         </Descriptions.Item>
         {toolCall.status === 'completed' && (
-          <Descriptions.Item label="Result">
+          <Descriptions.Item label={t('workspace.result')}>
             <Typography.Text code>{boundedJson(toolCall.result)}</Typography.Text>
           </Descriptions.Item>
         )}
