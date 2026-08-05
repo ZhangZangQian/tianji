@@ -418,46 +418,55 @@ async def test_successful_verification_with_canonical_evidence_closes_operation_
     assert operation.outcome is not None and operation.outcome.value == "verified"
 
 
-async def test_verification_without_successful_evidence_remains_non_verified(
+@pytest.mark.parametrize(
+    "verification_result",
+    [
+        {"status": "success", "summary": "query returned no evidence"},
+        {
+            "status": "success",
+            "summary": "query returned malformed evidence",
+            "evidence_refs": [
+                {
+                    "uri": "https://untrusted.example/evidence",
+                    "source": "prometheus",
+                    "captured_at": "2026-08-05T00:00:00Z",
+                    "content_sha256": "a" * 64,
+                    "redaction_version": "v1",
+                }
+            ],
+        },
+        {
+            "status": "failed",
+            "summary": "verification query failed",
+            "evidence_refs": [
+                {
+                    "uri": "evidence://prometheus/after-change",
+                    "source": "prometheus",
+                    "captured_at": "2026-08-05T00:00:00Z",
+                    "content_sha256": "a" * 64,
+                    "redaction_version": "v1",
+                }
+            ],
+        },
+    ],
+    ids=["empty", "malformed", "failed"],
+)
+async def test_verification_without_successful_canonical_evidence_remains_non_verified(
     session_service: SessionService,
+    verifying_operation: _OperationalRun,
+    verification_result: dict[str, object],
 ) -> None:
-    """Would fail if an empty verification result could close an Operation as Verified."""
-    run = await session_service.create_run(conversation_id="conv-1", input_text="inspect api")
-    await session_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    """Would fail if invalid, empty, or failed verification could close as Verified."""
     await session_service.apply_agent_event(
-        run.id,
-        ToolCallProposed(
-            call_id="call-change",
-            tool_name="resource_change",
-            arguments={"operation": "scale", "replicas": 2},
-        ),
-    )
-    await session_service.apply_agent_event(
-        run.id,
-        ToolCallCompleted(
-            call_id="call-change",
-            tool_name="resource_change",
-            result={"status": "success", "summary": "workload changed"},
-        ),
-    )
-    await session_service.apply_agent_event(
-        run.id,
-        ToolCallProposed(
-            call_id="call-verify",
-            tool_name="resource_query",
-            arguments={"kind": "Deployment", "name": "api"},
-        ),
-    )
-    await session_service.apply_agent_event(
-        run.id,
+        verifying_operation.run_id,
         ToolCallCompleted(
             call_id="call-verify",
             tool_name="resource_query",
-            result={"status": "success", "summary": "query returned no evidence"},
+            result=verification_result,
         ),
     )
     stored = await session_service.apply_agent_event(
-        run.id,
+        verifying_operation.run_id,
         RunFinished(outcome="completed", consumed_budget=_budget()),
     )
 
@@ -773,15 +782,71 @@ async def operational_run(
     return _OperationalRun(run_id=run.id, operation_id=operation.id)
 
 
-async def test_operation_cannot_be_verified_without_verification_evidence(
-    session_service: SessionService, operational_run: _OperationalRun
+@pytest.fixture
+async def verifying_operation(
+    session_service: SessionService,
+) -> _OperationalRun:
+    run = await session_service.create_run(conversation_id="conv-1", input_text="scale api")
+    await session_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-change",
+            tool_name="resource_change",
+            arguments={"operation": "scale", "replicas": 2},
+        ),
+    )
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallCompleted(
+            call_id="call-change",
+            tool_name="resource_change",
+            result={"status": "success", "summary": "workload changed"},
+        ),
+    )
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-verify",
+            tool_name="resource_query",
+            arguments={"kind": "Deployment", "name": "api"},
+        ),
+    )
+    operation = await session_service.repositories.operations.for_run(run.id)
+    assert operation is not None
+    assert operation.snapshot.status.value == "verifying"
+    return _OperationalRun(run_id=run.id, operation_id=operation.id)
+
+
+@pytest.mark.parametrize(
+    "evidence_references",
+    [(), ("evidence://manual/after-change",)],
+    ids=["empty", "unverified-string"],
+)
+async def test_close_operation_rejects_verified_even_with_evidence_reference_strings(
+    session_service: SessionService,
+    verifying_operation: _OperationalRun,
+    evidence_references: tuple[str, ...],
 ) -> None:
-    """Would fail if callers could claim Verified without independent evidence."""
-    with pytest.raises(InvalidTransition, match="verification evidence"):
+    """Would fail if callers could claim Verified without a verification ToolCallCompleted."""
+    events_before = await session_service.repositories.application_events.for_aggregate(
+        verifying_operation.run_id
+    )
+    with pytest.raises(
+        InvalidTransition,
+        match="must be closed by a successful post-mutation verification ToolCallCompleted",
+    ):
         await session_service.close_operation(
-            operational_run.operation_id,
+            verifying_operation.operation_id,
             outcome="verified",
+            evidence_references=evidence_references,
         )
+    operation = await session_service.repositories.operations.get(verifying_operation.operation_id)
+    assert operation.snapshot.status.value == "verifying"
+    assert operation.snapshot.outcome is None
+    assert (
+        await session_service.repositories.application_events.for_aggregate(verifying_operation.run_id)
+    ) == events_before
 
 
 async def test_handle_input_records_input_before_creating_run(

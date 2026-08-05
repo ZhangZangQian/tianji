@@ -181,8 +181,13 @@ class SessionService:
         outcome: str,
         evidence_references: tuple[str, ...] = (),
     ) -> OperationRecord:
-        """Close one operation through the reducer, requiring evidence for Verified."""
+        """Manually close one operation; Verified is reserved for the agent-event reducer."""
         operation_outcome = OperationOutcome(outcome)
+        if operation_outcome is OperationOutcome.VERIFIED:
+            raise InvalidTransition(
+                "verified operation must be closed by a successful post-mutation "
+                "verification ToolCallCompleted"
+            )
         safe_evidence_references = tuple(
             _sanitize_text(
                 self._redactor,
@@ -206,8 +211,6 @@ class SessionService:
                     payload=_domain_event_payload(self._redactor, event),
                 )
             )
-            if operation_outcome is OperationOutcome.VERIFIED and not safe_evidence_references:
-                raise InvalidTransition("verified operation requires verification evidence")
             next_snapshot = reduce_run(run.snapshot, event)
             await repositories.runs.update_snapshot(run.id, next_snapshot)
             next_operation_snapshot = next_snapshot.operation
