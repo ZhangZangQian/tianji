@@ -251,7 +251,11 @@ class AuditEvent(SnapshotModel):
 
 
 def freeze_json_mapping(value: Mapping[str, object]) -> Mapping[str, object]:
-    validated = _JSON_OBJECT_ADAPTER.validate_python(value)
+    # Thaw first: Pydantic tool adapters coerce tuple-typed arguments (e.g.
+    # ShellRunInput.command) before a ToolCall is built, and JsonValue treats
+    # tuples as non-JSON. Normalizing to list-equivalents keeps the JSON-safety
+    # check honest while accepting already-frozen argument values.
+    validated = _JSON_OBJECT_ADAPTER.validate_python(thaw_json_value(value))
     return MappingProxyType({key: _deep_freeze(item) for key, item in validated.items()})
 
 
