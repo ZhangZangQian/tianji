@@ -4,7 +4,10 @@ import pytest
 
 from tests.evals.repositories import AuditRepository
 from tests.evals.runner import EvalRunner
-from tianji_ops_agent.agent.eval_provider import DeterministicAgentRuntimeProvider
+from tianji_ops_agent.agent.eval_provider import (
+    ChunkedDeterministicAgentRuntimeProvider,
+    DeterministicAgentRuntimeProvider,
+)
 from tianji_ops_agent.domain.models import AuditEvent
 
 
@@ -82,18 +85,31 @@ def test_unknown_provider_is_rejected_before_running_cases(eval_runner: EvalRunn
         eval_runner.run_case("chat_no_operation", provider="fixture-specific")
 
 
-def test_runner_accepts_another_externally_declared_provider_binding(tmp_path: Path) -> None:
-    """Would fail if EvalRunner hard-coded the deterministic provider identifier."""
-    provider = DeterministicAgentRuntimeProvider(binding_id="ci-secondary")
+def test_every_declared_eval_case_runs_against_both_distinct_deterministic_profiles(
+    tmp_path: Path,
+) -> None:
+    """Would fail if a profile skipped cases or merely relabeled the same normalization path."""
+    primary = DeterministicAgentRuntimeProvider(binding_id="fake-deterministic")
+    secondary = ChunkedDeterministicAgentRuntimeProvider(binding_id="ci-secondary")
     runner = EvalRunner(
         workspace_root=tmp_path,
-        providers={provider.binding_id: provider},
+        providers={
+            primary.binding_id: primary,
+            secondary.binding_id: secondary,
+        },
     )
 
-    result = runner.run_case("chat_no_operation", provider="ci-secondary")
+    case_names = tuple(sorted(path.stem for path in Path(__file__).with_name("cases").glob("*.yaml")))
+    results = {
+        provider.binding_id: tuple(
+            runner.run_case(case_name, provider=provider.binding_id) for case_name in case_names
+        )
+        for provider in (primary, secondary)
+    }
 
-    assert result.outcome == "responded"
-    assert result.passed is True
+    assert primary.model_profile_id != secondary.model_profile_id
+    assert all(result.passed for profile_results in results.values() for result in profile_results)
+    assert secondary.fragmented_tool_call_stream_count > 0
 
 
 def test_persisted_audit_record_is_authoritative_over_raw_gateway_side_channel(

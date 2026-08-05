@@ -418,6 +418,109 @@ async def test_successful_verification_with_canonical_evidence_closes_operation_
     assert operation.outcome is not None and operation.outcome.value == "verified"
 
 
+async def test_only_the_latest_proposed_verification_call_can_close_an_operation(
+    session_service: SessionService, repositories: _MemoryRepositories
+) -> None:
+    """Would fail if stale, concurrent, or replayed verification evidence could close Verified."""
+    evidence = {
+        "status": "success",
+        "summary": "workload is healthy",
+        "evidence_refs": [
+            {
+                "uri": "evidence://prometheus/after-change",
+                "source": "prometheus",
+                "captured_at": "2026-08-05T00:00:00Z",
+                "content_sha256": "a" * 64,
+                "redaction_version": "v1",
+            }
+        ],
+    }
+    run = await session_service.create_run(conversation_id="conv-1", input_text="repair api")
+    await session_service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-change",
+            tool_name="resource_change",
+            arguments={"operation": "scale", "replicas": 2},
+        ),
+    )
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallCompleted(
+            call_id="call-change",
+            tool_name="resource_change",
+            result={"status": "success", "summary": "workload scaled"},
+        ),
+    )
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-verify-stale",
+            tool_name="telemetry_query",
+            arguments={"expression": "up"},
+        ),
+    )
+    await session_service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-verify-current",
+            tool_name="telemetry_query",
+            arguments={"expression": "up"},
+        ),
+    )
+
+    stale = await session_service.apply_agent_event(
+        run.id,
+        ToolCallCompleted(
+            call_id="call-verify-stale",
+            tool_name="telemetry_query",
+            result=evidence,
+        ),
+    )
+    unrelated = await session_service.apply_agent_event(
+        run.id,
+        ToolCallCompleted(
+            call_id="call-verify-unrelated",
+            tool_name="telemetry_query",
+            result=evidence,
+        ),
+    )
+
+    for stored in (stale, unrelated):
+        assert stored.snapshot.operation is not None
+        assert stored.snapshot.operation.status.value == "verifying"
+        assert (
+            getattr(stored.snapshot.operation, "expected_verification_call_id", None)
+            == "call-verify-current"
+        )
+
+    verified = await session_service.apply_agent_event(
+        run.id,
+        ToolCallCompleted(
+            call_id="call-verify-current",
+            tool_name="telemetry_query",
+            result=evidence,
+        ),
+    )
+    replayed = await session_service.apply_agent_event(
+        run.id,
+        ToolCallCompleted(
+            call_id="call-verify-current",
+            tool_name="telemetry_query",
+            result=evidence,
+        ),
+    )
+
+    assert verified.snapshot.operation is not None
+    assert verified.snapshot.operation.outcome is not None
+    assert verified.snapshot.operation.outcome.value == "verified"
+    assert replayed.snapshot == verified.snapshot
+    operation = await repositories.operations.for_run(run.id)
+    assert operation is not None
+    assert operation.snapshot == verified.snapshot.operation
+
+
 @pytest.mark.parametrize(
     "verification_result",
     [
@@ -541,6 +644,11 @@ async def test_successful_mutation_after_verification_returns_to_executing(
             arguments={"expression": "up"},
         ),
     )
+    before_correction = await repositories.operations.for_run(run.id)
+    assert before_correction is not None
+    assert (
+        getattr(before_correction.snapshot, "expected_verification_call_id", None) == "call-verify"
+    )
 
     await session_service.apply_agent_event(
         run.id,
@@ -563,6 +671,7 @@ async def test_successful_mutation_after_verification_returns_to_executing(
     assert events[-1].event_type == "tool_call_completed"
     assert stored.snapshot.operation is not None
     assert stored.snapshot.operation.status.value == "executing"
+    assert getattr(stored.snapshot.operation, "expected_verification_call_id", None) is None
 
 
 async def test_completed_read_only_run_closes_operation_as_investigated(

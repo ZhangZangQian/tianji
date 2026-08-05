@@ -399,7 +399,7 @@ class PilotHarness:
         mutation_completed_at = self._clock.now()
 
         self._clock.advance()
-        run = reduce_run(run, VerificationStarted())
+        run = reduce_run(run, VerificationStarted(call_id=f"{incident.id}-verify"))
         transitions.append("verifying")
         verified = await self._execute(
             incident,

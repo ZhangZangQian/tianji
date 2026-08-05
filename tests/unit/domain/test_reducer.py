@@ -50,7 +50,7 @@ def test_operation_progresses_to_closed_with_outcome() -> None:
     state = reduce_run(RunSnapshot.new("run-4"), ModelStarted())
     state = reduce_run(state, OperationToolCalled(tool_name="change_apply"))
     state = reduce_run(state, MutationStarted())
-    state = reduce_run(state, VerificationStarted())
+    state = reduce_run(state, VerificationStarted(call_id="call-verify"))
     state = reduce_run(
         state,
         OperationClosed(outcome="verified", evidence_references=("evidence://after-change",)),
@@ -75,7 +75,7 @@ def test_closed_operation_cannot_execute_again() -> None:
     state = reduce_run(RunSnapshot.new("run-6"), ModelStarted())
     state = reduce_run(state, OperationToolCalled(tool_name="change_apply"))
     state = reduce_run(state, MutationStarted())
-    state = reduce_run(state, VerificationStarted())
+    state = reduce_run(state, VerificationStarted(call_id="call-verify"))
     state = reduce_run(
         state,
         OperationClosed(outcome="verified", evidence_references=("evidence://after-change",)),
@@ -149,7 +149,26 @@ def test_verified_close_requires_evidence_references() -> None:
     state = reduce_run(RunSnapshot.new("run-15"), ModelStarted())
     state = reduce_run(state, OperationToolCalled(tool_name="change_apply"))
     state = reduce_run(state, MutationStarted())
-    state = reduce_run(state, VerificationStarted())
+    state = reduce_run(state, VerificationStarted(call_id="call-verify"))
 
     with pytest.raises(InvalidTransition):
         reduce_run(state, OperationClosed(outcome="verified"))
+
+
+def test_verification_call_id_survives_snapshot_serialization_and_corrective_mutation() -> None:
+    """Would fail if a stale verification completion lacked durable call-ID correlation."""
+    state = reduce_run(RunSnapshot.new("run-verification-id"), ModelStarted())
+    state = reduce_run(state, OperationToolCalled(tool_name="resource_change"))
+    state = reduce_run(state, MutationStarted())
+    state = reduce_run(state, VerificationStarted(call_id="call-verify-first"))
+
+    assert state.operation is not None
+    assert getattr(state.operation, "expected_verification_call_id", None) == "call-verify-first"
+    restored = RunSnapshot.model_validate(state.model_dump(mode="json"))
+    assert restored.operation is not None
+    assert getattr(restored.operation, "expected_verification_call_id", None) == "call-verify-first"
+
+    corrected = reduce_run(restored, MutationStarted())
+
+    assert corrected.operation is not None
+    assert getattr(corrected.operation, "expected_verification_call_id", None) is None

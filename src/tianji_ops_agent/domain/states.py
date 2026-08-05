@@ -48,6 +48,7 @@ class OperationSnapshot(DomainModel):
     status: OperationStatus
     outcome: OperationOutcome | None = None
     evidence_references: tuple[str, ...] = ()
+    expected_verification_call_id: str | None = None
 
 
 class RunSnapshot(DomainModel):
@@ -102,7 +103,7 @@ class MutationStarted(DomainEvent):
 
 
 class VerificationStarted(DomainEvent):
-    pass
+    call_id: str
 
 
 class OperationClosed(DomainEvent):

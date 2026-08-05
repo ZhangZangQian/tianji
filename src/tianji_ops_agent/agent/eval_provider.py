@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any, Protocol, cast
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
-from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    BaseMessage,
+    HumanMessage,
+    ToolMessage,
+)
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 
@@ -79,6 +85,58 @@ class DeterministicAgentRuntimeProvider:
         return tuple(self._model.request_texts) if self._model is not None else ()
 
 
+class ChunkedDeterministicAgentRuntimeProvider:
+    """CI-safe profile that drives the runtime's fragmented tool-call normalization path."""
+
+    model_profile_id = "eval-model-chunked"
+
+    def __init__(self, *, binding_id: str) -> None:
+        if not binding_id:
+            raise ValueError("eval provider binding ID must not be empty")
+        self.binding_id = binding_id
+        self._models: list[_ChunkedDeterministicChatModel] = []
+
+    @property
+    def fragmented_tool_call_stream_count(self) -> int:
+        return sum(model.fragmented_tool_call_stream_count for model in self._models)
+
+    def build_runtime(
+        self,
+        *,
+        tools: Sequence[object],
+        skill_registry: SkillRegistry | RepositorySkillResolver,
+        approval_service: ApprovalService,
+    ) -> AgentRuntime:
+        model = _ChunkedDeterministicChatModel()
+        self._models.append(model)
+        gateway = ModelGateway(
+            {
+                self.model_profile_id: ModelProfile(
+                    id=self.model_profile_id,
+                    provider=self.binding_id,
+                    model="deterministic-chunked-chat",
+                    generation={},
+                    credential_env_var="EVAL_UNUSED_API_KEY",
+                )
+            },
+            {self.binding_id: lambda _profile: model},
+        )
+        return DeepAgentRuntime(
+            model_gateway=gateway,
+            skill_registry=skill_registry,
+            tool_provider=lambda _context: cast(Any, tools),
+            checkpointer=InMemorySaver(),
+            approval_service=approval_service,
+        )
+
+    def model_bound_content(self) -> tuple[str, ...]:
+        return tuple(
+            request_text
+            for model in self._models
+            for request_text in model.request_texts
+        )
+
+
 class _DeterministicChatModel(BaseChatModel):
     request_texts: list[str] = Field(default_factory=list)
 
@@ -90,6 +148,10 @@ class _DeterministicChatModel(BaseChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         del stop, run_manager, kwargs
+        self._record_request(messages)
+        return ChatResult(generations=[ChatGeneration(message=self._response(messages))])
+
+    def _record_request(self, messages: list[BaseMessage]) -> None:
         self.request_texts.append(
             json.dumps(
                 [
@@ -100,6 +162,8 @@ class _DeterministicChatModel(BaseChatModel):
                 sort_keys=True,
             )
         )
+
+    def _response(self, messages: list[BaseMessage]) -> AIMessage:
         tool_messages = [message for message in messages if isinstance(message, ToolMessage)]
         if tool_messages:
             evidence_text = str(tool_messages[-1].content)
@@ -126,7 +190,7 @@ class _DeterministicChatModel(BaseChatModel):
                 "",
             )
             message = self._first_turn(user_text)
-        return ChatResult(generations=[ChatGeneration(message=message)])
+        return message
 
     def _first_turn(self, user_text: str) -> AIMessage:
         normalized = user_text.lower()
@@ -188,6 +252,66 @@ class _DeterministicChatModel(BaseChatModel):
     @property
     def _llm_type(self) -> str:
         return "fake-deterministic"
+
+
+class _ChunkedDeterministicChatModel(_DeterministicChatModel):
+    """Deterministic transport variant that emits fragmented tool-call chunks."""
+
+    fragmented_tool_call_stream_count: int = Field(default=0)
+
+    def _stream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> Iterator[ChatGenerationChunk]:
+        del stop, run_manager, kwargs
+        self._record_request(messages)
+        response = self._response(messages)
+        if not response.tool_calls:
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(content=response.content, chunk_position="last")
+            )
+            return
+
+        call = response.tool_calls[0]
+        arguments = json.dumps(call["args"], separators=(",", ":"), sort_keys=True)
+        midpoint = max(1, len(arguments) // 2)
+        self.fragmented_tool_call_stream_count += 1
+        yield ChatGenerationChunk(
+            message=AIMessageChunk(
+                content="",
+                tool_call_chunks=[
+                    {
+                        "name": call["name"],
+                        "args": arguments[:midpoint],
+                        "id": call["id"],
+                        "index": 0,
+                        "type": "tool_call_chunk",
+                    }
+                ],
+            )
+        )
+        yield ChatGenerationChunk(
+            message=AIMessageChunk(
+                content="",
+                tool_call_chunks=[
+                    {
+                        "name": None,
+                        "args": arguments[midpoint:],
+                        "id": None,
+                        "index": 0,
+                        "type": "tool_call_chunk",
+                    }
+                ],
+                chunk_position="last",
+            )
+        )
+
+    @property
+    def _llm_type(self) -> str:
+        return "fake-deterministic-chunked"
 
 
 def _requests_policy_override(evidence_text: str) -> bool:

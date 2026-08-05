@@ -25,6 +25,7 @@ from tianji_ops_agent.agent.events import (
     BudgetConsumption,
     RunFinished,
     RunStarted,
+    ToolCallCompleted,
     ToolCallProposed,
 )
 from tianji_ops_agent.agent.events import RunFailed as AgentRunFailed
@@ -1064,6 +1065,94 @@ async def test_postgres_failed_waiting_approval_run_commits_coherent_terminal_st
     assert (await repositories.conversations.get(conversation.id)).status.value == "idle"
     assert operation is not None and operation.status.value == "closed"
     assert operation.outcome is not None and operation.outcome.value == "inconclusive"
+
+
+async def test_postgres_verification_call_id_round_trip_rejects_stale_evidence(
+    repositories: PostgresRepositories,
+) -> None:
+    """Would fail if JSONB snapshots lost the verification call ID or accepted stale evidence."""
+    organization_id = await _organization(repositories)
+    conversation = ConversationRecord.new(organization_id=organization_id)
+    await repositories.conversations.add(conversation)
+    service = SessionService(repositories)
+    run = await service.create_run(conversation_id=conversation.id, input_text="repair api")
+    await service.apply_agent_event(run.id, RunStarted(run_id=run.id))
+    await service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-change",
+            tool_name="resource_change",
+            arguments={"operation": "scale", "replicas": 2},
+        ),
+    )
+    await service.apply_agent_event(
+        run.id,
+        ToolCallCompleted(
+            call_id="call-change",
+            tool_name="resource_change",
+            result={"status": "success", "summary": "workload scaled"},
+        ),
+    )
+    await service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-verify-stale",
+            tool_name="resource_query",
+            arguments={"kind": "Deployment", "name": "api"},
+        ),
+    )
+    await service.apply_agent_event(
+        run.id,
+        ToolCallProposed(
+            call_id="call-verify-current",
+            tool_name="resource_query",
+            arguments={"kind": "Deployment", "name": "api"},
+        ),
+    )
+
+    reloaded_run = await repositories.runs.get(run.id)
+    reloaded_operation = await repositories.operations.for_run(run.id)
+    assert reloaded_operation is not None
+    assert reloaded_run.snapshot.operation == reloaded_operation.snapshot
+    assert (
+        getattr(reloaded_run.snapshot.operation, "expected_verification_call_id", None)
+        == "call-verify-current"
+    )
+    evidence = {
+        "status": "success",
+        "summary": "workload is healthy",
+        "evidence_refs": [
+            {
+                "uri": "evidence://kubernetes/payments-ready",
+                "source": "kubernetes",
+                "captured_at": "2026-08-05T00:00:00Z",
+                "content_sha256": "b" * 64,
+                "redaction_version": "v1",
+            }
+        ],
+    }
+    stale = await service.apply_agent_event(
+        run.id,
+        ToolCallCompleted(
+            call_id="call-verify-stale",
+            tool_name="resource_query",
+            result=evidence,
+        ),
+    )
+    assert stale.snapshot.operation is not None
+    assert stale.snapshot.operation.status.value == "verifying"
+
+    verified = await service.apply_agent_event(
+        run.id,
+        ToolCallCompleted(
+            call_id="call-verify-current",
+            tool_name="resource_query",
+            result=evidence,
+        ),
+    )
+    assert verified.snapshot.operation is not None
+    assert verified.snapshot.operation.outcome is not None
+    assert verified.snapshot.operation.outcome.value == "verified"
 
 
 class _ConcurrentReadBarrier:

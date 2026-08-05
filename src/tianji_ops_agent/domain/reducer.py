@@ -72,7 +72,10 @@ def reduce_run(state: RunSnapshot, event: DomainEvent) -> RunSnapshot:
         return state.model_copy(
             update={
                 "operation": operation_snapshot.model_copy(
-                    update={"status": OperationStatus.EXECUTING}
+                    update={
+                        "status": OperationStatus.EXECUTING,
+                        "expected_verification_call_id": None,
+                    }
                 )
             }
         )
@@ -80,7 +83,8 @@ def reduce_run(state: RunSnapshot, event: DomainEvent) -> RunSnapshot:
         _require(
             state.status is RunStatus.RUNNING
             and state.operation is not None
-            and state.operation.status is OperationStatus.EXECUTING,
+            and state.operation.status
+            in {OperationStatus.EXECUTING, OperationStatus.VERIFYING},
             state,
             event,
         )
@@ -89,7 +93,10 @@ def reduce_run(state: RunSnapshot, event: DomainEvent) -> RunSnapshot:
         return state.model_copy(
             update={
                 "operation": operation_snapshot.model_copy(
-                    update={"status": OperationStatus.VERIFYING}
+                    update={
+                        "status": OperationStatus.VERIFYING,
+                        "expected_verification_call_id": event.call_id,
+                    }
                 )
             }
         )
@@ -119,6 +126,7 @@ def reduce_run(state: RunSnapshot, event: DomainEvent) -> RunSnapshot:
                         "status": OperationStatus.CLOSED,
                         "outcome": event.outcome,
                         "evidence_references": event.evidence_references,
+                        "expected_verification_call_id": None,
                     }
                 )
             }

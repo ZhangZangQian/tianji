@@ -376,10 +376,11 @@ def _reduce_agent_event(
             return state
         if state.operation is not None:
             if (
-                state.operation.status is OperationStatus.EXECUTING
+                state.operation.status
+                in {OperationStatus.EXECUTING, OperationStatus.VERIFYING}
                 and event.tool_name in _VERIFICATION_TOOL_NAMES
             ):
-                return reduce_run(state, VerificationStarted())
+                return reduce_run(state, VerificationStarted(call_id=event.call_id))
             return state
         return reduce_run(state, OperationToolCalled(tool_name=event.tool_name))
     if isinstance(event, ToolCallCompleted):
@@ -388,6 +389,7 @@ def _reduce_agent_event(
             event.tool_name in _VERIFICATION_TOOL_NAMES
             and state.operation is not None
             and state.operation.status is OperationStatus.VERIFYING
+            and event.call_id == state.operation.expected_verification_call_id
             and evidence_references
         ):
             return reduce_run(
