@@ -161,6 +161,32 @@ describe('RunStreamClient', () => {
     expect(states.at(-1)).toBe('error')
   })
 
+  it('binds the default fetch to the global so streams survive detached invocation', async () => {
+    const receivers: unknown[] = []
+    const sensitiveFetch = function (
+      this: unknown,
+      _input: RequestInfo | URL,
+      _init?: RequestInit,
+    ): Promise<Response> {
+      receivers.push(this)
+      return Promise.resolve(
+        streamResponse(['id: 1\nevent: run_finished\ndata: {"type":"run_finished","outcome":"responded"}\n\n']),
+      )
+    }
+    vi.stubGlobal('fetch', sensitiveFetch)
+    try {
+      const client = new RunStreamClient({ sleep: async () => undefined, random: () => 0 })
+      const event = await waitForEvent(client, {
+        runId: 'run-1',
+        token: 'secret-token',
+      })
+      expect(event.event).toBe('run_finished')
+      expect(receivers[0]).toBe(globalThis)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('aborts the old stream when the selected run changes', async () => {
     const signals: AbortSignal[] = []
     const fetchMock = vi.fn().mockImplementation((_path: string, init: RequestInit) => {

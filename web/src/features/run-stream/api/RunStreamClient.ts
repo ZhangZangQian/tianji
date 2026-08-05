@@ -37,7 +37,7 @@ export class RunStreamClient {
   private activeController: AbortController | null = null
 
   constructor(dependencies: ClientDependencies = {}) {
-    this.fetchImpl = dependencies.fetchImpl ?? fetch
+    this.fetchImpl = dependencies.fetchImpl ?? fetch.bind(globalThis)
     this.sleep = dependencies.sleep ?? abortableDelay
     this.random = dependencies.random ?? Math.random
   }
