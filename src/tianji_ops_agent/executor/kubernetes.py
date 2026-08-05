@@ -291,20 +291,31 @@ class InClusterKubernetesFacade:
         exit_code = _shell_exit_code(pod)
         stdout_budget = max_output_bytes // 2
         stderr_budget = max_output_bytes - stdout_budget
-        stdout = await self._read_pod_log(
-            pod_name,
-            namespace,
-            stream="Stdout",
-            max_bytes=stdout_budget,
-            timeout_seconds=timeout_seconds,
-        )
-        stderr = await self._read_pod_log(
-            pod_name,
-            namespace,
-            stream="Stderr",
-            max_bytes=stderr_budget,
-            timeout_seconds=timeout_seconds,
-        )
+        try:
+            stdout = await self._read_pod_log(
+                pod_name,
+                namespace,
+                stream="Stdout",
+                max_bytes=stdout_budget,
+                timeout_seconds=timeout_seconds,
+            )
+            stderr = await self._read_pod_log(
+                pod_name,
+                namespace,
+                stream="Stderr",
+                max_bytes=stderr_budget,
+                timeout_seconds=timeout_seconds,
+            )
+        except KubernetesApiError as exc:
+            if exc.status != 400:
+                raise
+            stdout = await self._read_combined_pod_log(
+                pod_name,
+                namespace,
+                max_bytes=max_output_bytes,
+                timeout_seconds=timeout_seconds,
+            )
+            stderr = ""
         return ShellExecutionOutput(exit_code=exit_code, stdout=stdout, stderr=stderr)
 
     async def _read_pod_log(
@@ -324,6 +335,29 @@ class InClusterKubernetesFacade:
                 follow=False,
                 limit_bytes=max_bytes,
                 stream=stream,
+                timestamps=False,
+                _request_timeout=timeout_seconds,
+            )
+        except ApiException as exc:
+            raise _facade_api_error(exc) from exc
+        bounded, _ = bound_text(str(output), max_bytes=max_bytes)
+        return bounded
+
+    async def _read_combined_pod_log(
+        self,
+        pod_name: str,
+        namespace: str,
+        *,
+        max_bytes: int,
+        timeout_seconds: int,
+    ) -> str:
+        try:
+            output = await self._core.read_namespaced_pod_log(
+                pod_name,
+                namespace,
+                container="shell",
+                follow=False,
+                limit_bytes=max_bytes,
                 timestamps=False,
                 _request_timeout=timeout_seconds,
             )

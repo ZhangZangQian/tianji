@@ -489,6 +489,74 @@ async def test_production_facade_polls_terminal_condition_and_bounds_pod_logs(
     assert all(call["follow"] is False for call in core.log_calls)
 
 
+async def test_production_facade_falls_back_when_split_log_streams_are_disabled() -> None:
+    """Would fail if default Kubernetes clusters rejected every shell result."""
+
+    class SplitStreamsDisabledCoreApi(FakeCoreApi):
+        async def read_namespaced_pod_log(
+            self,
+            name: str,
+            namespace: str,
+            **kwargs: object,
+        ) -> str:
+            del name, namespace
+            self.log_calls.append(kwargs)
+            if "stream" in kwargs:
+                raise ApiException(
+                    status=400,
+                    reason="PodLogsQuerySplitStreams feature gate is disabled",
+                )
+            return self.logs["All"]
+
+    batch = FakeBatchApi()
+    batch.statuses = [
+        SimpleNamespace(
+            status=SimpleNamespace(
+                conditions=[SimpleNamespace(type="Complete", status="True")]
+            )
+        )
+    ]
+    core = SplitStreamsDisabledCoreApi()
+    core.pods = [
+        SimpleNamespace(
+            metadata=SimpleNamespace(name="job-1-pod"),
+            status=SimpleNamespace(
+                container_statuses=[
+                    SimpleNamespace(
+                        name="shell",
+                        state=SimpleNamespace(
+                            terminated=SimpleNamespace(exit_code=0)
+                        ),
+                    )
+                ]
+            ),
+        )
+    ]
+    core.logs["All"] = "combined-output-that-must-be-bounded"
+    facade = InClusterKubernetesFacade(
+        api_client=FakeApiClient(),  # type: ignore[arg-type]
+        dynamic_client=FakeDynamicClient(FakeDiscoverer([])),  # type: ignore[arg-type]
+        batch_api=batch,  # type: ignore[arg-type]
+        core_api=core,  # type: ignore[arg-type]
+        job_poll_interval_seconds=0,
+    )
+
+    output = await facade.wait_for_job(
+        "payments",
+        "job-1",
+        timeout_seconds=10,
+        max_output_bytes=12,
+    )
+
+    assert output == ShellExecutionOutput(
+        exit_code=0,
+        stdout="combined-out",
+        stderr="",
+    )
+    assert [call.get("stream") for call in core.log_calls] == ["Stdout", None]
+    assert core.log_calls[-1]["limit_bytes"] == 12
+
+
 @pytest.mark.parametrize(
     ("error", "error_code"),
     [
