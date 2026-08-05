@@ -1,7 +1,12 @@
 .tianji-markdown {
-  white-space: pre-wrap;
+  white-space: normal;
   word-break: break-word;
   line-height: 1.6;
+}
+
+.tianji-markdown p,
+.tianji-markdown li {
+  white-space: pre-wrap;
 }
 
 .tianji-markdown > :first-child {
