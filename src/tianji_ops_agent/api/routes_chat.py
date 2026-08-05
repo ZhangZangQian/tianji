@@ -173,6 +173,7 @@ class ChatRouteServices:
             operation_id=operation.id if operation is not None else None,
             actor=actor,
             target_scopes=target_scopes,
+            locale=run.locale,
         )
         async for event in self.runtime.run(context, TextInput(text=run.input_text)):
             await self.sessions.apply_agent_event(run.id, event)
@@ -229,6 +230,7 @@ async def submit_message(
     run = await services.sessions.handle_input(
         conversation_id=conversation.id,
         input_text=payload.text,
+        locale=_locale(request),
     )
     services.start(
         run,

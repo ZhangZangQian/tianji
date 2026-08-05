@@ -6,7 +6,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
+import httpx
 import jwt
+import pytest
 from fastapi.testclient import TestClient
 
 from tianji_ops_agent.agent.contracts import RunContext, TextInput
@@ -16,6 +18,12 @@ from tianji_ops_agent.api.dependencies import JwtActorResolver
 from tianji_ops_agent.api.routes_admin import AdminRouteServices
 from tianji_ops_agent.api.routes_chat import ChatRouteServices
 from tianji_ops_agent.config import Settings
+from tianji_ops_agent.sessions.repository import (
+    AgentRunRecord,
+    ApplicationEventRecord,
+    ConversationRecord,
+    OperationRecord,
+)
 from tianji_ops_agent.sessions.service import SessionService
 from tianji_ops_agent.skills.registry import SkillRegistry
 from tianji_ops_agent.skills.service import SkillService
@@ -36,12 +44,98 @@ class _MissingRepository:
         raise KeyError(key)
 
 
-class _Repositories:
+class _ConversationRepository:
     def __init__(self) -> None:
-        self.conversations = _MissingRepository()
-        self.runs = _MissingRepository()
-        self.operations = _MissingRepository()
-        self.application_events = _MissingRepository()
+        self.records: dict[str, ConversationRecord] = {}
+
+    async def add(self, conversation: ConversationRecord) -> None:
+        self.records[conversation.id] = conversation
+
+    async def get(self, conversation_id: str) -> ConversationRecord:
+        return self.records[conversation_id]
+
+    async def get_for_update(self, conversation_id: str) -> ConversationRecord:
+        return await self.get(conversation_id)
+
+    async def update_status(self, conversation_id: str, status: object) -> ConversationRecord:
+        current = self.records[conversation_id]
+        updated = current.with_status(status)  # type: ignore[arg-type]
+        self.records[conversation_id] = updated
+        return updated
+
+
+class _RunRepository:
+    def __init__(self) -> None:
+        self.records: dict[str, AgentRunRecord] = {}
+
+    async def add(self, run: AgentRunRecord) -> None:
+        self.records[run.id] = run
+
+    async def get(self, run_id: str) -> AgentRunRecord:
+        return self.records[run_id]
+
+    async def get_for_update(self, run_id: str) -> AgentRunRecord:
+        return await self.get(run_id)
+
+    async def update_snapshot(self, run_id: str, snapshot: object) -> AgentRunRecord:
+        current = self.records[run_id]
+        updated = current.with_snapshot(snapshot)  # type: ignore[arg-type]
+        self.records[run_id] = updated
+        return updated
+
+    async def has_active_for_conversation(
+        self, conversation_id: str, *, excluding_run_id: str | None = None
+    ) -> bool:
+        return any(
+            record.conversation_id == conversation_id
+            and record.id != excluding_run_id
+            and record.status.value in {"queued", "running", "waiting"}
+            for record in self.records.values()
+        )
+
+
+class _OperationRepository:
+    def __init__(self) -> None:
+        self.records: dict[str, OperationRecord] = {}
+
+    async def add(self, operation: OperationRecord) -> None:
+        self.records[operation.id] = operation
+
+    async def get(self, operation_id: str) -> OperationRecord:
+        return self.records[operation_id]
+
+    async def update(self, operation: OperationRecord) -> None:
+        self.records[operation.id] = operation
+
+    async def for_run(self, run_id: str) -> OperationRecord | None:
+        return next((record for record in self.records.values() if record.run_id == run_id), None)
+
+
+class _EventRepository:
+    def __init__(self) -> None:
+        self.records: list[ApplicationEventRecord] = []
+
+    async def append(self, event: ApplicationEventRecord) -> ApplicationEventRecord:
+        stored = event.with_position(len(self.records) + 1)
+        self.records.append(stored)
+        return stored
+
+    async def for_aggregate(self, aggregate_id: str) -> tuple[ApplicationEventRecord, ...]:
+        return tuple(record for record in self.records if record.aggregate_id == aggregate_id)
+
+
+class _Repositories:
+    def __init__(self, *, in_memory: bool = False) -> None:
+        if in_memory:
+            self.conversations = _ConversationRepository()
+            self.runs = _RunRepository()
+            self.operations = _OperationRepository()
+            self.application_events = _EventRepository()
+        else:
+            self.conversations = _MissingRepository()
+            self.runs = _MissingRepository()
+            self.operations = _MissingRepository()
+            self.application_events = _MissingRepository()
         self.webhook_credentials = _WebhookCredentials()
 
     @asynccontextmanager
@@ -73,9 +167,10 @@ def _token(*, roles: list[str] | None = None) -> str:
     )
 
 
-def _client(*, admin_services: AdminRouteServices | None = None) -> TestClient:
+def _build_app(
+    repositories: _Repositories, *, admin_services: AdminRouteServices | None = None
+):
     # Lifespan short-circuits when repositories are injected, so Postgres is never opened.
-    repositories = _Repositories()
     app = create_app(
         Settings(database_url="postgresql://unused"),
         repositories=repositories,
@@ -93,7 +188,11 @@ def _client(*, admin_services: AdminRouteServices | None = None) -> TestClient:
             algorithms=("HS256",),
         ),
     )
-    return TestClient(app)
+    return app
+
+
+def _client(*, admin_services: AdminRouteServices | None = None) -> TestClient:
+    return TestClient(_build_app(_Repositories(), admin_services=admin_services))
 
 
 def test_unauthorized_detail_follows_accept_language() -> None:
@@ -192,3 +291,47 @@ def test_validation_error_detail_in_zh() -> None:
     details = response.json()["detail"]
     assert isinstance(details, list) and details
     assert any("消息不能为空" in item.get("msg", "") for item in details)
+
+
+@pytest.mark.asyncio
+async def test_run_created_with_request_locale() -> None:
+    repositories = _Repositories(in_memory=True)
+    app = _build_app(repositories)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        headers = {"Authorization": f"Bearer {_token()}", "Accept-Language": "zh-CN"}
+        created = await client.post("/v1/conversations", json={"scope": {}}, headers=headers)
+        conversation_id = created.json()["id"]
+        started = await client.post(
+            f"/v1/conversations/{conversation_id}/messages",
+            json={"text": "hello"},
+            headers=headers,
+        )
+        run_id = started.json()["id"]
+        run = await repositories.runs.get(run_id)
+    assert created.status_code == 201
+    assert started.status_code == 202
+    assert run.locale == "zh-CN"
+
+
+@pytest.mark.asyncio
+async def test_run_created_with_default_locale() -> None:
+    repositories = _Repositories(in_memory=True)
+    app = _build_app(repositories)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        headers = {"Authorization": f"Bearer {_token()}"}
+        created = await client.post("/v1/conversations", json={"scope": {}}, headers=headers)
+        conversation_id = created.json()["id"]
+        started = await client.post(
+            f"/v1/conversations/{conversation_id}/messages",
+            json={"text": "hello"},
+            headers=headers,
+        )
+        run_id = started.json()["id"]
+        run = await repositories.runs.get(run_id)
+    assert created.status_code == 201
+    assert started.status_code == 202
+    assert run.locale == "en-US"

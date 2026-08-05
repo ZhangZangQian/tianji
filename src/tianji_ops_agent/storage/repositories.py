@@ -1039,8 +1039,8 @@ class _RunRepository(_PostgresRepository):
             """
             INSERT INTO agent_runs
                 (id, conversation_id, status, outcome, input_text, snapshot,
-                 created_at, updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                 locale, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 _uuid(run.id),
@@ -1049,6 +1049,7 @@ class _RunRepository(_PostgresRepository):
                 run.outcome.value if run.outcome is not None else None,
                 run.input_text,
                 Jsonb(run.snapshot.model_dump(mode="json")),
+                run.locale,
                 run.created_at,
                 run.updated_at,
             ),
@@ -2190,6 +2191,7 @@ def _run(row: DictRow) -> AgentRunRecord:
         snapshot=RunSnapshot.model_validate(row["snapshot"]),
         created_at=cast(datetime, row["created_at"]),
         updated_at=cast(datetime, row["updated_at"]),
+        locale=cast(str, row["locale"]),
     )
 
 

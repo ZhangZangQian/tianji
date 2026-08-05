@@ -86,16 +86,33 @@ class SessionService:
     def repositories(self) -> SessionRepositories:
         return self._repositories
 
-    async def handle_input(self, *, conversation_id: str, input_text: str) -> AgentRunRecord:
+    async def handle_input(
+        self,
+        *,
+        conversation_id: str,
+        input_text: str,
+        locale: str = "en-US",
+    ) -> AgentRunRecord:
         """Record one user input and create its queued AgentRun atomically."""
-        return await self.create_run(conversation_id=conversation_id, input_text=input_text)
+        return await self.create_run(
+            conversation_id=conversation_id,
+            input_text=input_text,
+            locale=locale,
+        )
 
-    async def create_run(self, *, conversation_id: str, input_text: str) -> AgentRunRecord:
+    async def create_run(
+        self,
+        *,
+        conversation_id: str,
+        input_text: str,
+        locale: str = "en-US",
+    ) -> AgentRunRecord:
         async with self._repositories.transaction() as repositories:
             return await self.create_run_in_transaction(
                 repositories,
                 conversation_id=conversation_id,
                 input_text=input_text,
+                locale=locale,
             )
 
     async def create_run_in_transaction(
@@ -104,6 +121,7 @@ class SessionService:
         *,
         conversation_id: str,
         input_text: str,
+        locale: str = "en-US",
     ) -> AgentRunRecord:
         """Create one run using an existing transaction owned by a larger workflow."""
         safe_input = _sanitize_text(
@@ -111,7 +129,11 @@ class SessionService:
             input_text,
             max_bytes=_MAX_PERSISTED_INPUT_BYTES,
         )
-        run = AgentRunRecord.new(conversation_id=conversation_id, input_text=safe_input)
+        run = AgentRunRecord.new(
+            conversation_id=conversation_id,
+            input_text=safe_input,
+            locale=locale,
+        )
         incoming = ApplicationEventRecord.new(
             aggregate_type="agent_run",
             aggregate_id=run.id,
