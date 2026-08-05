@@ -1,9 +1,10 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { withTranslation, type WithTranslation } from 'react-i18next'
 
-type Props = { children: ReactNode }
+type Props = { children: ReactNode } & WithTranslation
 type State = { failed: boolean }
 
-export class AppErrorBoundary extends Component<Props, State> {
+class AppErrorBoundaryBase extends Component<Props, State> {
   state: State = { failed: false }
 
   static getDerivedStateFromError(): State {
@@ -20,11 +21,13 @@ export class AppErrorBoundary extends Component<Props, State> {
     if (this.state.failed) {
       return (
         <main>
-          <h1>Workbench unavailable</h1>
-          <p>Refresh the page to start a new session.</p>
+          <h1>{this.props.t('errors.workbenchUnavailable')}</h1>
+          <p>{this.props.t('errors.refreshToRestart')}</p>
         </main>
       )
     }
     return this.props.children
   }
 }
+
+export const AppErrorBoundary = withTranslation()(AppErrorBoundaryBase)

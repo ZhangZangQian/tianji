@@ -1,5 +1,7 @@
 import { Card, Flex, Grid } from 'antd'
 import { useEffect, useMemo, useReducer, useState } from 'react'
+import type { TFunction } from 'i18next'
+import { useTranslation } from 'react-i18next'
 
 import { ApprovalCard } from '@/entities/approval/ui/ApprovalCard'
 import { createInitialWorkspaceState, workspaceReducer } from '@/entities/agent-event/model/workspace-reducer'
@@ -22,6 +24,7 @@ import { ToolCallCard } from './ui/ToolCallCard'
 const DEFAULT_SCOPE: ConversationScope = { environment: null, cluster_ids: [], namespaces: [] }
 
 export function WorkspacePage() {
+  const { t } = useTranslation()
   const token = useAuthStore((state) => state.token) ?? ''
   const setToken = useAuthStore((state) => state.setToken)
   const [state, dispatch] = useReducer(workspaceReducer, undefined, createInitialWorkspaceState)
@@ -69,7 +72,7 @@ export function WorkspacePage() {
       setDraft('')
       setRunId(run.id)
     } catch (error) {
-      dispatch({ type: 'request_failed', detail: safeErrorDetail(error) })
+      dispatch({ type: 'request_failed', detail: safeErrorDetail(error, t) })
     }
   }
 
@@ -88,7 +91,7 @@ export function WorkspacePage() {
       dispatch({
         type: 'cancellation_failed',
         status: previousStatus,
-        detail: safeErrorDetail(error),
+        detail: safeErrorDetail(error, t),
       })
     } finally {
       setCancellationRequested(false)
@@ -146,9 +149,9 @@ export function WorkspacePage() {
   )
 }
 
-function safeErrorDetail(error: unknown): string {
+function safeErrorDetail(error: unknown, t: TFunction): string {
   if (error instanceof ApiError) return error.detail
-  return 'Request failed'
+  return t('common.requestFailed')
 }
 
 function isAgentEvent(value: unknown): value is { type: string; [key: string]: unknown } {

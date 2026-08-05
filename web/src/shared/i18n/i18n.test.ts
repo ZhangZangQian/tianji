@@ -51,3 +51,10 @@ describe('catalog parity', () => {
     expect(flattenKeys(zhCN)).toEqual(flattenKeys(enUS))
   })
 })
+
+describe('navigation labels', () => {
+  it('navigation labels translated', () => {
+    expect(zhCN['nav.workspace']).toBe('工作台')
+    expect(enUS['nav.workspace']).toBe('Workspace')
+  })
+})
