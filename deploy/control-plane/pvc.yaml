@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: tianji-control-plane-data
+  namespace: tianji-system
+  labels:
+    app.kubernetes.io/name: tianji-control-plane
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi

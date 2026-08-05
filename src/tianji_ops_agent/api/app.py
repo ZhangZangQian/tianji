@@ -12,9 +12,12 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import SecretStr
 
+from tianji_ops_agent.adapters.cluster_gateway import ClusterGateway
 from tianji_ops_agent.agent.model_gateway import ModelProfile, load_model_profiles
 from tianji_ops_agent.agent.runtime import AgentRuntime
+from tianji_ops_agent.api.composition import RuntimeCompositionFactory
 from tianji_ops_agent.api.dependencies import JwtActorResolver
+from tianji_ops_agent.api.executor_connection import install_executor_connection_route
 from tianji_ops_agent.api.routes_admin import AdminRouteServices
 from tianji_ops_agent.api.routes_admin import router as admin_router
 from tianji_ops_agent.api.routes_alerts import AlertRouteServices
@@ -39,6 +42,7 @@ from tianji_ops_agent.skills.registry import (
 from tianji_ops_agent.skills.service import SkillService
 from tianji_ops_agent.storage.postgres import PostgresDatabase
 from tianji_ops_agent.storage.repositories import PostgresRepositories, RepositoryBundle
+from tianji_ops_agent.tools.gateway import ToolGateway
 
 _WEB_ROOT = Path(__file__).resolve().parent.parent / "web"
 _CLIENT_ROUTES = ("/", "/workspace", "/sessions", "/operations", "/approvals", "/incidents", "/admin")
@@ -51,9 +55,12 @@ class RuntimeComposition:
     runtime: AgentRuntime
     approvals: ApprovalService
     close: Callable[[], Awaitable[None]]
+    cluster_gateway: ClusterGateway | None = None
+    tool_gateway: ToolGateway | None = None
+    tool_names: tuple[str, ...] = ()
 
 
-class RuntimeCompositionFactory(Protocol):
+class RuntimeCompositionBuilder(Protocol):
     """Build provider/tool/checkpoint integrations after PostgreSQL is open."""
 
     async def build(
@@ -76,7 +83,7 @@ def create_app(
     chat_services: ChatRouteServices | None = None,
     admin_services: AdminRouteServices | None = None,
     actor_resolver: JwtActorResolver | None = None,
-    runtime_composition_factory: RuntimeCompositionFactory | None = None,
+    runtime_composition_factory: RuntimeCompositionBuilder | None = None,
     web_dist: Path | None = None,
 ) -> FastAPI:
     resolved = settings or get_settings()
@@ -97,6 +104,7 @@ def create_app(
         database = PostgresDatabase.from_dsn(resolved.database_url)
         await database.open()
         try:
+            await database.apply_migrations(resolved.migrations_path)
             production_repositories = PostgresRepositories(database)
             _bind_alert_services(app, production_repositories, config=resolved_incident_config)
             factory = runtime_composition_factory or _load_runtime_composition_factory(resolved)
@@ -115,6 +123,7 @@ def create_app(
             await database.close()
 
     app = FastAPI(title="Tianji Operations Agent", lifespan=lifespan)
+    install_executor_connection_route(app)
     if approval_services is not None:
         app.state.approval_route_services = approval_services
     if chat_services is not None:
@@ -180,7 +189,7 @@ async def _bind_production_services(
     settings: Settings,
     database: PostgresDatabase,
     repositories: PostgresRepositories,
-    factory: RuntimeCompositionFactory,
+    factory: RuntimeCompositionBuilder,
 ) -> None:
     actor_resolver = _configured_actor_resolver(settings)
     model_profiles = load_model_profiles(settings.model_profiles_path)
@@ -191,7 +200,7 @@ async def _bind_production_services(
     trusted_skill_registry = SkillRegistry(settings.skills_root)
     skill_registry = RepositorySkillResolver(
         trusted_registry=trusted_skill_registry,
-        installed_root=Path("data") / "skills",
+        installed_root=settings.data_root / "skills",
         repositories=cast(SkillRepositoryReader, repositories),
     )
     composition = await factory.build(
@@ -204,17 +213,27 @@ async def _bind_production_services(
     sessions = SessionService(repositories)
     app.state.actor_resolver = actor_resolver
     app.state.runtime_composition = composition
+    if composition.cluster_gateway is not None:
+        app.state.cluster_gateway = composition.cluster_gateway
     app.state.chat_route_services = ChatRouteServices(
         sessions=sessions,
         runtime=composition.runtime,
         agent_profile=settings.default_agent_profile,
         model_profile=settings.default_model_profile,
     )
+    alert_services = getattr(app.state, "alert_route_services", None)
+    if isinstance(alert_services, AlertRouteServices):
+        app.state.alert_route_services = AlertRouteServices(
+            authenticator=alert_services.authenticator,
+            incidents=alert_services.incidents,
+            start_run=app.state.chat_route_services.start_alert_run,
+        )
     app.state.admin_route_services = AdminRouteServices(
         repositories=repositories,
         model_profiles=dict(model_profiles),
         skill_registry=trusted_skill_registry,
-        skill_service=SkillService(data_root=Path("data"), repositories=repositories),
+        skill_service=SkillService(data_root=settings.data_root, repositories=repositories),
+        cluster_gateway=composition.cluster_gateway,
     )
     app.state.approval_route_services = ApprovalRouteServices(
         approvals=composition.approvals,
@@ -245,12 +264,10 @@ def _configured_actor_resolver(settings: Settings) -> JwtActorResolver:
     )
 
 
-def _load_runtime_composition_factory(settings: Settings) -> RuntimeCompositionFactory:
+def _load_runtime_composition_factory(settings: Settings) -> RuntimeCompositionBuilder:
     reference = settings.runtime_composition_factory
     if reference is None:
-        raise RuntimeError(
-            "TIANJI_AGENT_RUNTIME_COMPOSITION_FACTORY must identify a real runtime factory"
-        )
+        return RuntimeCompositionFactory()
     module_name, separator, attribute = reference.partition(":")
     if not separator or not module_name or not attribute:
         raise RuntimeError("runtime composition factory must use 'module:attribute' syntax")
@@ -262,7 +279,7 @@ def _load_runtime_composition_factory(settings: Settings) -> RuntimeCompositionF
         candidate = candidate()
     if not hasattr(candidate, "build"):
         raise RuntimeError("runtime composition factory must expose async build()")
-    return cast(RuntimeCompositionFactory, candidate)
+    return cast(RuntimeCompositionBuilder, candidate)
 
 
 async def _shutdown_app_services(app: FastAPI) -> None:

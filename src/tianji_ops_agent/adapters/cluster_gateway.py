@@ -45,13 +45,21 @@ class ClusterTokenBinding(SnapshotModel):
 
     organization_id: str
     cluster_id: str
+    executor_id: str
     token_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
     @classmethod
-    def from_token(cls, organization_id: str, cluster_id: str, token: str) -> ClusterTokenBinding:
+    def from_token(
+        cls,
+        organization_id: str,
+        cluster_id: str,
+        token: str,
+        executor_id: str | None = None,
+    ) -> ClusterTokenBinding:
         return cls(
             organization_id=organization_id,
             cluster_id=cluster_id,
+            executor_id=executor_id or "executor-1",
             token_sha256=_hash_token(token),
         )
 
@@ -147,6 +155,7 @@ class ClusterGateway:
         if binding is None or not (
             hmac.compare_digest(binding.organization_id, hello.organization_id)
             and hmac.compare_digest(binding.cluster_id, hello.cluster_id)
+            and hmac.compare_digest(binding.executor_id, hello.executor_id)
         ):
             raise ExecutorAuthenticationError("executor token binding rejected")
         connected_at = self._now()
@@ -181,6 +190,7 @@ class ClusterGateway:
             if binding is None or (
                 binding.organization_id != session.hello.organization_id
                 or binding.cluster_id != session.hello.cluster_id
+                or binding.executor_id != session.hello.executor_id
             ):
                 self.disconnect(session.connection)
 
@@ -237,6 +247,19 @@ class ClusterGateway:
         if health is not None:
             return health
         return ConnectionHealth(organization_id="unknown", cluster_id=cluster_id)
+
+    def connection_healths(self, organization_id: str) -> tuple[ConnectionHealth, ...]:
+        """Return non-secret connection observations for one organization only."""
+        return tuple(
+            sorted(
+                (
+                    health
+                    for health in self._health.values()
+                    if health.organization_id == organization_id
+                ),
+                key=lambda health: health.cluster_id,
+            )
+        )
 
     async def execute(
         self,

@@ -577,6 +577,48 @@ async def test_valid_v4_firing_repeated_and_resolved_payloads_deduplicate(
     )
 
 
+async def test_new_alert_run_is_scheduled_once_for_the_general_runtime_entrypoint(
+    repositories: PostgresRepositories,
+) -> None:
+    """Would fail if Alertmanager created a run but never entered the configured AgentRuntime path."""
+    _, cluster, token, _ = await _organization_cluster_and_token(repositories)
+    started: list[str] = []
+    scheduled = asyncio.Event()
+
+    async def start_run(run_id: str) -> None:
+        started.append(run_id)
+        scheduled.set()
+
+    app = create_app(
+        Settings(database_url=DATABASE_URL),
+        repositories=repositories,
+        incident_config=IncidentIngestionConfig(
+            cluster_label_keys=("cluster",),
+            volatile_label_keys=frozenset({"pod", "instance"}),
+        ),
+    )
+    base_services = app.state.alert_route_services
+    assert isinstance(base_services, AlertRouteServices)
+    app.state.alert_route_services = AlertRouteServices(
+        authenticator=base_services.authenticator,
+        incidents=base_services.incidents,
+        start_run=start_run,
+    )
+    headers = {"X-Tianji-Webhook-Token": token}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        first = await client.post("/v1/alerts/alertmanager", json=_payload(cluster), headers=headers)
+        await asyncio.wait_for(scheduled.wait(), timeout=1)
+        repeated = await client.post("/v1/alerts/alertmanager", json=_payload(cluster), headers=headers)
+        await asyncio.sleep(0)
+
+    assert first.status_code == repeated.status_code == 202
+    assert first.json()["results"][0]["created_new_run"] is True
+    assert repeated.json()["results"][0]["created_new_run"] is False
+    assert started == [first.json()["results"][0]["run_id"]]
+
+
 async def test_stale_resolution_targets_historical_lifecycle_through_postgres(
     repositories: PostgresRepositories,
 ) -> None:

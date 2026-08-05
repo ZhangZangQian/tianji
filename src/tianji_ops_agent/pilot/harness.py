@@ -262,7 +262,9 @@ class PilotHarness:
             cluster_id: _ClusterFacade(cluster_id) for cluster_id in ("cluster-a", "cluster-b")
         }
         bindings = tuple(
-            ClusterTokenBinding.from_token(_ORGANIZATION_ID, cluster_id, f"pilot-{cluster_id}")
+            ClusterTokenBinding.from_token(
+                _ORGANIZATION_ID, cluster_id, f"pilot-{cluster_id}", f"executor-{cluster_id}"
+            )
             for cluster_id in self._clusters
         )
         cluster_gateway = ClusterGateway(

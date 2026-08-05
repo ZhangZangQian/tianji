@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Coroutine, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Annotated
@@ -89,12 +89,71 @@ class ChatRouteServices:
         actor: Actor,
         target_scopes: tuple[Scope, ...],
     ) -> None:
-        task = asyncio.create_task(
+        self._start_managed(
+            run.id,
             self._execute(run, actor=actor, target_scopes=target_scopes),
-            name=f"agent-run:{run.id}",
         )
-        self.active_tasks[run.id] = task
-        task.add_done_callback(lambda _: self.active_tasks.pop(run.id, None))
+
+    async def start_alert_run(self, run_id: str) -> None:
+        """Register a newly ingested alert before any repository lookup can outlive shutdown."""
+        self._start_managed(run_id, self._execute_alert_run(run_id))
+
+    def _start_managed(
+        self,
+        run_id: str,
+        operation: Coroutine[object, object, None],
+    ) -> None:
+        current = self.active_tasks.get(run_id)
+        if current is not None and not current.done():
+            operation.close()
+            return
+        task = asyncio.create_task(
+            self._consume_run_failure(run_id, operation),
+            name=f"agent-run:{run_id}",
+        )
+        self.active_tasks[run_id] = task
+        task.add_done_callback(
+            lambda completed: self._discard_completed_task(run_id, completed)
+        )
+
+    def _discard_completed_task(self, run_id: str, completed: asyncio.Task[None]) -> None:
+        if self.active_tasks.get(run_id) is completed:
+            self.active_tasks.pop(run_id, None)
+
+    async def _consume_run_failure(self, run_id: str, operation: Awaitable[None]) -> None:
+        try:
+            await operation
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - persist terminal state instead of leaking detached tasks
+            try:
+                await self.sessions.cancel_run(run_id)
+            except (KeyError, LookupError, ValueError):
+                # A concurrent cleanup may have removed an alert-created run already.
+                pass
+
+    async def _execute_alert_run(self, run_id: str) -> None:
+        """Run a newly ingested alert through the same general AgentRuntime entrypoint."""
+        run = await self.sessions.repositories.runs.get(run_id)
+        conversation = await self.sessions.repositories.conversations.get(run.conversation_id)
+        raw_scope = conversation.context.get("scope", {})
+        scope = ConversationScopeInput.model_validate(raw_scope)
+        cluster_ids = scope.cluster_ids
+        roles = {"operator"}
+        if scope.environment is not None:
+            roles.add(f"environment:{scope.environment}")
+        roles.update(f"cluster:{cluster_id}" for cluster_id in cluster_ids)
+        roles.update(f"namespace:{namespace}" for namespace in scope.namespaces)
+        actor = Actor(
+            id="alertmanager",
+            organization_id=conversation.organization_id,
+            roles=frozenset(roles),
+        )
+        await self._execute(
+            run,
+            actor=actor,
+            target_scopes=_target_scopes(conversation.organization_id, conversation.context),
+        )
 
     async def _execute(
         self,

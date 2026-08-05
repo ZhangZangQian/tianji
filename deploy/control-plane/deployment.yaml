@@ -56,6 +56,13 @@ spec:
                 configMapKeyRef:
                   name: tianji-control-plane-config
                   key: runtime-composition-factory
+            - name: TIANJI_AGENT_MODEL_PROFILES_PATH
+              value: /app/config/model_profiles.json
+            - name: TIANJI_AGENT_EXECUTOR_TOKEN_BINDINGS
+              valueFrom:
+                secretKeyRef:
+                  name: tianji-control-plane-secrets
+                  key: executor-token-bindings
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -84,5 +91,5 @@ spec:
             medium: Memory
             sizeLimit: 64Mi
         - name: data
-          emptyDir:
-            sizeLimit: 1Gi
+          persistentVolumeClaim:
+            claimName: tianji-control-plane-data

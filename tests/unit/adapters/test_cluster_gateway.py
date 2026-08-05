@@ -544,12 +544,12 @@ def test_disconnect_only_removes_the_matching_executor_session() -> None:
     """Would fail if a stale disconnect event could tear down a replacement connection."""
     gateway = _gateway(FakeClock(datetime(2026, 8, 1, tzinfo=UTC)))
     old = gateway.connect(
-        _hello(executor_id="executor-old"),
+        _hello(executor_id="executor-1"),
         bearer_token="token-a",
         transport=RecordingTransport(),
     )
     gateway.connect(
-        _hello(executor_id="executor-new"),
+        _hello(executor_id="executor-1"),
         bearer_token="token-a",
         transport=RecordingTransport(),
     )
@@ -557,7 +557,7 @@ def test_disconnect_only_removes_the_matching_executor_session() -> None:
     gateway.disconnect(old)
 
     assert gateway.connection_health("cluster-a").connected is True
-    assert gateway.connection_health("cluster-a").executor_id == "executor-new"
+    assert gateway.connection_health("cluster-a").executor_id == "executor-1"
 
 
 async def test_replay_cache_ttl_and_capacity_evict_deterministically() -> None:

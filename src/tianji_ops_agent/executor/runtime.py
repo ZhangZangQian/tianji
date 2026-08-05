@@ -5,17 +5,24 @@ from __future__ import annotations
 import inspect
 import os
 import urllib.request
+from asyncio import CancelledError, Task, create_task
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Protocol
+from typing import Protocol, cast
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
-from pydantic import Field
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from starlette.responses import Response
 
-from tianji_ops_agent.executor.kubernetes import InClusterKubernetesFacade
+from tianji_ops_agent.executor.client import KubernetesRequestHandler
+from tianji_ops_agent.executor.kubernetes import (
+    InClusterKubernetesFacade,
+    KubernetesExecutor,
+    KubernetesFacade,
+)
+from tianji_ops_agent.executor.outbound import ExecutorIdentity, OutboundExecutorClient
 
 
 class ExecutorSettings(BaseSettings):
@@ -25,7 +32,18 @@ class ExecutorSettings(BaseSettings):
 
     cluster_id: str = Field(min_length=1, max_length=128)
     executor_id: str = Field(min_length=1, max_length=128)
+    organization_id: str = Field(default="pilot-org", min_length=1, max_length=128)
+    control_plane_url: str | None = None
+    token: SecretStr | None = None
     service_name: str = "tianji-ops-agent-executor"
+
+    @model_validator(mode="after")
+    def validate_connection_settings(self) -> ExecutorSettings:
+        if self.control_plane_url is not None and self.token is None:
+            raise ValueError("executor token is required with a control-plane URL")
+        if self.token is not None and self.control_plane_url is None:
+            raise ValueError("control-plane URL is required with an executor token")
+        return self
 
 
 class ClosableFacade(Protocol):
@@ -49,11 +67,37 @@ def create_app(
         created = factory()
         facade = await created if inspect.isawaitable(created) else created
         app.state.kubernetes_facade = facade
+        connection_task: Task[None] | None = None
+        if resolved.control_plane_url is not None:
+            handler = KubernetesRequestHandler(KubernetesExecutor(cast(KubernetesFacade, facade)))
+            client = OutboundExecutorClient(
+                identity=ExecutorIdentity(
+                    resolved.organization_id,
+                    resolved.cluster_id,
+                    resolved.executor_id,
+                ),
+                handler=handler,
+            )
+            connection_task = create_task(
+                client.run_forever(
+                    resolved.control_plane_url,
+                    cast(SecretStr, resolved.token).get_secret_value(),
+                ),
+                name=f"tianji-executor-connection:{resolved.cluster_id}",
+            )
+            connection_task.add_done_callback(lambda _: setattr(app.state, "ready", False))
+            app.state.outbound_connection_task = connection_task
         app.state.ready = True
         try:
             yield
         finally:
             app.state.ready = False
+            if connection_task is not None:
+                connection_task.cancel()
+                try:
+                    await connection_task
+                except CancelledError:
+                    pass
             await facade.close()
 
     app = FastAPI(title="Tianji Cluster Executor", lifespan=lifespan)

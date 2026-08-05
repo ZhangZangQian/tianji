@@ -25,7 +25,9 @@ from tianji_ops_agent.executor.kubernetes import (
     KubernetesExecutor,
     KubernetesFacade,
 )
+from tianji_ops_agent.executor.outbound import ExecutorIdentity
 from tianji_ops_agent.executor.protocol import ExecuteRequest, ExecuteResult, ExecutorHello
+from tianji_ops_agent.executor.runtime import ExecutorSettings
 from tianji_ops_agent.tools.builtins import ResourceChangeInput, ResourceQueryInput
 from tianji_ops_agent.tools.gateway import ToolGateway
 from tianji_ops_agent.tools.policy import DefaultPolicyEngine
@@ -106,7 +108,11 @@ async def recover_workload(
         clock=now,
     )
     cluster_gateway = ClusterGateway(
-        token_bindings=(ClusterTokenBinding.from_token(_ORGANIZATION_ID, cluster_id, token),),
+        token_bindings=(
+            ClusterTokenBinding.from_token(
+                _ORGANIZATION_ID, cluster_id, token, f"executor-{cluster_id}"
+            ),
+        ),
         read_only_tools=frozenset({"resource_query"}),
         clock=now,
     )
@@ -283,6 +289,12 @@ async def _main(arguments: Sequence[str] | None = None) -> None:
     parser.add_argument("--namespace", default="payments")
     parser.add_argument("--deployment", default="payments")
     options = parser.parse_args(arguments)
+    settings = ExecutorSettings()  # type: ignore[call-arg]
+    ExecutorIdentity(
+        settings.organization_id,
+        settings.cluster_id,
+        settings.executor_id,
+    ).require_cluster(options.cluster_id)
     facade = await InClusterKubernetesFacade.create()
     try:
         report = await recover_workload(

@@ -63,7 +63,9 @@ async def test_duplicate_mutation_replays_result_without_repeating_side_effect()
     """Would fail if a retry with one idempotency key executed the mutation twice."""
     now = datetime(2026, 8, 4, 0, 0, tzinfo=UTC)
     gateway = ClusterGateway(
-        token_bindings=(ClusterTokenBinding.from_token("org-1", "cluster-a", "token-a"),),
+        token_bindings=(
+            ClusterTokenBinding.from_token("org-1", "cluster-a", "token-a", "executor-a"),
+        ),
         clock=lambda: now,
     )
     transport = _StatefulMutationTransport()

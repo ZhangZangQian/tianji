@@ -14,6 +14,7 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
+from tianji_ops_agent.adapters.cluster_gateway import ClusterGateway, ClusterTokenBinding
 from tianji_ops_agent.agent.events import (
     AgentEvent,
     BudgetConsumption,
@@ -31,6 +32,7 @@ from tianji_ops_agent.approvals.service import ApprovalService
 from tianji_ops_agent.config import Settings
 from tianji_ops_agent.domain.models import Actor
 from tianji_ops_agent.domain.states import OperationSnapshot, OperationStatus
+from tianji_ops_agent.executor.protocol import ExecutorHello
 from tianji_ops_agent.sessions.repository import (
     AgentRunRecord,
     ApplicationEventRecord,
@@ -167,12 +169,16 @@ class _Database:
     def __init__(self) -> None:
         self.opened = False
         self.closed = False
+        self.migrations_path: Path | None = None
 
     async def open(self) -> None:
         self.opened = True
 
     async def close(self) -> None:
         self.closed = True
+
+    async def apply_migrations(self, migrations_path: Path) -> None:
+        self.migrations_path = migrations_path
 
 
 class _Resumer:
@@ -315,25 +321,9 @@ def test_default_factory_binds_production_services_and_closes_resources(
         assert isinstance(app.state.actor_resolver, JwtActorResolver)
 
     assert database.opened is True
+    assert database.migrations_path == Path("migrations")
     assert database.closed is True
     assert factory.closed is True
-
-
-def test_default_factory_fails_startup_without_real_runtime_factory(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Would fail if missing production composition silently left authenticated routes at 503."""
-    database = _Database()
-    monkeypatch.setattr(
-        "tianji_ops_agent.api.app.PostgresDatabase.from_dsn",
-        lambda dsn: database,
-    )
-    app = create_app(Settings(database_url="postgresql://configured"))
-
-    with pytest.raises(RuntimeError, match="RUNTIME_COMPOSITION_FACTORY"), TestClient(app):
-        pass
-
-    assert database.closed is True
 
 
 @pytest.mark.asyncio
@@ -709,6 +699,81 @@ async def test_admin_catalogs_require_admin_and_return_read_only_metadata(tmp_pa
         "reference": [{"name": "workload-health", "description": "Inspect workload health."}],
         "installed": [],
     }
+
+
+@pytest.mark.asyncio
+async def test_admin_executor_connections_are_authorized_and_never_expose_credentials(
+    tmp_path: Path,
+) -> None:
+    """Would fail if executor health leaked bearer material or operational task state."""
+    token = "cluster-a-secret-token"
+    gateway = ClusterGateway(
+        token_bindings=(
+            ClusterTokenBinding.from_token(
+                "org-1", "cluster-a", token, "executor-cluster-a"
+            ),
+        )
+    )
+
+    class _Transport:
+        async def send(self, request: object) -> object:
+            del request
+            raise AssertionError("the admin endpoint must not dispatch executor work")
+
+    connection = gateway.connect(
+        ExecutorHello(
+            protocol_version="1",
+            organization_id="org-1",
+            cluster_id="cluster-a",
+            executor_id="executor-cluster-a",
+            started_at=NOW,
+            capabilities=("resource_query",),
+        ),
+        bearer_token=token,
+        transport=_Transport(),  # type: ignore[arg-type]
+    )
+    repositories = _Repositories()
+    skill_root = tmp_path / "skills"
+    skill_root.mkdir()
+    services = AdminRouteServices(
+        repositories=cast(object, repositories),
+        model_profiles={},
+        skill_registry=SkillRegistry(skill_root),
+        cluster_gateway=gateway,
+    )
+    operator_app = _app(repositories, _ChatRuntime(), actor=_actor(), admin_services=services)
+    admin_app = _app(
+        repositories,
+        _ChatRuntime(),
+        actor=_actor(roles=frozenset({"admin"})),
+        admin_services=services,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=operator_app), base_url="http://testserver"
+    ) as client:
+        forbidden = await client.get("/v1/admin/executors")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=admin_app), base_url="http://testserver"
+    ) as client:
+        connected = await client.get("/v1/admin/executors")
+    gateway.disconnect(connection)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=admin_app), base_url="http://testserver"
+    ) as client:
+        disconnected = await client.get("/v1/admin/executors")
+
+    assert forbidden.status_code == 403
+    assert connected.json()[0].keys() == {
+        "cluster_id",
+        "executor_id",
+        "connected",
+        "connected_at",
+        "last_heartbeat_at",
+    }
+    assert connected.json()[0]["connected"] is True
+    assert disconnected.json()[0]["connected"] is False
+    assert token not in connected.text
+    assert "active_call_ids" not in connected.text
 
 
 @pytest.mark.asyncio

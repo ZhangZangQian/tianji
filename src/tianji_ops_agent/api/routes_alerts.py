@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from typing import Never, cast
 
@@ -25,6 +26,7 @@ _MAX_WEBHOOK_BODY_BYTES = 1_048_576
 class AlertRouteServices:
     authenticator: WebhookAuthenticator
     incidents: IncidentService
+    start_run: Callable[[str], Awaitable[None]] | None = None
 
 
 router = APIRouter(prefix="/v1/alerts", tags=["alerts"])
@@ -77,6 +79,10 @@ async def alertmanager_webhook(request: Request) -> dict[str, object] | JSONResp
             status.HTTP_500_INTERNAL_SERVER_ERROR,
             "Internal server error",
         )
+    if services.start_run is not None:
+        for result in results:
+            if result.created_new_run and result.run_id is not None:
+                await services.start_run(result.run_id)
     return {"results": [asdict(result) for result in results]}
 
 

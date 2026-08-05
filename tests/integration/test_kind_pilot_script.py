@@ -87,3 +87,124 @@ echo "uv $*" >>"$PILOT_TEST_LOG"
     ) in calls
     assert "--context kind-tianji-pilot-cluster-b -n payments get deployment payments" in calls
     assert "Real cluster recovery verified: cluster-a ready=1, cluster-b ready=0." in result.stdout
+
+
+def test_create_refuses_a_preexisting_pilot_cluster_before_building_or_deleting(tmp_path: Path) -> None:
+    """Would fail if create could adopt or destroy an unrelated cluster with a pilot-shaped name."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "calls.log"
+    _executable(
+        bin_dir / "kind",
+        """#!/usr/bin/env bash
+set -euo pipefail
+echo "kind $*" >>"$PILOT_TEST_LOG"
+if [[ "$*" == "get clusters" ]]; then
+  printf 'tianji-pilot-cluster-a\\n'
+fi
+""",
+    )
+    _executable(bin_dir / "docker", "#!/usr/bin/env bash\necho docker >>\"$PILOT_TEST_LOG\"\n")
+    _executable(bin_dir / "kubectl", "#!/usr/bin/env bash\necho kubectl >>\"$PILOT_TEST_LOG\"\n")
+
+    result = subprocess.run(
+        [str(_ROOT / "scripts/kind-pilot.sh"), "create"],
+        cwd=_ROOT,
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "TIANJI_PILOT_STATE_DIR": str(tmp_path / "state"),
+            "PILOT_TEST_LOG": str(log),
+        },
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode != 0
+    assert "refusing to reuse pre-existing cluster: tianji-pilot-cluster-a" in result.stderr
+    assert log.read_text(encoding="utf-8") == "kind get clusters\n"
+
+
+def test_failed_create_deletes_only_cluster_created_during_this_invocation(tmp_path: Path) -> None:
+    """Would fail if a failed second creation leaked, or cleanup touched a pre-existing cluster."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "calls.log"
+    _executable(
+        bin_dir / "kind",
+        """#!/usr/bin/env bash
+set -euo pipefail
+echo "kind $*" >>"$PILOT_TEST_LOG"
+case "$*" in
+  "get clusters") exit 0 ;;
+  "create cluster --name tianji-pilot-cluster-a --wait 120s") exit 0 ;;
+  "load docker-image"*) exit 41 ;;
+  "delete cluster --name tianji-pilot-cluster-a") exit 0 ;;
+  *) echo "unexpected kind call: $*" >&2; exit 90 ;;
+esac
+""",
+    )
+    _executable(bin_dir / "docker", "#!/usr/bin/env bash\nexit 0\n")
+    _executable(bin_dir / "kubectl", "#!/usr/bin/env bash\nexit 0\n")
+    state_dir = tmp_path / "state"
+
+    result = subprocess.run(
+        [str(_ROOT / "scripts/kind-pilot.sh"), "create"],
+        cwd=_ROOT,
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "TIANJI_PILOT_STATE_DIR": str(state_dir),
+            "PILOT_TEST_LOG": str(log),
+            "TIANJI_PILOT_CONTROL_PLANE_URL": "ws://control-plane.test/v1/executors/connect",
+            "TIANJI_PILOT_EXECUTOR_TOKEN_CLUSTER_A": "token-cluster-a",
+            "TIANJI_PILOT_EXECUTOR_TOKEN_CLUSTER_B": "token-cluster-b",
+        },
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode != 0
+    calls = log.read_text(encoding="utf-8")
+    assert "kind delete cluster --name tianji-pilot-cluster-a" in calls
+    assert "kind delete cluster --name tianji-pilot-cluster-b" not in calls
+    assert not (state_dir / "created-clusters").exists()
+
+
+def test_destroy_deletes_only_exact_names_recorded_as_pilot_owned(tmp_path: Path) -> None:
+    """Would fail if destroy inferred ownership from a name rather than the state record."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "calls.log"
+    _executable(
+        bin_dir / "kind",
+        """#!/usr/bin/env bash
+set -euo pipefail
+echo "kind $*" >>"$PILOT_TEST_LOG"
+""",
+    )
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    (state_dir / "created-clusters").write_text(
+        "tianji-pilot-cluster-a\nunrelated-cluster\n",
+        encoding="utf-8",
+    )
+
+    result = subprocess.run(
+        [str(_ROOT / "scripts/kind-pilot.sh"), "destroy"],
+        cwd=_ROOT,
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "TIANJI_PILOT_STATE_DIR": str(state_dir),
+            "PILOT_TEST_LOG": str(log),
+        },
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert log.read_text(encoding="utf-8") == "kind delete cluster --name tianji-pilot-cluster-a\n"

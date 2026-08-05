@@ -33,6 +33,21 @@ spec:
               value: __CLUSTER_ID__
             - name: TIANJI_EXECUTOR_EXECUTOR_ID
               value: executor-__CLUSTER_ID__
+            - name: TIANJI_EXECUTOR_ORGANIZATION_ID
+              valueFrom:
+                configMapKeyRef:
+                  name: tianji-executor-config
+                  key: organization-id
+            - name: TIANJI_EXECUTOR_CONTROL_PLANE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: tianji-executor-config
+                  key: control-plane-url
+            - name: TIANJI_EXECUTOR_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: tianji-executor-secrets
+                  key: bearer-token
           ports:
             - name: health
               containerPort: 8081

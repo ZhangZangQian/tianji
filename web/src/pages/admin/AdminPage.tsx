@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Card, List, Result, Space, Typography } from 'antd'
 
 import { useAuthStore } from '@/features/auth-session/model/auth-store'
+import { ExecutorConnections } from '@/features/executor-administration/ui/ExecutorConnections'
 import { SkillAdministration } from '@/features/skill-administration/ui/SkillAdministration'
 import { apiRequest } from '@/shared/api/api-client'
 
@@ -35,7 +36,7 @@ export function AdminPage() {
         Administration
       </Typography.Title>
       <Typography.Paragraph>
-        Administrator-authorized cluster and model catalogs, plus Skill lifecycle management for each Agent profile.
+        Administrator-authorized cluster, executor, and model catalogs, plus Skill lifecycle management for each Agent profile.
       </Typography.Paragraph>
       <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
         <CatalogCard
@@ -44,6 +45,7 @@ export function AdminPage() {
           entries={clusters.data ?? []}
           render={(entry) => entry.name}
         />
+        <ExecutorConnections />
         <CatalogCard
           title="Models"
           loading={models.isLoading}

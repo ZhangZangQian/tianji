@@ -7,6 +7,7 @@ from typing import Annotated, Protocol
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
+from tianji_ops_agent.adapters.cluster_gateway import ClusterGateway
 from tianji_ops_agent.agent.model_gateway import ModelProfile
 from tianji_ops_agent.api.dependencies import require_admin
 from tianji_ops_agent.domain.models import Actor
@@ -35,6 +36,7 @@ class AdminRouteServices:
     model_profiles: dict[str, ModelProfile]
     skill_registry: SkillRegistry
     skill_service: SkillService | None = None
+    cluster_gateway: ClusterGateway | None = None
 
 
 router = APIRouter(prefix="/v1/admin", tags=["admin"])
@@ -55,6 +57,29 @@ async def list_clusters(
             "environment_id": record.environment_id,
         }
         for record in records
+    ]
+
+
+@router.get("/executors")
+async def list_executors(
+    request: Request,
+    actor: Annotated[Actor, Depends(require_admin)],
+) -> list[dict[str, object]]:
+    """Expose only allowlisted operational connection facts; never credentials or task payloads."""
+    gateway = _services(request).cluster_gateway
+    if gateway is None:
+        return []
+    return [
+        {
+            "cluster_id": health.cluster_id,
+            "executor_id": health.executor_id,
+            "connected": health.connected,
+            "connected_at": health.connected_at.isoformat() if health.connected_at else None,
+            "last_heartbeat_at": (
+                health.last_heartbeat_at.isoformat() if health.last_heartbeat_at else None
+            ),
+        }
+        for health in gateway.connection_healths(actor.organization_id)
     ]
 
 

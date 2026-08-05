@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -14,6 +15,8 @@ from psycopg_pool import AsyncConnectionPool
 type DictConnection = AsyncConnection[DictRow]
 type DictConnectionPool = AsyncConnectionPool[DictConnection]
 type QueryParameters = Sequence[object] | Mapping[str, object] | None
+
+_MIGRATION_LOCK_KEY = "tianji-ops-agent:postgres-migrations:v1"
 
 
 class PostgresDatabase:
@@ -85,14 +88,53 @@ class PostgresDatabase:
         async with self.connection() as connection, connection.transaction():
             yield connection
 
+    @asynccontextmanager
+    async def migration_lock(self) -> AsyncIterator[DictConnection]:
+        """Serialize application and checkpointer DDL across all control-plane starters."""
+        async with self.connection() as connection:
+            await connection.execute(
+                "SELECT pg_advisory_lock(hashtextextended(%s, 0))",
+                (_MIGRATION_LOCK_KEY,),
+            )
+            try:
+                yield connection
+            finally:
+                await asyncio.shield(
+                    connection.execute(
+                        "SELECT pg_advisory_unlock(hashtextextended(%s, 0))",
+                        (_MIGRATION_LOCK_KEY,),
+                    )
+                )
+
     async def apply_migrations(self, migrations_directory: Path) -> None:
         migration_paths = sorted(migrations_directory.glob("*.sql"))
         if not migration_paths:
             raise ValueError("no PostgreSQL migrations were found")
-        for migration_path in migration_paths:
-            sql = migration_path.read_text(encoding="utf-8")
-            async with self.transaction() as connection:
-                await connection.execute(sql, prepare=False)
+        async with self.migration_lock() as connection:
+            async with connection.transaction():
+                await connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS tianji_schema_migrations (
+                        name text PRIMARY KEY,
+                        applied_at timestamptz NOT NULL DEFAULT now()
+                    )
+                    """,
+                    prepare=False,
+                )
+            for migration_path in migration_paths:
+                applied = await connection.execute(
+                    "SELECT 1 FROM tianji_schema_migrations WHERE name = %s",
+                    (migration_path.name,),
+                )
+                if await applied.fetchone() is not None:
+                    continue
+                migration_sql = migration_path.read_text(encoding="utf-8")
+                async with connection.transaction():
+                    await connection.execute(migration_sql, prepare=False)
+                    await connection.execute(
+                        "INSERT INTO tianji_schema_migrations (name) VALUES (%s)",
+                        (migration_path.name,),
+                    )
 
     async def execute(self, query: str, params: QueryParameters = None) -> None:
         async with self.connection() as connection:

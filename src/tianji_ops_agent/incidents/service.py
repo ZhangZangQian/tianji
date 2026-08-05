@@ -432,6 +432,7 @@ class IncidentService:
                 "source": "alertmanager",
                 "incident_id": candidate.id,
                 "cluster_id": alert.cluster.id,
+                "scope": _alert_scope(alert),
                 "fingerprint": alert.fingerprint,
             },
         )
@@ -452,6 +453,20 @@ class IncidentService:
             ),
         )
         return _result(incident, event, created_new_run=True, run_id=run.id)
+
+
+def _alert_scope(alert: _NormalizedAlert) -> dict[str, object]:
+    labels = alert.payload.get("labels")
+    namespace = (
+        labels.get("namespace")
+        if isinstance(labels, Mapping) and isinstance(labels.get("namespace"), str)
+        else None
+    )
+    return {
+        "environment": alert.cluster.environment_id,
+        "cluster_ids": (alert.cluster.external_id,),
+        "namespaces": (namespace,) if namespace and namespace.strip() else (),
+    }
 
 
 def _parse_presented_token(presented_token: str) -> tuple[str, str] | None:

@@ -29,16 +29,50 @@ context_for() {
   printf 'kind-%s' "$1"
 }
 
+executor_token_for() {
+  case "$1" in
+    cluster-a) printf '%s' "${TIANJI_PILOT_EXECUTOR_TOKEN_CLUSTER_A:-}" ;;
+    cluster-b) printf '%s' "${TIANJI_PILOT_EXECUTOR_TOKEN_CLUSTER_B:-}" ;;
+    *)
+      echo "unknown pilot cluster identity: $1" >&2
+      exit 2
+      ;;
+  esac
+}
+
+require_pilot_connection_settings() {
+  [[ -n "${TIANJI_PILOT_CONTROL_PLANE_URL:-}" ]] || {
+    echo "TIANJI_PILOT_CONTROL_PLANE_URL is required (for example wss://control-plane.example/v1/executors/connect)" >&2
+    exit 1
+  }
+  [[ -n "$(executor_token_for cluster-a)" ]] || {
+    echo "TIANJI_PILOT_EXECUTOR_TOKEN_CLUSTER_A is required" >&2
+    exit 1
+  }
+  [[ -n "$(executor_token_for cluster-b)" ]] || {
+    echo "TIANJI_PILOT_EXECUTOR_TOKEN_CLUSTER_B is required" >&2
+    exit 1
+  }
+}
+
 apply_executor() {
   local cluster_name=$1
   local cluster_id=$2
-  local context
+  local context token
   context=$(context_for "$cluster_name")
+  token=$(executor_token_for "$cluster_id")
 
   kubectl --context "$context" create namespace tianji-system \
     --dry-run=client -o yaml | kubectl --context "$context" apply -f -
   kubectl --context "$context" create namespace payments \
     --dry-run=client -o yaml | kubectl --context "$context" apply -f -
+  kubectl --context "$context" -n tianji-system create configmap tianji-executor-config \
+    --from-literal=organization-id="${TIANJI_PILOT_ORGANIZATION_ID:-pilot-org}" \
+    --from-literal=control-plane-url="$TIANJI_PILOT_CONTROL_PLANE_URL" \
+    --dry-run=client -o yaml | kubectl --context "$context" apply -f -
+  printf '%s' "$token" | kubectl --context "$context" -n tianji-system create secret generic \
+    tianji-executor-secrets --from-file=bearer-token=/dev/stdin --dry-run=client -o yaml \
+    | kubectl --context "$context" apply -f -
   kubectl --context "$context" apply -f "$ROOT_DIR/deploy/pilot/fixtures.yaml"
   kubectl --context "$context" apply -f "$ROOT_DIR/deploy/executor/rbac.yaml"
   sed "s/__CLUSTER_ID__/$cluster_id/g" "$ROOT_DIR/deploy/executor/deployment.yaml" \
@@ -66,6 +100,7 @@ create() {
       exit 1
     fi
   done
+  require_pilot_connection_settings
 
   mkdir -p "$STATE_DIR"
   local created=()
