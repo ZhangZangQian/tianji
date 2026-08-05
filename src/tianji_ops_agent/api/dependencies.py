@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Annotated, cast
+from uuid import UUID
 
 import jwt
 from fastapi import Depends, HTTPException, Request, status
@@ -70,6 +71,10 @@ class JwtActorResolver:
             or not isinstance(raw_roles, list)
             or any(not isinstance(role, str) or not role.strip() for role in raw_roles)
         ):
+            return None
+        try:
+            UUID(organization_id)
+        except ValueError:
             return None
         return Actor(
             id=subject.strip(),

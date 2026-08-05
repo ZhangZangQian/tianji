@@ -17,7 +17,7 @@ from tianji_ops_agent.agent.events import (
 from tianji_ops_agent.agent.runtime import RunContext, TextInput
 from tianji_ops_agent.api.dependencies import JwtActorResolver
 
-from .test_chat_api import JWT_KEY, NOW, _actor, _app, _ChatRuntime, _Repositories
+from .test_chat_api import JWT_KEY, NOW, ORG_UUID, _actor, _app, _ChatRuntime, _Repositories
 
 
 def _parse_sse(body: str) -> list[dict[str, object]]:
@@ -131,7 +131,7 @@ async def test_sse_stream_accepts_authorization_bearer_header() -> None:
             "aud": "tianji-agent",
             "exp": NOW + timedelta(minutes=5),
             "sub": "operator-1",
-            "org_id": "org-1",
+            "org_id": ORG_UUID,
             "roles": ["operator"],
         },
         JWT_KEY,

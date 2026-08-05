@@ -42,10 +42,16 @@ from tianji_ops_agent.sessions.repository import (
 from tianji_ops_agent.sessions.service import SessionService
 from tianji_ops_agent.skills.registry import SkillRegistry
 from tianji_ops_agent.skills.service import SkillService
-from tianji_ops_agent.storage.repositories import ClusterRecord, _uuid
+from tianji_ops_agent.storage.repositories import (
+    ClusterRecord,
+    OrganizationRecord,
+    _uuid,
+)
 
 NOW = datetime.now(UTC)
 JWT_KEY = "test-secret-with-at-least-32-bytes-long"
+ORG_UUID = "00000000-0000-0000-0000-0000000000a1"
+UNKNOWN_ORG_UUID = "11111111-1111-4111-8111-111111111111"
 
 
 class _ConversationRepository:
@@ -150,8 +156,27 @@ class _SkillAssignments:
         return ()
 
 
+class _OrganizationRepository:
+    def __init__(self, organization_ids: tuple[str, ...] = ()) -> None:
+        self.records = {
+            organization_id: OrganizationRecord.new(
+                slug=f"org-{organization_id}",
+                name="Test Organization",
+                organization_id=organization_id,
+            )
+            for organization_id in organization_ids
+        }
+
+    async def get(self, organization_id: str) -> OrganizationRecord:
+        try:
+            return self.records[organization_id]
+        except KeyError as exc:
+            raise KeyError(f"unknown organization: {organization_id}") from exc
+
+
 class _Repositories:
     def __init__(self, clusters: tuple[ClusterRecord, ...] = ()) -> None:
+        self.organizations = _OrganizationRepository(("org-1", "org-2", ORG_UUID))
         self.conversations = _ConversationRepository()
         self.runs = _RunRepository()
         self.operations = _OperationRepository()
@@ -554,7 +579,7 @@ async def test_jwt_bearer_validates_claims_and_preserves_explicit_scope_roles() 
             "aud": "tianji-agent",
             "exp": NOW + timedelta(minutes=5),
             "sub": "operator-1",
-            "org_id": "org-1",
+            "org_id": ORG_UUID,
             "roles": [
                 "operator",
                 "environment:prod",
@@ -622,7 +647,7 @@ async def test_jwt_bearer_rejects_invalid_identity_claims(
         "aud": "tianji-agent",
         "exp": NOW + timedelta(minutes=5),
         "sub": "operator-1",
-        "org_id": "org-1",
+        "org_id": ORG_UUID,
         "roles": ["operator"],
     }
     claims.update(claim_update)
@@ -640,6 +665,79 @@ async def test_jwt_bearer_rejects_invalid_identity_claims(
         )
 
     assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_conversation_creation_rejects_non_uuid_org_id_claim() -> None:
+    """A signed token whose org_id is not a UUID must be rejected (401), never 500."""
+    repositories = _Repositories()
+    resolver = JwtActorResolver(
+        key=JWT_KEY,
+        issuer="https://issuer.example",
+        audience="tianji-agent",
+        algorithms=("HS256",),
+    )
+    app = _app(repositories, _ChatRuntime(), resolver=resolver)
+    token = jwt.encode(
+        {
+            "iss": "https://issuer.example",
+            "aud": "tianji-agent",
+            "exp": NOW + timedelta(minutes=5),
+            "sub": "operator-1",
+            "org_id": "pilot-org",
+            "roles": ["admin"],
+        },
+        JWT_KEY,
+        algorithm="HS256",
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.post(
+            "/v1/conversations",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"scope": {"cluster_ids": []}},
+        )
+
+    assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_conversation_creation_rejects_unknown_organization() -> None:
+    """A well-formed UUID org that does not exist must 400, not 500 on the FK constraint."""
+    repositories = _Repositories()
+    resolver = JwtActorResolver(
+        key=JWT_KEY,
+        issuer="https://issuer.example",
+        audience="tianji-agent",
+        algorithms=("HS256",),
+    )
+    app = _app(repositories, _ChatRuntime(), resolver=resolver)
+    token = jwt.encode(
+        {
+            "iss": "https://issuer.example",
+            "aud": "tianji-agent",
+            "exp": NOW + timedelta(minutes=5),
+            "sub": "operator-1",
+            "org_id": UNKNOWN_ORG_UUID,
+            "roles": ["admin"],
+        },
+        JWT_KEY,
+        algorithm="HS256",
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.post(
+            "/v1/conversations",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"scope": {"cluster_ids": []}},
+        )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Organization not found"
 
 
 @pytest.mark.asyncio

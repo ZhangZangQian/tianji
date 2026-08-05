@@ -200,6 +200,13 @@ async def create_conversation(
     actor: Annotated[Actor, Depends(get_actor)],
 ) -> dict[str, object]:
     services = _services(request)
+    try:
+        await services.sessions.repositories.organizations.get(actor.organization_id)
+    except (KeyError, LookupError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Organization not found",
+        ) from exc
     _authorize_scope(actor, payload.scope)
     context = {"scope": payload.scope.model_dump(mode="json")}
     conversation = ConversationRecord.new(
