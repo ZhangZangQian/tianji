@@ -1,0 +1,22 @@
+{
+  "profiles": [
+    {
+      "id": "openai-triage",
+      "provider": "openai",
+      "model": "gpt-5-mini",
+      "generation": {
+        "temperature": 0
+      },
+      "credential_env_var": "OPENAI_API_KEY"
+    },
+    {
+      "id": "anthropic-analysis",
+      "provider": "anthropic",
+      "model": "claude-sonnet-4-6",
+      "generation": {
+        "temperature": 0.1
+      },
+      "credential_env_var": "ANTHROPIC_API_KEY"
+    }
+  ]
+}
