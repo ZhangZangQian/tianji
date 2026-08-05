@@ -6,7 +6,7 @@ import json
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, cast
 
 from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
@@ -24,7 +24,8 @@ from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import Interrupt
 
-from tianji_ops_agent.agent.budget import BudgetExceeded, BudgetTracker, RunBudget
+from tianji_ops_agent.agent.budget import BudgetExceeded, BudgetTracker
+from tianji_ops_agent.agent.contracts import AgentRuntime, RunContext, TextInput
 from tianji_ops_agent.agent.events import (
     AgentEvent,
     ApprovalNeeded,
@@ -46,38 +47,8 @@ from tianji_ops_agent.approvals.service import (
     PreparedApproval,
     canonical_checkpoint_namespace,
 )
-from tianji_ops_agent.domain.models import Actor, Scope
-from tianji_ops_agent.domain.states import OperationSnapshot
 from tianji_ops_agent.evidence.redaction import Redactor
 from tianji_ops_agent.skills.registry import RepositorySkillResolver, SkillRegistry
-
-
-@dataclass(frozen=True)
-class RunContext:
-    """Framework-neutral inputs required to assemble one Agent run."""
-
-    run_id: str
-    org_id: str
-    agent_profile: str
-    model_profile: str
-    operation: OperationSnapshot | None = None
-    operation_id: str | None = None
-    budget: RunBudget = field(default_factory=RunBudget)
-    actor: Actor | None = None
-    target_scopes: tuple[Scope, ...] = ()
-
-    def __post_init__(self) -> None:
-        if self.actor is not None and self.actor.organization_id != self.org_id:
-            raise ValueError("run Actor organization must match RunContext organization")
-        if any(scope.organization_id != self.org_id for scope in self.target_scopes):
-            raise ValueError("run target scopes must match RunContext organization")
-
-
-@dataclass(frozen=True)
-class TextInput:
-    """A text-only input accepted without requiring an Operation."""
-
-    text: str
 
 
 @dataclass
@@ -94,12 +65,6 @@ class _ToolCallAccumulator:
     lane_keys: list[str] = field(default_factory=list)
     next_sequence: int = 0
     next_anonymous: int = 0
-
-
-class AgentRuntime(Protocol):
-    """Framework-neutral runtime interface consumed by session/API layers."""
-
-    def run(self, context: RunContext, input: TextInput) -> AsyncIterator[AgentEvent]: ...
 
 
 ToolProvider = Callable[[RunContext], Sequence[BaseTool | Callable[..., object] | dict[str, Any]]]
@@ -544,3 +509,6 @@ def _skill_permissions(skill_sources: Sequence[str]) -> list[FilesystemPermissio
         )
         for source in skill_sources
     ]
+
+
+__all__ = ["AgentRuntime", "DeepAgentRuntime", "RunContext", "TextInput"]

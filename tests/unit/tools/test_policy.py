@@ -118,13 +118,29 @@ def test_large_read_only_query_remains_automatically_allowed() -> None:
     assert decision.risk is RiskLevel.READ
 
 
-def test_classified_mutating_shell_requires_approval() -> None:
+def test_model_shell_classification_cannot_raise_trusted_read_only_impact() -> None:
+    """Would fail if the model could override the administrator's exact-match rule."""
     context = _policy_context("shell_run", {"classification": "mutation"}, "dev")
     impact = DefaultImpactCalculator().calculate(
         context.spec,
         context.call,
         context.arguments,
         trusted_impact=ImpactAssessment(risk=RiskLevel.READ, target_count=1),
+    )
+    decision = DefaultPolicyEngine().decide(context.model_copy(update={"impact": impact}))
+
+    assert decision.action.value == "allow"
+    assert decision.risk is RiskLevel.READ
+
+
+def test_model_shell_classification_cannot_lower_trusted_mutation_impact() -> None:
+    """Would fail if a model read-only claim bypassed administrator-required approval."""
+    context = _policy_context("shell_run", {"classification": "read_only"}, "dev")
+    impact = DefaultImpactCalculator().calculate(
+        context.spec,
+        context.call,
+        context.arguments,
+        trusted_impact=ImpactAssessment(risk=RiskLevel.MEDIUM, target_count=1),
     )
     decision = DefaultPolicyEngine().decide(context.model_copy(update={"impact": impact}))
 

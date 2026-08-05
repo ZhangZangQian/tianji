@@ -5,8 +5,10 @@ import asyncio
 import pytest
 from fastapi.testclient import TestClient
 
+from tianji_ops_agent.executor import runtime as executor_runtime
 from tianji_ops_agent.executor.outbound import OutboundExecutorClient
 from tianji_ops_agent.executor.runtime import ExecutorSettings, create_app
+from tianji_ops_agent.executor.sandbox import ShellSandbox
 
 
 class ClosingFacade:
@@ -52,6 +54,59 @@ def test_executor_settings_require_a_secret_token_for_a_configured_control_plane
         )
 
 
+def test_executor_settings_require_an_immutable_shell_image_for_control_plane() -> None:
+    """Would fail if a connected production Executor could advertise unusable shell_run."""
+    with pytest.raises(ValueError, match="shell sandbox image"):
+        ExecutorSettings(
+            cluster_id="cluster-a",
+            executor_id="executor-cluster-a",
+            control_plane_url="wss://control-plane.example/v1/executors/connect",
+            token="token-a",
+        )
+
+
+def test_executor_runtime_wires_real_shell_sandbox_into_outbound_handler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Would fail if production request dispatch retained shell_sandbox=None."""
+    facade = ClosingFacade()
+    captured: dict[str, object] = {}
+
+    class CapturingHandler:
+        def __init__(self, kubernetes: object, *, shell_sandbox: object = None) -> None:
+            captured["kubernetes"] = kubernetes
+            captured["shell_sandbox"] = shell_sandbox
+
+        async def handle(self, request: object) -> object:
+            raise AssertionError(f"unexpected request: {request!r}")
+
+    async def hold_connection(
+        self: OutboundExecutorClient,
+        url: str,
+        token: str,
+    ) -> None:
+        del self, url, token
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(executor_runtime, "KubernetesRequestHandler", CapturingHandler)
+    monkeypatch.setattr(OutboundExecutorClient, "run_forever", hold_connection)
+    app = create_app(
+        ExecutorSettings(
+            cluster_id="cluster-a",
+            executor_id="executor-cluster-a",
+            control_plane_url="wss://control-plane.example/v1/executors/connect",
+            token="token-a",
+            shell_sandbox_image="registry.example/ops-shell@sha256:" + "a" * 64,
+        ),
+        facade_factory=lambda: facade,
+    )
+
+    with TestClient(app) as client:
+        assert client.get("/readyz").status_code == 200
+
+    assert isinstance(captured["shell_sandbox"], ShellSandbox)
+
+
 def test_executor_readiness_turns_false_when_outbound_task_ends_and_shutdown_cancels_cleanly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -69,6 +124,7 @@ def test_executor_readiness_turns_false_when_outbound_task_ends_and_shutdown_can
             executor_id="executor-cluster-a",
             control_plane_url="wss://control-plane.example/v1/executors/connect",
             token="token-a",
+            shell_sandbox_image="registry.example/ops-shell@sha256:" + "a" * 64,
         ),
         facade_factory=lambda: facade,
     )

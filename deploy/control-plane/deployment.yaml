@@ -63,6 +63,11 @@ spec:
                 secretKeyRef:
                   name: tianji-control-plane-secrets
                   key: executor-token-bindings
+            - name: TIANJI_AGENT_SHELL_CLASSIFICATION_RULES
+              valueFrom:
+                configMapKeyRef:
+                  name: tianji-control-plane-config
+                  key: shell-classification-rules
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

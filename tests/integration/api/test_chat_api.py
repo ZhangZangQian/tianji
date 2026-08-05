@@ -493,6 +493,51 @@ async def test_message_binds_authenticated_actor_and_target_scope_to_runtime() -
 
 
 @pytest.mark.asyncio
+async def test_message_preserves_two_authorized_clusters_in_runtime_context() -> None:
+    """Would fail if the API collapsed a multi-cluster conversation to one target."""
+    repositories = _Repositories()
+    runtime = _ChatRuntime()
+    actor = _actor(
+        roles=frozenset(
+            {
+                "operator",
+                "environment:prod",
+                "cluster:cluster-a",
+                "cluster:cluster-b",
+                "namespace:payments",
+            }
+        )
+    )
+    app = _app(repositories, runtime, actor=actor)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        conversation = (
+            await client.post(
+                "/v1/conversations",
+                json={
+                    "scope": {
+                        "environment": "prod",
+                        "cluster_ids": ["cluster-a", "cluster-b"],
+                        "namespaces": ["payments"],
+                    }
+                },
+            )
+        ).json()
+        await client.post(
+            f"/v1/conversations/{conversation['id']}/messages",
+            json={"text": "compare both clusters"},
+        )
+        await runtime.started.wait()
+
+    assert [scope.cluster for scope in runtime.contexts[0].target_scopes] == [
+        "cluster-a",
+        "cluster-b",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_jwt_bearer_validates_claims_and_preserves_explicit_scope_roles() -> None:
     """Would fail if JWT validation skipped audience/issuer or discarded target-scope claims."""
     repositories = _Repositories()

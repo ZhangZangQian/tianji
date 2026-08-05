@@ -1,20 +1,21 @@
 from __future__ import annotations
 
 import importlib
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol, cast
+from typing import cast
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import SecretStr
 
-from tianji_ops_agent.adapters.cluster_gateway import ClusterGateway
-from tianji_ops_agent.agent.model_gateway import ModelProfile, load_model_profiles
-from tianji_ops_agent.agent.runtime import AgentRuntime
+from tianji_ops_agent.agent.composition_contracts import (
+    RuntimeComposition,
+    RuntimeCompositionBuilder,
+)
+from tianji_ops_agent.agent.model_profiles import load_model_profiles
 from tianji_ops_agent.api.composition import RuntimeCompositionFactory
 from tianji_ops_agent.api.dependencies import JwtActorResolver
 from tianji_ops_agent.api.executor_connection import install_executor_connection_route
@@ -26,7 +27,6 @@ from tianji_ops_agent.api.routes_approvals import ApprovalRouteServices
 from tianji_ops_agent.api.routes_approvals import router as approvals_router
 from tianji_ops_agent.api.routes_chat import ChatRouteServices
 from tianji_ops_agent.api.routes_chat import router as chat_router
-from tianji_ops_agent.approvals.service import ApprovalService
 from tianji_ops_agent.config import Settings, get_settings
 from tianji_ops_agent.incidents.service import (
     IncidentIngestionConfig,
@@ -42,36 +42,9 @@ from tianji_ops_agent.skills.registry import (
 from tianji_ops_agent.skills.service import SkillService
 from tianji_ops_agent.storage.postgres import PostgresDatabase
 from tianji_ops_agent.storage.repositories import PostgresRepositories, RepositoryBundle
-from tianji_ops_agent.tools.gateway import ToolGateway
 
 _WEB_ROOT = Path(__file__).resolve().parent.parent / "web"
 _CLIENT_ROUTES = ("/", "/workspace", "/sessions", "/operations", "/approvals", "/incidents", "/admin")
-
-
-@dataclass(frozen=True)
-class RuntimeComposition:
-    """Real runtime and approval services supplied by deployment composition."""
-
-    runtime: AgentRuntime
-    approvals: ApprovalService
-    close: Callable[[], Awaitable[None]]
-    cluster_gateway: ClusterGateway | None = None
-    tool_gateway: ToolGateway | None = None
-    tool_names: tuple[str, ...] = ()
-
-
-class RuntimeCompositionBuilder(Protocol):
-    """Build provider/tool/checkpoint integrations after PostgreSQL is open."""
-
-    async def build(
-        self,
-        *,
-        settings: Settings,
-        database: PostgresDatabase,
-        repositories: PostgresRepositories,
-        model_profiles: Mapping[str, ModelProfile],
-        skill_registry: SkillRegistry | RepositorySkillResolver,
-    ) -> RuntimeComposition: ...
 
 
 def create_app(

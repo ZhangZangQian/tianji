@@ -248,4 +248,3 @@ uv run python -m compileall -q src tests
 - Persisted user preferences or dark-mode toggle in Task 13.
 - WebSocket transport; persisted SSE remains the selected protocol.
 - Rich log HTML, arbitrary Markdown HTML, or direct evidence content rendering.
-

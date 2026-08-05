@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import importlib
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -8,9 +9,17 @@ from typing import Any, cast
 import pytest
 
 from tianji_ops_agent.agent.model_gateway import ModelGateway, ModelProfile
-from tianji_ops_agent.agent.runtime import DeepAgentRuntime
+from tianji_ops_agent.agent.runtime import DeepAgentRuntime, RunContext
 from tianji_ops_agent.api.app import RuntimeCompositionFactory, _load_runtime_composition_factory
 from tianji_ops_agent.config import Settings
+from tianji_ops_agent.domain.models import (
+    Actor,
+    ApprovalRequest,
+    PolicyDenied,
+    Scope,
+    ToolCall,
+    ToolResult,
+)
 from tianji_ops_agent.skills.registry import SkillRegistry
 from tianji_ops_agent.tools.gateway import ToolGateway
 
@@ -221,6 +230,157 @@ async def test_production_factory_composes_persistent_runtime_and_shared_gateway
     assert events == ["migration:locked", "checkpointer:setup", "migration:unlocked"]
     assert "anthropic-secret-marker" not in repr(runtime)
 
+    actor = Actor(
+        id="operator-1",
+        organization_id="org-1",
+        roles=frozenset(
+            {
+                "operator",
+                "environment:prod",
+                "cluster:cluster-a",
+                "cluster:cluster-b",
+                "namespace:payments",
+            }
+        ),
+    )
+    tools = runtime.runtime._tool_provider(  # type: ignore[attr-defined]
+        RunContext(
+            run_id="run-multi-cluster",
+            org_id="org-1",
+            agent_profile="default",
+            model_profile="anthropic",
+            actor=actor,
+            target_scopes=(
+                Scope(
+                    organization_id="org-1",
+                    environment="prod",
+                    cluster="cluster-a",
+                    namespaces=("payments",),
+                ),
+                Scope(
+                    organization_id="org-1",
+                    environment="prod",
+                    cluster="cluster-b",
+                    namespaces=("payments",),
+                ),
+            ),
+        )
+    )
+
+    assert tuple(tool.name for tool in tools) == runtime.tool_names
+    assert all("cluster_id" in tool.args_schema.model_fields for tool in tools)
+
     await runtime.close()
 
     assert client.closed is True
+
+
+@pytest.mark.asyncio
+async def test_production_factory_wires_exact_match_shell_rules_into_governance(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Would fail if production retained the always-UNKNOWN shell classifier."""
+    events: list[str] = []
+    client = _HttpClient()
+    repositories = _Repositories()
+    monkeypatch.setenv("PRODUCTION_ANTHROPIC_KEY", "anthropic-secret-marker")
+    script = "#!/bin/sh\nkubectl scale deployment/api --replicas=2\n"
+    script_sha256 = hashlib.sha256(script.encode()).hexdigest()
+    settings = Settings(
+        database_url="postgresql://unused",
+        data_root=tmp_path / "data",
+        shell_classification_rules=(
+            {
+                "command": ["kubectl", "get", "pods"],
+                "classification": "read_only",
+            },
+            {
+                "command": ["sh", "/tianji/script/script"],
+                "script_sha256": script_sha256,
+                "classification": "mutation",
+            },
+        ),
+    )
+    factory = RuntimeCompositionFactory(
+        checkpointer_factory=lambda pool: _Checkpointer(events),
+        http_client_factory=lambda: client,
+    )
+    runtime = await factory.build(
+        settings=settings,
+        database=cast(Any, _Database(events)),
+        repositories=cast(Any, repositories),
+        model_profiles={
+            "anthropic": _profile(
+                profile_id="anthropic",
+                provider="anthropic",
+                credential_env_var="PRODUCTION_ANTHROPIC_KEY",
+            )
+        },
+        skill_registry=SkillRegistry(tmp_path / "skills"),
+    )
+    actor = Actor(
+        id="operator-1",
+        organization_id="org-1",
+        roles=frozenset(
+            {"operator", "environment:dev", "cluster:cluster-a", "namespace:payments"}
+        ),
+    )
+    scope = Scope(
+        organization_id="org-1",
+        environment="dev",
+        cluster="cluster-a",
+        namespaces=("payments",),
+    )
+    assert runtime.tool_gateway is not None
+
+    read_only = await runtime.tool_gateway.execute(
+        ToolCall(
+            id="call-shell-read",
+            name="shell_run",
+            arguments={
+                "command": ["kubectl", "get", "pods"],
+                "namespace": "payments",
+                "classification": "mutation",
+            },
+            actor=actor,
+            scope=scope,
+        )
+    )
+    mutation = await runtime.tool_gateway.execute(
+        ToolCall(
+            id="call-shell-mutation",
+            name="shell_run",
+            arguments={
+                "command": ["sh", "/tianji/script/script"],
+                "namespace": "payments",
+                "classification": "read_only",
+                "script": script,
+                "script_sha256": script_sha256,
+            },
+            actor=actor,
+            scope=scope,
+        )
+    )
+    wrong_digest_script = "#!/bin/sh\nkubectl get pods\n"
+    unmatched = await runtime.tool_gateway.execute(
+        ToolCall(
+            id="call-shell-unmatched",
+            name="shell_run",
+            arguments={
+                "command": ["sh", "/tianji/script/script"],
+                "namespace": "payments",
+                "classification": "read_only",
+                "script": wrong_digest_script,
+                "script_sha256": hashlib.sha256(wrong_digest_script.encode()).hexdigest(),
+            },
+            actor=actor,
+            scope=scope,
+        )
+    )
+
+    assert isinstance(read_only, ToolResult)
+    assert not isinstance(read_only, PolicyDenied)
+    assert isinstance(mutation, ApprovalRequest)
+    assert isinstance(unmatched, PolicyDenied)
+    await runtime.close()

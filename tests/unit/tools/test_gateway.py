@@ -727,6 +727,137 @@ async def test_langchain_tool_adapter_is_thin_and_returns_gateway_result() -> No
     assert content["summary"] == "one pod"
 
 
+async def test_multi_cluster_tool_adapter_requires_selector_and_dispatches_selected_scope() -> None:
+    """Would fail if multi-cluster tools disappeared or silently used the first scope."""
+    received: list[ToolCall] = []
+    registry = ToolRegistry()
+
+    async def implementation(_: BaseModel, call: ToolCall) -> ToolResult:
+        received.append(call)
+        return ToolResult.succeeded(summary=f"selected {call.scope.cluster}")
+
+    spec = _spec("resource_query", QueryInput, "read", RiskLevel.READ)
+    registry.register(spec, contextual_implementation=implementation)
+    audit = RecordingAuditSink()
+    gateway = ToolGateway(registry, DefaultPolicyEngine(), audit)
+    actor = _actor().model_copy(
+        update={"roles": frozenset((*_actor().roles, "cluster:cluster-b"))}
+    )
+    context = ToolAdapterContext(
+        actor=actor,
+        target_scopes=(
+            Scope(
+                organization_id="org-1",
+                environment="prod",
+                cluster="cluster-a",
+                namespaces=("payments",),
+            ),
+            Scope(
+                organization_id="org-1",
+                environment="prod",
+                cluster="cluster-b",
+                namespaces=("payments",),
+            ),
+        ),
+    )
+
+    tool = build_tool_adapters(gateway, registry.specs(), context)[0]
+    schema = tool.args_schema.model_json_schema()
+    result = await tool.ainvoke(
+        {
+            "type": "tool_call",
+            "id": "langchain-call-cluster-b",
+            "name": "resource_query",
+            "args": {"cluster_id": "cluster-b", "kind": "Pod"},
+        }
+    )
+
+    assert schema["required"] == ["kind", "tool_call_id", "cluster_id"]
+    assert schema["properties"]["cluster_id"]["enum"] == ["cluster-a", "cluster-b"]
+    assert received[0].scope.cluster == "cluster-b"
+    assert received[0].arguments == {"kind": "Pod"}
+    assert audit.events[-1].call.scope.cluster == "cluster-b"
+    assert "selected cluster-b" in result.content
+
+
+@pytest.mark.parametrize("arguments", [{"kind": "Pod"}, {"cluster_id": "cluster-c", "kind": "Pod"}])
+async def test_multi_cluster_tool_adapter_rejects_missing_or_unauthorized_selector_before_gateway(
+    arguments: dict[str, object],
+) -> None:
+    """Would fail if an invalid selector could reach ToolGateway or an implementation."""
+    calls = 0
+
+    async def implementation(_: BaseModel) -> ToolResult:
+        nonlocal calls
+        calls += 1
+        return ToolResult.succeeded(summary="unexpected")
+
+    spec = _spec("resource_query", QueryInput, "read", RiskLevel.READ)
+    registry = _registry(spec, implementation)
+    audit = RecordingAuditSink()
+    gateway = ToolGateway(registry, DefaultPolicyEngine(), audit)
+    context = ToolAdapterContext(
+        actor=_actor(),
+        target_scopes=(
+            Scope(
+                organization_id="org-1",
+                environment="prod",
+                cluster="cluster-a",
+                namespaces=("payments",),
+            ),
+            Scope(
+                organization_id="org-1",
+                environment="prod",
+                cluster="cluster-b",
+                namespaces=("payments",),
+            ),
+        ),
+    )
+    tool = build_tool_adapters(gateway, registry.specs(), context)[0]
+
+    with pytest.raises(ValidationError):
+        await tool.ainvoke(
+            {
+                "type": "tool_call",
+                "id": "langchain-call-invalid-cluster",
+                "name": "resource_query",
+                "args": arguments,
+            }
+        )
+
+    assert calls == 0
+    assert audit.events == []
+
+
+def test_single_cluster_tool_adapter_keeps_selector_free_schema() -> None:
+    """Would fail if the multi-cluster selector became a single-cluster compatibility break."""
+
+    async def implementation(_: BaseModel) -> ToolResult:
+        return ToolResult.succeeded(summary="ok")
+
+    spec = _spec("resource_query", QueryInput, "read", RiskLevel.READ)
+    registry = _registry(spec, implementation)
+    context = ToolAdapterContext(
+        actor=_actor(),
+        target_scopes=(
+            Scope(
+                organization_id="org-1",
+                environment="prod",
+                cluster="cluster-a",
+                namespaces=("payments",),
+            ),
+        ),
+    )
+
+    tool = build_tool_adapters(
+        ToolGateway(registry, DefaultPolicyEngine(), RecordingAuditSink()),
+        registry.specs(),
+        context,
+    )[0]
+
+    assert "cluster_id" not in tool.args_schema.model_json_schema()["properties"]
+
+
 def test_tool_approval_and_audit_snapshots_are_deeply_immutable() -> None:
     raw_arguments = {"patch": {"spec": {"replicas": 4}}, "targets": ["api"]}
     raw_data = {"snapshot": {"replicas": 4}}

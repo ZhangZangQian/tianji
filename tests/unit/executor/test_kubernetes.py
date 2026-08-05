@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from kubernetes_asyncio import client as kubernetes_client
+from kubernetes_asyncio.client.rest import ApiException
 from kubernetes_asyncio.dynamic.exceptions import (
     ResourceNotFoundError,
     ResourceNotUniqueError,
@@ -21,6 +24,7 @@ from tianji_ops_agent.executor.protocol import (
     ClusterWideMutationGrant,
     ExecutorAuthorization,
 )
+from tianji_ops_agent.executor.sandbox import ShellExecutionOutput
 
 
 class FakeKubernetesFacade:
@@ -213,6 +217,90 @@ class FakeApiClient:
         return None
 
 
+class FakeBatchApi:
+    def __init__(self) -> None:
+        self.created: list[tuple[str, object, dict[str, object]]] = []
+        self.deleted: list[tuple[str, str, dict[str, object]]] = []
+        self.statuses: list[object] = []
+        self.status_reads = 0
+        self.delete_error: ApiException | None = None
+
+    async def create_namespaced_job(
+        self,
+        namespace: str,
+        body: object,
+        **kwargs: object,
+    ) -> None:
+        self.created.append((namespace, body, kwargs))
+
+    async def read_namespaced_job_status(
+        self,
+        name: str,
+        namespace: str,
+        **kwargs: object,
+    ) -> object:
+        del name, namespace, kwargs
+        index = min(self.status_reads, len(self.statuses) - 1)
+        self.status_reads += 1
+        return self.statuses[index]
+
+    async def delete_namespaced_job(
+        self,
+        name: str,
+        namespace: str,
+        **kwargs: object,
+    ) -> None:
+        if self.delete_error is not None:
+            raise self.delete_error
+        self.deleted.append((namespace, name, kwargs))
+
+
+class FakeCoreApi:
+    def __init__(self) -> None:
+        self.created: list[tuple[str, object, dict[str, object]]] = []
+        self.deleted: list[tuple[str, str, dict[str, object]]] = []
+        self.pods: list[object] = []
+        self.logs = {"Stdout": "", "Stderr": ""}
+        self.log_calls: list[dict[str, object]] = []
+        self.delete_error: ApiException | None = None
+
+    async def create_namespaced_config_map(
+        self,
+        namespace: str,
+        body: object,
+        **kwargs: object,
+    ) -> None:
+        self.created.append((namespace, body, kwargs))
+
+    async def delete_namespaced_config_map(
+        self,
+        name: str,
+        namespace: str,
+        **kwargs: object,
+    ) -> None:
+        if self.delete_error is not None:
+            raise self.delete_error
+        self.deleted.append((namespace, name, kwargs))
+
+    async def list_namespaced_pod(
+        self,
+        namespace: str,
+        **kwargs: object,
+    ) -> object:
+        del namespace, kwargs
+        return SimpleNamespace(items=self.pods)
+
+    async def read_namespaced_pod_log(
+        self,
+        name: str,
+        namespace: str,
+        **kwargs: object,
+    ) -> str:
+        del name, namespace
+        self.log_calls.append(kwargs)
+        return self.logs[str(kwargs["stream"])]
+
+
 @pytest.fixture
 def now() -> datetime:
     return datetime(2026, 8, 1, 0, 0, tzinfo=UTC)
@@ -308,6 +396,97 @@ async def test_production_discovery_filters_resource_lists_and_preserves_group_i
         ("apps/v1", "Deployment"),
         ("extensions/v1beta1", "Deployment"),
     ]
+
+
+async def test_production_facade_creates_and_tolerantly_deletes_shell_objects() -> None:
+    """Would fail if the shipped facade lacked the sandbox Job/ConfigMap lifecycle."""
+    batch = FakeBatchApi()
+    core = FakeCoreApi()
+    facade = InClusterKubernetesFacade(
+        api_client=FakeApiClient(),  # type: ignore[arg-type]
+        dynamic_client=FakeDynamicClient(FakeDiscoverer([])),  # type: ignore[arg-type]
+        batch_api=batch,  # type: ignore[arg-type]
+        core_api=core,  # type: ignore[arg-type]
+        job_poll_interval_seconds=0,
+    )
+    job = kubernetes_client.V1Job(metadata=kubernetes_client.V1ObjectMeta(name="job-1"))
+    config_map = kubernetes_client.V1ConfigMap(
+        metadata=kubernetes_client.V1ObjectMeta(name="config-1")
+    )
+
+    await facade.create_config_map("payments", config_map)
+    await facade.create_job("payments", job)
+    await facade.delete_config_map("payments", "config-1")
+    await facade.delete_job("payments", "job-1")
+    core.delete_error = ApiException(status=404, reason="Not Found")
+    batch.delete_error = ApiException(status=404, reason="Not Found")
+    await facade.delete_config_map("payments", "already-gone")
+    await facade.delete_job("payments", "already-gone")
+
+    assert core.created[0][2]["field_manager"] == "tianji-ops-agent"
+    assert batch.created[0][2]["field_validation"] == "Strict"
+    assert core.deleted[0][:2] == ("payments", "config-1")
+    assert batch.deleted[0][:2] == ("payments", "job-1")
+    assert batch.deleted[0][2]["propagation_policy"] == "Foreground"
+
+
+@pytest.mark.parametrize(("condition", "exit_code"), [("Complete", 0), ("Failed", 7)])
+async def test_production_facade_polls_terminal_condition_and_bounds_pod_logs(
+    condition: str,
+    exit_code: int,
+) -> None:
+    """Would fail if Job waiting guessed by time or returned unbounded/no-exit logs."""
+    batch = FakeBatchApi()
+    batch.statuses = [
+        SimpleNamespace(status=SimpleNamespace(conditions=[])),
+        SimpleNamespace(
+            status=SimpleNamespace(
+                conditions=[SimpleNamespace(type=condition, status="True")]
+            )
+        ),
+    ]
+    core = FakeCoreApi()
+    core.pods = [
+        SimpleNamespace(
+            metadata=SimpleNamespace(name="job-1-pod"),
+            status=SimpleNamespace(
+                container_statuses=[
+                    SimpleNamespace(
+                        name="shell",
+                        state=SimpleNamespace(
+                            terminated=SimpleNamespace(exit_code=exit_code)
+                        ),
+                    )
+                ]
+            ),
+        )
+    ]
+    core.logs = {"Stdout": "é" * 20, "Stderr": "failure" * 20}
+    facade = InClusterKubernetesFacade(
+        api_client=FakeApiClient(),  # type: ignore[arg-type]
+        dynamic_client=FakeDynamicClient(FakeDiscoverer([])),  # type: ignore[arg-type]
+        batch_api=batch,  # type: ignore[arg-type]
+        core_api=core,  # type: ignore[arg-type]
+        job_poll_interval_seconds=0,
+    )
+
+    output = await facade.wait_for_job(
+        "payments",
+        "job-1",
+        timeout_seconds=10,
+        max_output_bytes=12,
+    )
+
+    assert output == ShellExecutionOutput(
+        exit_code=exit_code,
+        stdout="ééé",
+        stderr="failur",
+    )
+    assert len(output.stdout.encode()) + len(output.stderr.encode()) <= 12
+    assert batch.status_reads == 2
+    assert [call["stream"] for call in core.log_calls] == ["Stdout", "Stderr"]
+    assert sum(int(call["limit_bytes"]) for call in core.log_calls) == 12
+    assert all(call["follow"] is False for call in core.log_calls)
 
 
 @pytest.mark.parametrize(

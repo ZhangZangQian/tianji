@@ -2,6 +2,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: tianji-shell-sandbox-default-deny-egress
+  namespace: payments
 spec:
   podSelector:
     matchLabels:
@@ -14,6 +15,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: tianji-shell-sandbox-allow-dns
+  namespace: payments
 spec:
   podSelector:
     matchLabels:

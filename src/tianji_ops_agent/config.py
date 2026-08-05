@@ -4,6 +4,8 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from tianji_ops_agent.tools.shell_classifier import ShellClassificationRule
+
 
 class ExecutorTokenBindingSettings(BaseModel):
     """One externally supplied Executor credential; only its hash enters the gateway."""
@@ -41,6 +43,7 @@ class Settings(BaseSettings):
     loki_bearer_token: SecretStr | None = None
     observability_timeout_seconds: float = Field(default=10.0, gt=0)
     executor_token_bindings: tuple[ExecutorTokenBindingSettings, ...] = ()
+    shell_classification_rules: tuple[ShellClassificationRule, ...] = ()
 
 
 @lru_cache

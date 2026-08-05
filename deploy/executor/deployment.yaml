@@ -48,6 +48,8 @@ spec:
                 secretKeyRef:
                   name: tianji-executor-secrets
                   key: bearer-token
+            - name: TIANJI_EXECUTOR_SHELL_SANDBOX_IMAGE
+              value: __SHELL_SANDBOX_IMAGE__
           ports:
             - name: health
               containerPort: 8081

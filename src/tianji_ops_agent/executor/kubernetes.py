@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -26,9 +27,10 @@ from tianji_ops_agent.adapters._safe_results import (
     tool_result_json_size,
 )
 from tianji_ops_agent.domain.models import SnapshotModel, ToolResult, thaw_json_value
-from tianji_ops_agent.evidence.bounds import JsonBounder, JsonBounds, fit_json_bytes
+from tianji_ops_agent.evidence.bounds import JsonBounder, JsonBounds, bound_text, fit_json_bytes
 from tianji_ops_agent.evidence.redaction import Redactor
 from tianji_ops_agent.executor.protocol import ExecutorAuthorization
+from tianji_ops_agent.executor.sandbox import ShellExecutionOutput
 
 QueryOperation = Literal["discover", "get", "list", "events", "diff"]
 ChangeOperation = Literal["patch", "scale", "rollout_restart", "delete"]
@@ -40,6 +42,7 @@ _DEFAULT_STRING_BYTES = 4_096
 _DEFAULT_TOTAL_ITEMS = 2_000
 _DEFAULT_MAPPING_ITEMS = 500
 _DEFAULT_DEPTH = 12
+_DEFAULT_JOB_POLL_INTERVAL_SECONDS = 0.25
 
 
 class ResourceDescriptor(SnapshotModel):
@@ -138,9 +141,17 @@ class InClusterKubernetesFacade:
         *,
         api_client: kubernetes_client.ApiClient,
         dynamic_client: DynamicClient,
+        batch_api: kubernetes_client.BatchV1Api | None = None,
+        core_api: kubernetes_client.CoreV1Api | None = None,
+        job_poll_interval_seconds: float = _DEFAULT_JOB_POLL_INTERVAL_SECONDS,
     ) -> None:
+        if job_poll_interval_seconds < 0:
+            raise ValueError("Job poll interval cannot be negative")
         self._api_client = api_client
         self._dynamic = dynamic_client
+        self._batch = batch_api or kubernetes_client.BatchV1Api(api_client)
+        self._core = core_api or kubernetes_client.CoreV1Api(api_client)
+        self._job_poll_interval_seconds = job_poll_interval_seconds
 
     @classmethod
     async def create(cls) -> InClusterKubernetesFacade:
@@ -160,6 +171,166 @@ class InClusterKubernetesFacade:
 
     async def close(self) -> None:
         await self._api_client.close()
+
+    async def create_config_map(
+        self,
+        namespace: str,
+        config_map: kubernetes_client.V1ConfigMap,
+    ) -> None:
+        try:
+            await self._core.create_namespaced_config_map(
+                namespace,
+                config_map,
+                field_manager="tianji-ops-agent",
+                field_validation="Strict",
+            )
+        except ApiException as exc:
+            raise _facade_api_error(exc) from exc
+
+    async def create_job(
+        self,
+        namespace: str,
+        job: kubernetes_client.V1Job,
+    ) -> None:
+        try:
+            await self._batch.create_namespaced_job(
+                namespace,
+                job,
+                field_manager="tianji-ops-agent",
+                field_validation="Strict",
+            )
+        except ApiException as exc:
+            raise _facade_api_error(exc) from exc
+
+    async def wait_for_job(
+        self,
+        namespace: str,
+        name: str,
+        *,
+        timeout_seconds: int,
+        max_output_bytes: int,
+    ) -> ShellExecutionOutput:
+        if timeout_seconds <= 0:
+            raise ValueError("Job timeout must be positive")
+        if max_output_bytes < 2:
+            raise ValueError("Job output budget must be at least two bytes")
+        async with asyncio.timeout(timeout_seconds):
+            while True:
+                try:
+                    job = await self._batch.read_namespaced_job_status(
+                        name,
+                        namespace,
+                        _request_timeout=timeout_seconds,
+                    )
+                except ApiException as exc:
+                    raise _facade_api_error(exc) from exc
+                if _terminal_job_condition(job) is not None:
+                    return await self._read_shell_output(
+                        namespace,
+                        name,
+                        timeout_seconds=timeout_seconds,
+                        max_output_bytes=max_output_bytes,
+                    )
+                await asyncio.sleep(self._job_poll_interval_seconds)
+
+    async def delete_config_map(self, namespace: str, name: str) -> None:
+        try:
+            await self._core.delete_namespaced_config_map(
+                name,
+                namespace,
+                body=kubernetes_client.V1DeleteOptions(grace_period_seconds=0),
+                grace_period_seconds=0,
+            )
+        except ApiException as exc:
+            if exc.status == 404:
+                return
+            raise _facade_api_error(exc) from exc
+
+    async def delete_job(self, namespace: str, name: str) -> None:
+        try:
+            await self._batch.delete_namespaced_job(
+                name,
+                namespace,
+                body=kubernetes_client.V1DeleteOptions(
+                    grace_period_seconds=0,
+                    propagation_policy="Foreground",
+                ),
+                grace_period_seconds=0,
+                propagation_policy="Foreground",
+            )
+        except ApiException as exc:
+            if exc.status == 404:
+                return
+            raise _facade_api_error(exc) from exc
+
+    async def _read_shell_output(
+        self,
+        namespace: str,
+        job_name: str,
+        *,
+        timeout_seconds: int,
+        max_output_bytes: int,
+    ) -> ShellExecutionOutput:
+        try:
+            pod_list = await self._core.list_namespaced_pod(
+                namespace,
+                label_selector=f"job-name={job_name}",
+                limit=2,
+                watch=False,
+                _request_timeout=timeout_seconds,
+            )
+        except ApiException as exc:
+            raise _facade_api_error(exc) from exc
+        items = getattr(pod_list, "items", None)
+        if not isinstance(items, Sequence) or not items:
+            raise KubernetesApiError(status=None, reason="shell Job produced no Pod")
+        pod = items[0]
+        pod_name = getattr(getattr(pod, "metadata", None), "name", None)
+        if not isinstance(pod_name, str) or not pod_name:
+            raise KubernetesApiError(status=None, reason="shell Job Pod has no name")
+        exit_code = _shell_exit_code(pod)
+        stdout_budget = max_output_bytes // 2
+        stderr_budget = max_output_bytes - stdout_budget
+        stdout = await self._read_pod_log(
+            pod_name,
+            namespace,
+            stream="Stdout",
+            max_bytes=stdout_budget,
+            timeout_seconds=timeout_seconds,
+        )
+        stderr = await self._read_pod_log(
+            pod_name,
+            namespace,
+            stream="Stderr",
+            max_bytes=stderr_budget,
+            timeout_seconds=timeout_seconds,
+        )
+        return ShellExecutionOutput(exit_code=exit_code, stdout=stdout, stderr=stderr)
+
+    async def _read_pod_log(
+        self,
+        pod_name: str,
+        namespace: str,
+        *,
+        stream: Literal["Stdout", "Stderr"],
+        max_bytes: int,
+        timeout_seconds: int,
+    ) -> str:
+        try:
+            output = await self._core.read_namespaced_pod_log(
+                pod_name,
+                namespace,
+                container="shell",
+                follow=False,
+                limit_bytes=max_bytes,
+                stream=stream,
+                timestamps=False,
+                _request_timeout=timeout_seconds,
+            )
+        except ApiException as exc:
+            raise _facade_api_error(exc) from exc
+        bounded, _ = bound_text(str(output), max_bytes=max_bytes)
+        return bounded
 
     async def discover(self) -> tuple[ResourceDescriptor, ...]:
         try:
@@ -348,6 +519,34 @@ class InClusterKubernetesFacade:
             raise KubernetesApiError(
                 status=404, reason="Kubernetes resource was not found"
             ) from exc
+
+
+def _terminal_job_condition(job: object) -> Literal["Complete", "Failed"] | None:
+    status = getattr(job, "status", None)
+    conditions = getattr(status, "conditions", None) or ()
+    for condition in conditions:
+        condition_type = getattr(condition, "type", None)
+        condition_status = getattr(condition, "status", None)
+        if condition_type in {"Complete", "Failed"} and condition_status in {True, "True"}:
+            return cast(Literal["Complete", "Failed"], condition_type)
+    return None
+
+
+def _shell_exit_code(pod: object) -> int:
+    status = getattr(pod, "status", None)
+    container_statuses = getattr(status, "container_statuses", None) or ()
+    for container_status in container_statuses:
+        if getattr(container_status, "name", None) != "shell":
+            continue
+        state = getattr(container_status, "state", None)
+        terminated = getattr(state, "terminated", None)
+        exit_code = getattr(terminated, "exit_code", None)
+        if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+            return exit_code
+    raise KubernetesApiError(
+        status=None,
+        reason="shell Job Pod has no terminated shell container",
+    )
 
 
 class KubernetesExecutor:

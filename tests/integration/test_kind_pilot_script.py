@@ -260,6 +260,68 @@ fi
     assert log.read_text(encoding="utf-8") == "kind get clusters\n"
 
 
+def test_create_installs_pinned_shell_image_and_sandbox_network_policy(tmp_path: Path) -> None:
+    """Would fail if the reproducible Kind path omitted shell image or egress policy wiring."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "calls.log"
+    _executable(
+        bin_dir / "kind",
+        """#!/usr/bin/env bash
+set -euo pipefail
+echo "kind $*" >>"$PILOT_TEST_LOG"
+if [[ "$*" == "get clusters" ]]; then exit 0; fi
+""",
+    )
+    _executable(
+        bin_dir / "docker",
+        """#!/usr/bin/env bash
+set -euo pipefail
+echo "docker $*" >>"$PILOT_TEST_LOG"
+""",
+    )
+    _executable(
+        bin_dir / "kubectl",
+        """#!/usr/bin/env bash
+set -euo pipefail
+echo "kubectl $*" >>"$PILOT_TEST_LOG"
+if [[ "$*" == *"apply -f -"* ]]; then
+  payload=$(cat)
+  printf 'stdin %s\n' "${payload//$'\n'/|}" >>"$PILOT_TEST_LOG"
+fi
+""",
+    )
+    sandbox_image="registry.example/ops-shell@sha256:" + "a" * 64
+
+    result = subprocess.run(
+        [str(_ROOT / "scripts/kind-pilot.sh"), "create"],
+        cwd=_ROOT,
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "TIANJI_PILOT_STATE_DIR": str(tmp_path / "state"),
+            "PILOT_TEST_LOG": str(log),
+            "TIANJI_PILOT_CONTROL_PLANE_URL": (
+                "ws://control-plane.test/v1/executors/connect"
+            ),
+            "TIANJI_PILOT_EXECUTOR_TOKEN_CLUSTER_A": "token-cluster-a",
+            "TIANJI_PILOT_EXECUTOR_TOKEN_CLUSTER_B": "token-cluster-b",
+            "TIANJI_PILOT_SHELL_SANDBOX_IMAGE": sandbox_image,
+        },
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    calls = log.read_text(encoding="utf-8")
+    assert f"docker pull {sandbox_image}" in calls
+    assert calls.count(f"kind load docker-image {sandbox_image}") == 2
+    assert calls.count("sandbox-network-policy.yaml") == 2
+    assert calls.count("TIANJI_EXECUTOR_SHELL_SANDBOX_IMAGE") == 2
+    assert calls.count(sandbox_image) >= 5
+
+
 def test_failed_create_deletes_only_cluster_created_during_this_invocation(tmp_path: Path) -> None:
     """Would fail if a failed second creation leaked, or cleanup touched a pre-existing cluster."""
     bin_dir = tmp_path / "bin"
@@ -294,6 +356,9 @@ esac
             "TIANJI_PILOT_CONTROL_PLANE_URL": "ws://control-plane.test/v1/executors/connect",
             "TIANJI_PILOT_EXECUTOR_TOKEN_CLUSTER_A": "token-cluster-a",
             "TIANJI_PILOT_EXECUTOR_TOKEN_CLUSTER_B": "token-cluster-b",
+            "TIANJI_PILOT_SHELL_SANDBOX_IMAGE": (
+                "registry.example/ops-shell@sha256:" + "a" * 64
+            ),
         },
         check=False,
         capture_output=True,

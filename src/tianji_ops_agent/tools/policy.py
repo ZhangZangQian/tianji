@@ -111,11 +111,8 @@ class DefaultImpactCalculator:
         values: Mapping[str, object],
     ) -> tuple[RiskLevel, str | None]:
         if spec.capability == "shell":
-            classification = str(values.get("classification") or "unknown").lower()
-            if classification in {"change", "mutation", "mutating"}:
-                return RiskLevel.MEDIUM, "caller declared shell mutation intent"
-            if classification not in {"read", "read-only", "read_only", "diagnostic"}:
-                return RiskLevel.UNKNOWN, "shell classification is unknown"
+            # Shell impact comes exclusively from the registered trusted analyzer.
+            # The model-facing classification field remains compatibility input only.
             return RiskLevel.READ, None
 
         operation = str(values.get("operation") or "unknown").lower()

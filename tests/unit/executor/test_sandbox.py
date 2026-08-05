@@ -688,7 +688,7 @@ async def test_run_bounds_and_redacts_output_and_always_deletes_script_config_ma
     assert output_bytes <= 96
     assert set(result.warnings) == {"redacted", "truncated"}
     assert facade.deleted_config_maps == [("payments", "tianji-shell-call-1-script")]
-    assert facade.deleted_jobs == []
+    assert facade.deleted_jobs == [("payments", "tianji-shell-call-1")]
     assert facade.wait_output_budgets == [96]
 
 

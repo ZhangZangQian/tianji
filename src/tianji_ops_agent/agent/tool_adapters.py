@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, cast
 
 from langchain_core.tools import BaseTool, InjectedToolCallId, StructuredTool
 from pydantic import BaseModel, create_model
@@ -15,14 +15,49 @@ from tianji_ops_agent.tools.gateway import ToolGateway
 from tianji_ops_agent.tools.registry import ToolSpec
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class ToolAdapterContext:
-    """Identity and target scope bound to Agent-visible tool wrappers."""
+    """Identity and every authorized target scope bound to Agent-visible tools."""
 
     actor: Actor
-    scope: Scope
+    target_scopes: tuple[Scope, ...]
     source: Literal["interactive", "automation", "skill"] = "interactive"
     policy_profile: str = "default"
+
+    def __init__(
+        self,
+        *,
+        actor: Actor,
+        target_scopes: tuple[Scope, ...] = (),
+        scope: Scope | None = None,
+        source: Literal["interactive", "automation", "skill"] = "interactive",
+        policy_profile: str = "default",
+    ) -> None:
+        """Bind all scopes, accepting the old single-scope keyword during migration."""
+        if scope is not None:
+            if target_scopes:
+                raise ValueError("provide target_scopes or scope, not both")
+            target_scopes = (scope,)
+        object.__setattr__(self, "actor", actor)
+        object.__setattr__(self, "target_scopes", target_scopes)
+        object.__setattr__(self, "source", source)
+        object.__setattr__(self, "policy_profile", policy_profile)
+        self.__post_init__()
+
+    def __post_init__(self) -> None:
+        if not self.target_scopes:
+            raise ValueError("tool adapters require at least one authorized target scope")
+        if any(
+            scope.organization_id != self.actor.organization_id
+            for scope in self.target_scopes
+        ):
+            raise ValueError("tool adapter scopes must match the Actor organization")
+        if len(self.target_scopes) > 1:
+            cluster_ids = tuple(scope.cluster for scope in self.target_scopes)
+            if any(cluster_id is None for cluster_id in cluster_ids):
+                raise ValueError("multi-cluster tool scopes must identify every cluster")
+            if len(set(cluster_ids)) != len(cluster_ids):
+                raise ValueError("multi-cluster tool scopes must identify unique clusters")
 
 
 def build_tool_adapters(
@@ -43,13 +78,14 @@ def _build_tool_adapter(
         tool_call_id: Annotated[str, InjectedToolCallId],
         **arguments: object,
     ) -> dict[str, object]:
+        scope, governed_arguments = _select_scope(context, arguments)
         result = await gateway.execute(
             ToolCall(
                 id=tool_call_id,
                 name=spec.name,
-                arguments=arguments,
+                arguments=governed_arguments,
                 actor=context.actor,
-                scope=context.scope,
+                scope=scope,
                 source=context.source,
                 policy_profile=context.policy_profile,
             ),
@@ -61,14 +97,44 @@ def _build_tool_adapter(
         coroutine=invoke,
         name=spec.name,
         description=f"Execute governed operations tool '{spec.name}'.",
-        args_schema=_injected_input_model(spec),
+        args_schema=_injected_input_model(spec, context),
         infer_schema=False,
     )
 
 
-def _injected_input_model(spec: ToolSpec) -> type[BaseModel]:
-    return create_model(
-        f"{spec.input_model.__name__}WithToolCallId",
-        __base__=spec.input_model,
-        tool_call_id=(Annotated[str, InjectedToolCallId], ...),
+def _injected_input_model(
+    spec: ToolSpec,
+    context: ToolAdapterContext,
+) -> type[BaseModel]:
+    fields: dict[str, Any] = {
+        "tool_call_id": (Annotated[str, InjectedToolCallId], ...),
+    }
+    if len(context.target_scopes) > 1:
+        cluster_ids = tuple(
+            scope.cluster for scope in context.target_scopes if scope.cluster is not None
+        )
+        cluster_selector = Literal[*cluster_ids]  # type: ignore[valid-type]
+        fields["cluster_id"] = (cluster_selector, ...)
+    return cast(
+        type[BaseModel],
+        create_model(
+            f"{spec.input_model.__name__}WithToolCallId",
+            __base__=spec.input_model,
+            **fields,
+        ),
     )
+
+
+def _select_scope(
+    context: ToolAdapterContext,
+    arguments: dict[str, object],
+) -> tuple[Scope, dict[str, object]]:
+    if len(context.target_scopes) == 1:
+        return context.target_scopes[0], arguments
+    cluster_id = arguments.pop("cluster_id", None)
+    if not isinstance(cluster_id, str):
+        raise TypeError("multi-cluster tool call requires a cluster selector")
+    for scope in context.target_scopes:
+        if scope.cluster == cluster_id:
+            return scope, arguments
+    raise ValueError("tool cluster selector is outside the authorized target scopes")

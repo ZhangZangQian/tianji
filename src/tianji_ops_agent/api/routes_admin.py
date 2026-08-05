@@ -8,7 +8,7 @@ from typing import Annotated, Protocol
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from tianji_ops_agent.adapters.cluster_gateway import ClusterGateway
-from tianji_ops_agent.agent.model_gateway import ModelProfile
+from tianji_ops_agent.agent.model_profiles import ModelProfile
 from tianji_ops_agent.api.dependencies import require_admin
 from tianji_ops_agent.domain.models import Actor
 from tianji_ops_agent.skills.registry import SkillRegistry

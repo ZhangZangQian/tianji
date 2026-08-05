@@ -6,6 +6,7 @@ STATE_DIR=${TIANJI_PILOT_STATE_DIR:-"$ROOT_DIR/data/pilot"}
 STATE_FILE="$STATE_DIR/created-clusters"
 CONTROL_IMAGE="tianji-ops-agent-control-plane:pilot"
 EXECUTOR_IMAGE="tianji-ops-agent-executor:pilot"
+SHELL_SANDBOX_IMAGE=${TIANJI_PILOT_SHELL_SANDBOX_IMAGE:-}
 CLUSTERS=("tianji-pilot-cluster-a" "tianji-pilot-cluster-b")
 CLUSTER_IDS=("cluster-a" "cluster-b")
 
@@ -53,6 +54,10 @@ require_pilot_connection_settings() {
     echo "TIANJI_PILOT_EXECUTOR_TOKEN_CLUSTER_B is required" >&2
     exit 1
   }
+  [[ "$SHELL_SANDBOX_IMAGE" =~ ^[^[:space:]@]+@sha256:[0-9a-f]{64}$ ]] || {
+    echo "TIANJI_PILOT_SHELL_SANDBOX_IMAGE must be an immutable sha256 image digest" >&2
+    exit 1
+  }
 }
 
 apply_executor() {
@@ -75,7 +80,11 @@ apply_executor() {
     | kubectl --context "$context" apply -f -
   kubectl --context "$context" apply -f "$ROOT_DIR/deploy/pilot/fixtures.yaml"
   kubectl --context "$context" apply -f "$ROOT_DIR/deploy/executor/rbac.yaml"
-  sed "s/__CLUSTER_ID__/$cluster_id/g" "$ROOT_DIR/deploy/executor/deployment.yaml" \
+  kubectl --context "$context" apply \
+    -f "$ROOT_DIR/deploy/executor/sandbox-network-policy.yaml"
+  sed -e "s|__CLUSTER_ID__|$cluster_id|g" \
+    -e "s|__SHELL_SANDBOX_IMAGE__|$SHELL_SANDBOX_IMAGE|g" \
+    "$ROOT_DIR/deploy/executor/deployment.yaml" \
     | kubectl --context "$context" apply -f -
   kubectl --context "$context" -n tianji-system rollout status \
     deployment/tianji-executor --timeout=180s
@@ -117,6 +126,7 @@ create() {
   docker build -f "$ROOT_DIR/Dockerfile.executor" -t "$EXECUTOR_IMAGE" "$ROOT_DIR"
   docker pull prom/prometheus:v3.5.0
   docker pull grafana/loki:3.5.3
+  docker pull "$SHELL_SANDBOX_IMAGE"
 
   local index cluster cluster_id
   for index in "${!CLUSTERS[@]}"; do
@@ -127,6 +137,7 @@ create() {
     kind load docker-image "$EXECUTOR_IMAGE" --name "$cluster"
     kind load docker-image prom/prometheus:v3.5.0 --name "$cluster"
     kind load docker-image grafana/loki:3.5.3 --name "$cluster"
+    kind load docker-image "$SHELL_SANDBOX_IMAGE" --name "$cluster"
     apply_executor "$cluster" "$cluster_id"
   done
 

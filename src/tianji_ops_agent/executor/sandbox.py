@@ -358,7 +358,6 @@ class ShellSandbox:
         config_map_attempted = False
         job_attempted = False
         cancelled = False
-        cleanup_job = False
         result: ToolResult | None = None
         try:
             if config_map is not None:
@@ -376,16 +375,13 @@ class ShellSandbox:
             result = self._result(output)
         except asyncio.CancelledError:
             cancelled = True
-            cleanup_job = job_attempted
         except TimeoutError:
-            cleanup_job = job_attempted
             result = ToolResult.failed(
                 error_code="shell_timeout",
                 retryable=False,
                 summary="Shell execution exceeded its deadline.",
             )
         except Exception:  # noqa: BLE001 - Kubernetes boundary must normalize unsafe details
-            cleanup_job = job_attempted
             result = ToolResult.failed(
                 error_code="shell_execution_failed",
                 retryable=False,
@@ -394,7 +390,7 @@ class ShellSandbox:
 
         cleanup_failed = await self._cleanup(
             request,
-            delete_job=cleanup_job,
+            delete_job=job_attempted,
             delete_config_map=config_map_attempted,
         )
         if cancelled:

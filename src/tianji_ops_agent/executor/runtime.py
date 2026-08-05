@@ -23,6 +23,7 @@ from tianji_ops_agent.executor.kubernetes import (
     KubernetesFacade,
 )
 from tianji_ops_agent.executor.outbound import ExecutorIdentity, OutboundExecutorClient
+from tianji_ops_agent.executor.sandbox import ShellKubernetesFacade, ShellSandbox
 
 
 class ExecutorSettings(BaseSettings):
@@ -35,6 +36,10 @@ class ExecutorSettings(BaseSettings):
     organization_id: str = Field(default="pilot-org", min_length=1, max_length=128)
     control_plane_url: str | None = None
     token: SecretStr | None = None
+    shell_sandbox_image: str | None = Field(
+        default=None,
+        pattern=r"^[^\s@]+@sha256:[0-9a-f]{64}$",
+    )
     service_name: str = "tianji-ops-agent-executor"
 
     @model_validator(mode="after")
@@ -43,6 +48,8 @@ class ExecutorSettings(BaseSettings):
             raise ValueError("executor token is required with a control-plane URL")
         if self.token is not None and self.control_plane_url is None:
             raise ValueError("control-plane URL is required with an executor token")
+        if self.control_plane_url is not None and self.shell_sandbox_image is None:
+            raise ValueError("shell sandbox image is required with a control-plane URL")
         return self
 
 
@@ -69,7 +76,13 @@ def create_app(
         app.state.kubernetes_facade = facade
         connection_task: Task[None] | None = None
         if resolved.control_plane_url is not None:
-            handler = KubernetesRequestHandler(KubernetesExecutor(cast(KubernetesFacade, facade)))
+            handler = KubernetesRequestHandler(
+                KubernetesExecutor(cast(KubernetesFacade, facade)),
+                shell_sandbox=ShellSandbox(
+                    cast(ShellKubernetesFacade, facade),
+                    image=cast(str, resolved.shell_sandbox_image),
+                ),
+            )
             client = OutboundExecutorClient(
                 identity=ExecutorIdentity(
                     resolved.organization_id,

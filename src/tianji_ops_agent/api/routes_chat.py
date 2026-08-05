@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.responses import StreamingResponse
 
-from tianji_ops_agent.agent.runtime import AgentRuntime, RunContext, TextInput
+from tianji_ops_agent.agent.contracts import AgentRuntime, RunContext, TextInput
 from tianji_ops_agent.api.dependencies import get_actor
 from tianji_ops_agent.domain.models import Actor, Scope
 from tianji_ops_agent.domain.states import RunStatus
