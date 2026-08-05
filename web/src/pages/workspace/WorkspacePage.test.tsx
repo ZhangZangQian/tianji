@@ -262,6 +262,23 @@ describe('WorkspacePage', () => {
     expect(screen.getByText('1.5s elapsed')).toBeInTheDocument()
   })
 
+  it('renders a singular model turn label', () => {
+    render(
+      <RunContextRail
+        compact={false}
+        state={{
+          status: 'streaming',
+          evidence: [],
+          approvals: [],
+          activities: [],
+          budget: { model_turns: 1 },
+        }}
+      />,
+    )
+
+    expect(screen.getByText('1 model turn')).toBeInTheDocument()
+  })
+
   it('shows the selected environment and scope in the conversation header', () => {
     render(
       <ConversationHeader

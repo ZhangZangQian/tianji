@@ -24,7 +24,7 @@ export function MessageComposer({
   return (
     <Flex vertical gap={10}>
       <Input.TextArea
-        aria-label="Message"
+        aria-label={t('workspace.message')}
         rows={3}
         value={draft}
         placeholder={t('workspace.composerPlaceholder')}

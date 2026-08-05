@@ -27,7 +27,7 @@ export function ConversationHeader({
           <Typography.Title id="workspace-title" level={2} style={{ marginBottom: 0 }}>
             {t('workspace.agentWorkspace')}
           </Typography.Title>
-          <Typography.Text type="secondary">Authenticated operational reasoning and governed actions</Typography.Text>
+          <Typography.Text type="secondary">{t('workspace.subtitle')}</Typography.Text>
         </div>
         <Flex align="center" gap={8}>
           <Tag color={status === 'failed' ? 'error' : status === 'completed' ? 'success' : 'blue'}>
@@ -36,13 +36,13 @@ export function ConversationHeader({
           <Button onClick={onNewSession}>{t('workspace.newSession')}</Button>
         </Flex>
       </Flex>
-      <Flex gap={8} wrap aria-label="Target scope">
+      <Flex gap={8} wrap aria-label={t('workspace.targetScope')}>
         <Typography.Text>{t('workspace.environment')} {scope.environment ?? t('workspace.notSelected')}</Typography.Text>
         <Typography.Text>{t('workspace.clusters')} {scope.cluster_ids.length ? scope.cluster_ids.join(', ') : t('workspace.allPermitted')}</Typography.Text>
         <Typography.Text>{t('workspace.namespaces')} {scope.namespaces.length ? scope.namespaces.join(', ') : t('workspace.allPermitted')}</Typography.Text>
       </Flex>
       <Input.Password
-        aria-label="Short-lived bearer token"
+        aria-label={t('workspace.bearerToken')}
         autoComplete="off"
         placeholder={t('workspace.tokenPlaceholder')}
         value={token}

@@ -55,7 +55,7 @@ function RailContent({ state }: { state: RailState }) {
       </Card>
       <Card size="small" title={t('workspace.phaseTimeline')}>
         {state.activities.length ? (
-          <ol aria-label="Run activity" style={{ margin: 0, paddingInlineStart: 20 }}>
+          <ol aria-label={t('workspace.runActivity')} style={{ margin: 0, paddingInlineStart: 20 }}>
             {state.activities.map((activity) => (
               <li key={activity.id}>
                 <Typography.Text strong>{toTitle(activity.label)}</Typography.Text>
@@ -64,13 +64,13 @@ function RailContent({ state }: { state: RailState }) {
             ))}
           </ol>
         ) : (
-          <Typography.Text type="secondary">Waiting for Run activity.</Typography.Text>
+          <Typography.Text type="secondary">{t('workspace.waitingForActivity')}</Typography.Text>
         )}
       </Card>
       <Card size="small" title={t('workspace.budgetElapsed')}>
         <Descriptions column={1} size="small">
-          <Descriptions.Item label="Usage">{formatBudget(state.budget, t)}</Descriptions.Item>
-          <Descriptions.Item label="Elapsed">{formatElapsed(state.budget, t)}</Descriptions.Item>
+          <Descriptions.Item label={t('workspace.usage')}>{formatBudget(state.budget, t)}</Descriptions.Item>
+          <Descriptions.Item label={t('workspace.elapsed')}>{formatElapsed(state.budget, t)}</Descriptions.Item>
         </Descriptions>
       </Card>
       <Card size="small" title={t('workspace.evidence')}>
@@ -86,9 +86,9 @@ function RailContent({ state }: { state: RailState }) {
       <Card size="small" title={t('workspace.operationOutcome')}>
         {state.operation ? (
           <Descriptions column={1} size="small">
-            <Descriptions.Item label="Tool">{state.operation.tool_name}</Descriptions.Item>
-            <Descriptions.Item label="Status">{state.operation.status}</Descriptions.Item>
-            <Descriptions.Item label="Outcome">{state.operation.outcome ?? 'Pending'}</Descriptions.Item>
+            <Descriptions.Item label={t('workspace.tool')}>{state.operation.tool_name}</Descriptions.Item>
+            <Descriptions.Item label={t('workspace.status')}>{state.operation.status}</Descriptions.Item>
+            <Descriptions.Item label={t('workspace.outcome')}>{state.operation.outcome ?? t('workspace.pending')}</Descriptions.Item>
           </Descriptions>
         ) : (
           <Typography.Text type="secondary">{t('workspace.noOperation')}</Typography.Text>
@@ -104,7 +104,9 @@ function toTitle(value: string): string {
 
 function formatBudget(budget: Record<string, unknown> | null | undefined, t: TFunction): string {
   const modelTurns = readFiniteNumber(budget?.model_turns)
-  return modelTurns === null ? t('workspace.notReported') : t('workspace.modelTurns', { n: modelTurns })
+  return modelTurns === null
+    ? t('workspace.notReported')
+    : t('workspace.modelTurns', { count: modelTurns, n: modelTurns })
 }
 
 function formatElapsed(budget: Record<string, unknown> | null | undefined, t: TFunction): string {
