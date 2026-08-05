@@ -100,6 +100,14 @@ CATALOG: dict[str, Mapping[str, str]] = {
     "tools.unknown_result": {"en": "Tool returned an unrecognized result.", "zh-CN": "工具返回了无法识别的结果。"},
     # --- approvals.* ---
     "approvals.rejected_summary": {"en": "The requested operation was rejected by an authorized approver.", "zh-CN": "该操作已被授权审批人拒绝。"},
+    # --- executor.*（Executor 侧工具结果摘要） ---
+    "executor.request_deadline_expired": {"en": "Executor request deadline expired.", "zh-CN": "Executor 请求已超过截止时间。"},
+    "executor.tool_not_supported": {"en": "Executor tool is not supported.", "zh-CN": "Executor 不支持该工具。"},
+    "executor.change_requires_mutation": {"en": "Kubernetes change requires a mutation request.", "zh-CN": "Kubernetes 变更需要 mutation 请求。"},
+    "executor.change_phase_invalid": {"en": "Kubernetes change phase must be preview or apply.", "zh-CN": "Kubernetes 变更阶段必须是 preview 或 apply。"},
+    "executor.shell_not_configured": {"en": "Restricted shell execution is not configured on this Executor.", "zh-CN": "此 Executor 未配置受限 Shell 执行。"},
+    "executor.shell_requires_scope": {"en": "Shell execution requires authorized scope claims.", "zh-CN": "Shell 执行需要授权的范围声明。"},
+    "executor.shell_schema_mismatch": {"en": "Shell request did not match the restricted Executor schema.", "zh-CN": "Shell 请求与受限的 Executor 模式不匹配。"},
     # --- validation.*（pydantic 校验器消息，literal key） ---
     "environment must not be blank": {"en": "environment must not be blank", "zh-CN": "环境不能为空"},
     "message must not be blank": {"en": "message must not be blank", "zh-CN": "消息不能为空"},
