@@ -163,11 +163,7 @@ describe('RunStreamClient', () => {
 
   it('binds the default fetch to the global so streams survive detached invocation', async () => {
     const receivers: unknown[] = []
-    const sensitiveFetch = function (
-      this: unknown,
-      _input: RequestInfo | URL,
-      _init?: RequestInit,
-    ): Promise<Response> {
+    const sensitiveFetch = function (this: unknown): Promise<Response> {
       receivers.push(this)
       return Promise.resolve(
         streamResponse(['id: 1\nevent: run_finished\ndata: {"type":"run_finished","outcome":"responded"}\n\n']),
