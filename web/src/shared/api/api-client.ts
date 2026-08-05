@@ -1,3 +1,4 @@
+import { currentLocale } from '@/shared/i18n'
 import { apiPath } from '@/shared/config/runtime-config'
 
 import { ApiError } from './ApiError'
@@ -20,6 +21,7 @@ export async function apiRequest<T = void>(
   const { token, headers: initialHeaders, json, body, ...requestOptions } = options
   const headers = new Headers(initialHeaders)
   if (token) headers.set('Authorization', `Bearer ${token}`)
+  headers.set('Accept-Language', currentLocale())
   let requestBody = body
   if (json !== undefined) {
     headers.set('Content-Type', 'application/json')
