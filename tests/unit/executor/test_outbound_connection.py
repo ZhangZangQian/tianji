@@ -146,3 +146,44 @@ async def test_outbound_executor_client_sends_trusted_hello_and_handles_only_its
     assert connection.sent[0]["payload"]["cluster_id"] == "cluster-a"
     assert connection.sent[-1]["type"] == "result"
     assert connection.sent[-1]["payload"]["result"]["summary"] == "handled"
+
+
+@pytest.mark.asyncio
+async def test_permanent_control_plane_identity_rejection_ends_real_reconnect_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Would fail if a permanent identity rejection were retried forever as a transient close."""
+    connection = _Connection(
+        [
+            {
+                "type": "connected",
+                "payload": {
+                    "organization_id": "org-1",
+                    "cluster_id": "cluster-b",
+                    "executor_id": "executor-b",
+                    "generation": "wrong-identity",
+                },
+            }
+        ]
+    )
+
+    class _Connections:
+        def __init__(self) -> None:
+            self.used = False
+
+        def __aiter__(self) -> _Connections:
+            return self
+
+        async def __anext__(self) -> _Connection:
+            if self.used:
+                raise StopAsyncIteration
+            self.used = True
+            return connection
+
+    monkeypatch.setattr("websockets.asyncio.client.connect", lambda *args, **kwargs: _Connections())
+    client = OutboundExecutorClient(
+        identity=ExecutorIdentity("org-1", "cluster-a", "executor-a"), handler=_Handler()
+    )
+
+    with pytest.raises(ValueError, match="identity mismatch"):
+        await client.run_forever("wss://control-plane.example/connect", "token-a")

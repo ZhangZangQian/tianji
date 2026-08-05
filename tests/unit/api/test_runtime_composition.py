@@ -107,9 +107,10 @@ def test_executor_binding_credentials_are_secret_settings() -> None:
         database_url="postgresql://unused",
         executor_token_bindings=(
             {
-                "organization_id": "org-1",
-                "cluster_id": "cluster-a",
-                "token": "executor-secret-marker",
+                    "organization_id": "org-1",
+                    "cluster_id": "cluster-a",
+                    "executor_id": "executor-cluster-a",
+                    "token": "executor-secret-marker",
             },
         ),
     )

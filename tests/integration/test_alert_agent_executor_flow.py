@@ -1,25 +1,32 @@
-"""Alert-to-AgentRuntime-to-Executor transport evidence without the fixed pilot recovery helper."""
+"""Alert-to-AgentRuntime-to-Executor evidence through real WebSocket sessions."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
+import uvicorn
+from fastapi import FastAPI
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.tools import BaseTool
+from pydantic import BaseModel
 
 from tianji_ops_agent.adapters.cluster_gateway import ClusterGateway, ClusterTokenBinding
 from tianji_ops_agent.agent.model_gateway import ModelGateway
-from tianji_ops_agent.agent.runtime import DeepAgentRuntime
+from tianji_ops_agent.agent.runtime import DeepAgentRuntime, RunContext
 from tianji_ops_agent.agent.tool_adapters import ToolAdapterContext, build_tool_adapters
+from tianji_ops_agent.api.executor_connection import install_executor_connection_route
 from tianji_ops_agent.api.routes_chat import ChatRouteServices
 from tianji_ops_agent.domain.models import ImpactAssessment, RiskLevel, ToolCall, ToolResult
-from tianji_ops_agent.executor.protocol import ExecuteRequest, ExecuteResult, ExecutorHello
+from tianji_ops_agent.executor.outbound import ExecutorIdentity, OutboundExecutorClient
+from tianji_ops_agent.executor.protocol import ExecuteRequest, ExecuteResult
 from tianji_ops_agent.sessions.repository import AgentRunRecord, ConversationRecord
 from tianji_ops_agent.skills.registry import SkillRegistry
 from tianji_ops_agent.tools.builtins import ResourceChangeInput
@@ -64,20 +71,22 @@ class _ModelGateway(ModelGateway):
         return self._model
 
 
-class _ExecutorTransport:
-    def __init__(self, cluster_id: str) -> None:
-        self.cluster_id = cluster_id
-        self.mutations = 0
+class _RecordingRequestHandler:
+    """Narrow Executor-boundary double; production wires this client to KubernetesRequestHandler."""
 
-    async def send(self, request: ExecuteRequest) -> ExecuteResult:
-        assert request.cluster_id == self.cluster_id
+    def __init__(self, trusted_cluster_id: str) -> None:
+        self._trusted_cluster_id = trusted_cluster_id
+        self.resource_changes: list[tuple[str, str]] = []
+
+    async def handle(self, request: ExecuteRequest) -> ExecuteResult:
+        assert request.cluster_id == self._trusted_cluster_id
         if request.tool == "resource_change":
-            self.mutations += 1
+            self.resource_changes.append((request.cluster_id, request.call_id))
         return ExecuteResult(
             protocol_version=request.protocol_version,
             call_id=request.call_id,
             completed_at=datetime(2026, 8, 5, tzinfo=UTC),
-            result=ToolResult.succeeded(summary=f"handled by {self.cluster_id}"),
+            result=ToolResult.succeeded(summary=f"handled by {self._trusted_cluster_id}"),
         )
 
 
@@ -129,125 +138,188 @@ class _Audit:
         del event
 
 
+async def _wait_until(predicate: Callable[[], bool], *, timeout: float = 5) -> None:
+    async with asyncio.timeout(timeout):
+        while not predicate():
+            await asyncio.sleep(0.01)
+
+
+async def _start_control_plane(gateway: ClusterGateway) -> tuple[uvicorn.Server, asyncio.Task[None], str]:
+    app = FastAPI()
+    app.state.cluster_gateway = gateway
+    install_executor_connection_route(app)
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=0, lifespan="off", log_level="error")
+    )
+    server_task = asyncio.create_task(server.serve(), name="alert-executor-control-plane")
+    await _wait_until(lambda: server.started and bool(server.servers))
+    port = next(iter(server.servers)).sockets[0].getsockname()[1]
+    return server, server_task, f"ws://127.0.0.1:{port}/v1/executors/connect"
+
+
+async def _stop_control_plane(server: uvicorn.Server, server_task: asyncio.Task[None]) -> None:
+    server.should_exit = True
+    await asyncio.wait_for(asyncio.shield(server_task), timeout=5)
+
+
+async def _stop_clients(tasks: tuple[asyncio.Task[None], ...]) -> None:
+    for task in tasks:
+        task.cancel()
+    for task in tasks:
+        with suppress(asyncio.CancelledError):
+            await task
+
+
 @pytest.mark.asyncio
-async def test_alert_created_run_uses_general_agent_tools_and_mutates_only_its_bound_cluster(
+async def test_alert_created_run_uses_real_websocket_executors_and_mutates_only_its_bound_cluster(
     tmp_path: Path,
 ) -> None:
-    """Would fail if alert execution bypassed DeepAgentRuntime or routed a model tool call to cluster-b."""
+    """Would fail if an alert tool call crossed the control-plane WebSocket boundary to cluster-b."""
     gateway = ClusterGateway(
         token_bindings=(
-                ClusterTokenBinding.from_token("org-1", "cluster-a", "token-a", "executor-a"),
-                ClusterTokenBinding.from_token("org-1", "cluster-b", "token-b", "executor-b"),
+            ClusterTokenBinding.from_token(
+                "org-1", "cluster-a", "token-a", "executor-cluster-a"
+            ),
+            ClusterTokenBinding.from_token(
+                "org-1", "cluster-b", "token-b", "executor-cluster-b"
+            ),
         ),
         read_only_tools=frozenset({"resource_query"}),
     )
-    executor_a, executor_b = _ExecutorTransport("cluster-a"), _ExecutorTransport("cluster-b")
-    for cluster_id, token, executor_id, transport in (
-        ("cluster-a", "token-a", "executor-a", executor_a),
-        ("cluster-b", "token-b", "executor-b", executor_b),
-    ):
-        gateway.connect(
-            ExecutorHello(
-                protocol_version="1",
-                organization_id="org-1",
-                cluster_id=cluster_id,
-                executor_id=executor_id,
-                started_at=datetime(2026, 8, 5, tzinfo=UTC),
-                capabilities=("resource_change",),
-            ),
-            bearer_token=token,
-            transport=transport,
+    handler_a = _RecordingRequestHandler("cluster-a")
+    handler_b = _RecordingRequestHandler("cluster-b")
+    server, server_task, control_plane_url = await _start_control_plane(gateway)
+    client_tasks = (
+        asyncio.create_task(
+            OutboundExecutorClient(
+                identity=ExecutorIdentity("org-1", "cluster-a", "executor-cluster-a"),
+                handler=handler_a,
+                heartbeat_interval_seconds=60,
+            ).run_forever(control_plane_url, "token-a"),
+            name="alert-executor-cluster-a",
+        ),
+        asyncio.create_task(
+            OutboundExecutorClient(
+                identity=ExecutorIdentity("org-1", "cluster-b", "executor-cluster-b"),
+                handler=handler_b,
+                heartbeat_interval_seconds=60,
+            ).run_forever(control_plane_url, "token-b"),
+            name="alert-executor-cluster-b",
+        ),
+    )
+    services: ChatRouteServices | None = None
+    try:
+        await _wait_until(
+            lambda: gateway.connection_health("cluster-a").connected
+            and gateway.connection_health("cluster-b").connected
         )
 
-    registry = ToolRegistry()
+        registry = ToolRegistry()
 
-    async def dispatch_change(_: ResourceChangeInput, call: ToolCall) -> ToolResult:
-        assert call.scope.cluster is not None
-        return await gateway.execute(call.scope.cluster, call)
+        async def dispatch_change(_: BaseModel, call: ToolCall) -> ToolResult:
+            assert call.scope.cluster is not None
+            return await gateway.execute(call.scope.cluster, call)
 
-    def assessed_low_impact(
-        _: ToolSpec, __: ToolCall, ___: dict[str, object]
-    ) -> ImpactAssessment:
-        return ImpactAssessment(risk=RiskLevel.LOW, target_count=1)
+        def assessed_low_impact(
+            _: ToolSpec, __: ToolCall, ___: Mapping[str, object]
+        ) -> ImpactAssessment:
+            return ImpactAssessment(risk=RiskLevel.LOW, target_count=1)
 
-    registry.register(
-        ToolSpec(
-            name="resource_change",
-            input_model=ResourceChangeInput,
-            capability="change",
-            default_risk=RiskLevel.LOW,
-            reversible=True,
-            supports_dry_run=True,
-        ),
-        contextual_implementation=dispatch_change,
-        impact_analyzer=assessed_low_impact,
-    )
-    tool_gateway = ToolGateway(registry, DefaultPolicyEngine(), _Audit())
-    model = _Model(
-        responses=[
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "resource_change",
-                        "args": {
-                            "phase": "apply",
-                            "operation": "scale",
-                            "kind": "Deployment",
-                            "namespace": "payments",
-                            "name": "payments",
-                            "replicas": 1,
-                            "idempotency_key": "alert-scale-cluster-a",
-                        },
-                        "id": "scale-cluster-a",
-                        "type": "tool_call",
-                    }
-                ],
+        registry.register(
+            ToolSpec(
+                name="resource_change",
+                input_model=ResourceChangeInput,
+                capability="change",
+                default_risk=RiskLevel.LOW,
+                reversible=True,
+                supports_dry_run=True,
             ),
-            AIMessage(content="workload recovered"),
-        ]
-    )
-    runtime = DeepAgentRuntime(
-        model_gateway=_ModelGateway(model),
-        skill_registry=SkillRegistry(tmp_path),
-        tool_provider=lambda context: build_tool_adapters(
-            tool_gateway,
-            registry.specs(),
-            ToolAdapterContext(
-                actor=context.actor,
-                scope=context.target_scopes[0],
-                source="automation",
-            ),
-        ),
-        checkpointer=None,
-    )
-    conversation = ConversationRecord.new(
-        organization_id="org-1",
-        title="alert",
-        context={
-            "scope": {
-                "environment": "staging",
-                "cluster_ids": ("cluster-a",),
-                "namespaces": ("payments",),
-            }
-        },
-    )
-    run = AgentRunRecord.new(conversation_id=conversation.id, input_text="Recover WorkloadUnavailable")
-    sessions = _Sessions(_Repositories(run, conversation))
-    services = ChatRouteServices(
-        sessions=sessions,  # type: ignore[arg-type]
-        runtime=runtime,
-        agent_profile="default",
-        model_profile="test-model",
-    )
+            contextual_implementation=dispatch_change,
+            impact_analyzer=assessed_low_impact,
+        )
+        tool_gateway = ToolGateway(registry, DefaultPolicyEngine(), _Audit())
+        model = _Model(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "resource_change",
+                            "args": {
+                                "phase": "apply",
+                                "operation": "scale",
+                                "kind": "Deployment",
+                                "namespace": "payments",
+                                "name": "payments",
+                                "replicas": 1,
+                                "idempotency_key": "alert-scale-cluster-a",
+                            },
+                            "id": "scale-cluster-a",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+                AIMessage(content="workload recovered"),
+            ]
+        )
+        def alert_tool_provider(context: RunContext) -> list[BaseTool]:
+            assert context.actor is not None
+            assert context.target_scopes
+            return build_tool_adapters(
+                tool_gateway,
+                registry.specs(),
+                ToolAdapterContext(
+                    actor=context.actor,
+                    scope=context.target_scopes[0],
+                    source="automation",
+                ),
+            )
 
-    await services.start_alert_run(run.id)
-    task = services.active_tasks[run.id]
-    await asyncio.wait_for(asyncio.shield(task), timeout=5)
+        runtime = DeepAgentRuntime(
+            model_gateway=_ModelGateway(model),
+            skill_registry=SkillRegistry(tmp_path),
+            tool_provider=alert_tool_provider,
+            checkpointer=None,
+        )
+        conversation = ConversationRecord.new(
+            organization_id="org-1",
+            title="alert",
+            context={
+                "scope": {
+                    "environment": "staging",
+                    "cluster_ids": ("cluster-a",),
+                    "namespaces": ("payments",),
+                }
+            },
+        )
+        run = AgentRunRecord.new(
+            conversation_id=conversation.id, input_text="Recover WorkloadUnavailable"
+        )
+        sessions = _Sessions(_Repositories(run, conversation))
+        services = ChatRouteServices(
+            sessions=sessions,  # type: ignore[arg-type]
+            runtime=runtime,
+            agent_profile="default",
+            model_profile="test-model",
+        )
 
-    assert services.active_tasks == {}
-    assert gateway.connection_health("cluster-a").connected is True
-    assert gateway.connection_health("cluster-b").connected is True
-    assert executor_a.mutations == 1
-    assert executor_b.mutations == 0
-    assert model.calls == 2
+        await services.start_alert_run(run.id)
+        await asyncio.wait_for(asyncio.shield(services.active_tasks[run.id]), timeout=5)
+
+        assert services.active_tasks == {}
+        assert gateway.connection_health("cluster-a").connected is True
+        assert gateway.connection_health("cluster-b").connected is True
+        assert handler_a.resource_changes == [("cluster-a", "scale-cluster-a")]
+        assert handler_b.resource_changes == []
+        assert all(cluster_id == "cluster-a" for cluster_id, _ in handler_a.resource_changes)
+        assert all(cluster_id == "cluster-b" for cluster_id, _ in handler_b.resource_changes)
+        assert model.calls == 2
+    finally:
+        if services is not None:
+            await services.shutdown()
+        await _stop_clients(client_tasks)
+        await _wait_until(
+            lambda: not gateway.connection_health("cluster-a").connected
+            and not gateway.connection_health("cluster-b").connected
+        )
+        await _stop_control_plane(server, server_task)

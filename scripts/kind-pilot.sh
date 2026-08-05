@@ -139,20 +139,24 @@ create() {
 
 test_pilot() {
   require_command kubectl
+  require_command uv
   [[ -f "$STATE_FILE" ]] || {
     echo "pilot is not created" >&2
     exit 1
   }
 
-  local index cluster cluster_id context configured_id replicas
+  local index cluster cluster_id context configured_cluster_id configured_executor_id replicas
   for index in "${!CLUSTERS[@]}"; do
     cluster=${CLUSTERS[$index]}
     cluster_id=${CLUSTER_IDS[$index]}
     context=$(context_for "$cluster")
-    configured_id=$(kubectl --context "$context" -n tianji-system get deployment \
+    configured_cluster_id=$(kubectl --context "$context" -n tianji-system get deployment \
       tianji-executor -o jsonpath='{.spec.template.spec.containers[0].env[0].value}')
-    [[ "$configured_id" == "$cluster_id" ]] || {
-      echo "Executor identity mismatch in $cluster" >&2
+    configured_executor_id=$(kubectl --context "$context" -n tianji-system get deployment \
+      tianji-executor -o jsonpath='{.spec.template.spec.containers[0].env[1].value}')
+    [[ "$configured_cluster_id" == "$cluster_id" \
+      && "$configured_executor_id" == "executor-$cluster_id" ]] || {
+      echo "Executor identity mismatch in $cluster; expected $cluster_id/executor-$cluster_id" >&2
       exit 1
     }
     replicas=$(kubectl --context "$context" -n payments get deployment payments \
@@ -163,35 +167,23 @@ test_pilot() {
     }
   done
 
-  local recovery_report cluster_a_after cluster_b_after
-  recovery_report=$(kubectl --context "$(context_for "${CLUSTERS[0]}")" \
-    -n tianji-system exec deployment/tianji-executor -- \
-    python -m tianji_ops_agent.executor.pilot_recovery \
-    --cluster-id cluster-a --namespace payments --deployment payments)
-  [[ "$recovery_report" == *'"cluster_id":"cluster-a"'* \
-    && "$recovery_report" == *'"outcome":"verified"'* \
-    && "$recovery_report" == *'"ready_replicas":1'* \
-    && "$recovery_report" == *'"evidence_source":"resource_query"'* ]] || {
-    echo "in-cluster recovery did not return independent verification evidence" >&2
-    exit 1
-  }
+  cd "$ROOT_DIR"
+  uv run python -m tianji_ops_agent.pilot.acceptance
+
+  local cluster_a_after cluster_b_after
   cluster_a_after=$(kubectl --context "$(context_for "${CLUSTERS[0]}")" \
     -n payments get deployment payments -o jsonpath='{.spec.replicas}')
   cluster_b_after=$(kubectl --context "$(context_for "${CLUSTERS[1]}")" \
     -n payments get deployment payments -o jsonpath='{.spec.replicas}')
   [[ "$cluster_a_after" == "1" ]] || {
-    echo "cluster-a recovery mutation was not observed independently" >&2
+    echo "cluster-a control-plane mutation was not observed independently" >&2
     exit 1
   }
   [[ "$cluster_b_after" == "0" ]] || {
     echo "cluster-b changed during a cluster-a recovery" >&2
     exit 1
   }
-  echo "Real cluster recovery verified: cluster-a ready=1, cluster-b ready=0."
-
-  cd "$ROOT_DIR"
-  uv run pytest tests/integration/test_pilot_flow.py -v
-  echo "Deterministic governed-flow harness passed through ToolGateway and the run reducer."
+  echo "Live control-plane acceptance verified: cluster-a replicas=1, cluster-b replicas=0."
 }
 
 destroy() {

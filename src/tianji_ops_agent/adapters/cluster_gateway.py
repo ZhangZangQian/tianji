@@ -54,12 +54,12 @@ class ClusterTokenBinding(SnapshotModel):
         organization_id: str,
         cluster_id: str,
         token: str,
-        executor_id: str | None = None,
+        executor_id: str,
     ) -> ClusterTokenBinding:
         return cls(
             organization_id=organization_id,
             cluster_id=cluster_id,
-            executor_id=executor_id or "executor-1",
+            executor_id=executor_id,
             token_sha256=_hash_token(token),
         )
 

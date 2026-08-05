@@ -213,7 +213,9 @@ async def test_gateway_preview_then_apply_uses_phase_aware_idempotency_and_repla
     )
     transport = HandlerTransport(handler)
     gateway = ClusterGateway(
-        token_bindings=(ClusterTokenBinding.from_token("org-1", "cluster-a", "token-a"),),
+        token_bindings=(
+            ClusterTokenBinding.from_token("org-1", "cluster-a", "token-a", "executor-1"),
+        ),
         clock=lambda: now,
     )
     gateway.connect(

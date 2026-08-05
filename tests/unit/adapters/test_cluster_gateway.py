@@ -135,7 +135,9 @@ def _gateway(
     max_future_heartbeat_skew: timedelta = timedelta(seconds=30),
 ) -> ClusterGateway:
     return ClusterGateway(
-        token_bindings=(ClusterTokenBinding.from_token("org-1", "cluster-a", "token-a"),),
+        token_bindings=(
+            ClusterTokenBinding.from_token("org-1", "cluster-a", "token-a", "executor-1"),
+        ),
         clock=clock,
         request_timeout=request_timeout,
         read_only_tools=read_only_tools,
@@ -143,6 +145,12 @@ def _gateway(
         max_replay_entries=max_replay_entries,
         max_future_heartbeat_skew=max_future_heartbeat_skew,
     )
+
+
+def test_token_binding_requires_an_explicit_executor_identity() -> None:
+    """Would fail if production token bindings could silently fall back to a shared identity."""
+    with pytest.raises(TypeError):
+        ClusterTokenBinding.from_token("org-1", "cluster-a", "token-a")
 
 
 def test_connection_authenticates_token_binding_to_claimed_org_and_cluster() -> None:
@@ -206,7 +214,7 @@ def test_rotating_token_bindings_invalidates_old_connection_and_accepts_new_toke
     gateway.connect(_hello(), bearer_token="token-a", transport=RecordingTransport())
 
     gateway.replace_token_bindings(
-        (ClusterTokenBinding.from_token("org-1", "cluster-a", "token-b"),)
+        (ClusterTokenBinding.from_token("org-1", "cluster-a", "token-b", "executor-1"),)
     )
 
     assert gateway.connection_health("cluster-a").connected is False

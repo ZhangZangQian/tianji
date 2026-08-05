@@ -12,7 +12,7 @@ class ExecutorTokenBindingSettings(BaseModel):
 
     organization_id: str = Field(min_length=1, max_length=128)
     cluster_id: str = Field(min_length=1, max_length=128)
-    executor_id: str | None = Field(default=None, min_length=1, max_length=128)
+    executor_id: str = Field(min_length=1, max_length=128)
     token: SecretStr
 
 

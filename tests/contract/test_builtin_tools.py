@@ -367,7 +367,9 @@ async def test_real_cluster_gateway_round_trips_canonical_shell_argv_to_executor
     )
     transport = HandlerTransport(handler)
     cluster_gateway = ClusterGateway(
-        token_bindings=(ClusterTokenBinding.from_token("org-1", "cluster-a", "token-a"),),
+        token_bindings=(
+            ClusterTokenBinding.from_token("org-1", "cluster-a", "token-a", "executor-1"),
+        ),
         clock=lambda: now,
     )
     cluster_gateway.connect(

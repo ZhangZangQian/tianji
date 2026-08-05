@@ -203,7 +203,7 @@ class OutboundExecutorClient:
         ):
             try:
                 await self.run_connection(cast(ExecutorWireConnection, connection))
-            except (ConnectionClosed, ValueError, TypeError, json.JSONDecodeError):
+            except ConnectionClosed:
                 continue
 
     async def _heartbeat_loop(self, connection: ExecutorWireConnection, generation: object) -> None:
