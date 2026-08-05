@@ -7,7 +7,7 @@ export function RouteErrorPage() {
   const error = useRouteError()
   let status: '403' | '404' | '500' = '500'
   let title = t('errors.routeUnavailable')
-  let detail = 'The route could not be loaded. Try returning to the workspace.'
+  let detail = t('errors.routeLoadFailed')
   if (isRouteErrorResponse(error)) {
     if (error.status === 403) {
       status = '403'

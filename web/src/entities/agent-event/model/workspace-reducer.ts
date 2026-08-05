@@ -1,3 +1,5 @@
+import i18n from '@/shared/i18n'
+
 import type {
   AgentEventPayload,
   WorkspaceActivity,
@@ -90,7 +92,12 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       return { ...state, status: 'failed', error: null, connection: action.status }
     }
     if (action.status === 'error') {
-      return { ...state, status: 'failed', error: 'Run stream failed', connection: action.status }
+      return {
+        ...state,
+        status: 'failed',
+        error: i18n.t('workspace.runStreamFailed'),
+        connection: action.status,
+      }
     }
     return { ...state, connection: action.status }
   }
@@ -146,7 +153,7 @@ function applyAgentEvent(
   }
   if (event.type === 'run_cancelled') return { ...next, status: 'cancelled' }
   if (event.type === 'run_failed') {
-    return { ...next, status: 'failed', error: safeString(event.error) ?? 'Run failed' }
+    return { ...next, status: 'failed', error: safeString(event.error) ?? i18n.t('workspace.runFailed') }
   }
   if (event.type === 'run_finished') {
     const budget = isRecord(event.consumed_budget) ? event.consumed_budget : null
@@ -164,7 +171,7 @@ function readToolCall(event: AgentEventPayload, status: WorkspaceToolCall['statu
   if (typeof event.call_id !== 'string') return null
   return {
     callId: event.call_id,
-    toolName: typeof event.tool_name === 'string' ? event.tool_name : 'Tool call',
+    toolName: typeof event.tool_name === 'string' ? event.tool_name : i18n.t('workspace.toolCall'),
     status,
     arguments: event.arguments,
     result: event.result,
@@ -183,7 +190,7 @@ function readOperation(value: unknown): WorkspaceOperation | null {
   if (!isRecord(value) || typeof value.id !== 'string' || typeof value.status !== 'string') return null
   return {
     id: value.id,
-    tool_name: typeof value.tool_name === 'string' ? value.tool_name : 'Operation',
+    tool_name: typeof value.tool_name === 'string' ? value.tool_name : i18n.t('workspace.operation'),
     status: value.status,
     outcome: typeof value.outcome === 'string' || value.outcome === null ? value.outcome : null,
   }

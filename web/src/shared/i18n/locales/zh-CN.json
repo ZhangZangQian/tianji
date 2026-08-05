@@ -17,6 +17,7 @@
   "common.returnToWorkspace": "返回工作台",
   "common.milestoneLater": "此能力将在后续里程碑中提供。",
   "errors.routeUnavailable": "工作台路由不可用",
+  "errors.routeLoadFailed": "路由无法加载，请返回工作台重试。",
   "errors.accessDenied": "访问被拒绝",
   "errors.pageNotFound": "页面不存在",
   "errors.serviceUnavailable": "服务不可用",

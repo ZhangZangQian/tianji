@@ -17,6 +17,7 @@
   "common.returnToWorkspace": "Return to workspace",
   "common.milestoneLater": "This capability is available in a later milestone.",
   "errors.routeUnavailable": "Workbench route unavailable",
+  "errors.routeLoadFailed": "The route could not be loaded. Try returning to the workspace.",
   "errors.accessDenied": "Access denied",
   "errors.pageNotFound": "Page not found",
   "errors.serviceUnavailable": "Service unavailable",
