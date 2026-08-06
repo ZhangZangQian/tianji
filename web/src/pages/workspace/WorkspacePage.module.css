@@ -31,7 +31,7 @@
 }
 
 .workspace__tokenInput {
-  flex: var(--tianji-flex-grow) var(--tianji-flex-shrink-enabled) var(--tianji-control-input-min-width);
+  flex: var(--tianji-flex-grow) var(--tianji-flex-shrink) var(--tianji-control-input-min-width);
   max-width: var(--tianji-control-input-max-width);
   height: var(--tianji-control-height);
   padding: var(--tianji-control-input-padding-block) var(--tianji-control-input-padding-inline);
@@ -41,10 +41,8 @@
   background: var(--tianji-bg-surface);
   border: var(--tianji-border-width) var(--tianji-border-style-solid) var(--tianji-border-default);
   border-radius: var(--tianji-radius-md);
-  outline: none;
 }
 
 .workspace__tokenInput:focus {
   border-color: var(--tianji-accent);
-  box-shadow: var(--tianji-shadow-focus);
 }

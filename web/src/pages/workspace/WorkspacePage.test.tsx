@@ -48,9 +48,10 @@ describe('WorkspacePage', () => {
     expect(screen.getByText('No active Run')).toBeInTheDocument()
   })
 
-  it('places the workspace title in the shared page-header landmark', () => {
+  it('exposes the workspace as a named region with a shared page header', () => {
     renderWorkspace()
 
+    expect(screen.getByRole('region', { name: 'Agent workspace' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Agent workspace' }).closest('header')).toBeInTheDocument()
   })
 

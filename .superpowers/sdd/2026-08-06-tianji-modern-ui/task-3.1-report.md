@@ -40,3 +40,23 @@ CSS-module two-column workspace layout.
 ## Commit
 
 `feat(workspace): adopt PageHeader and grid layout`
+
+## Review Follow-up (Round 1/5)
+
+- Replaced the dangling `aria-labelledby` reference with a localized section
+  name, and extended the workspace behavior test to verify the named region.
+- Removed the non-standard fourth `shadowTokens.focus` tier and its CSS
+  variable. The token field retains its accent border on focus and the browser
+  default outline for visible keyboard focus.
+- Removed the single-use flex-shrink bridge and used the existing structural
+  `--tianji-flex-shrink` token.
+- Added CSS-variable assertions for all retained compact-control dimensions,
+  including block and inline padding.
+
+### Verification
+
+- `npm test -- --run src/pages/workspace/WorkspacePage.test.tsx src/app/theme/theme.test.ts src/app/theme/tokens.test.ts`: 30 tests passed.
+- `npm run typecheck`: passed.
+- `npm run lint`: passed.
+- `npm test -- --run`: 31 files, 158 tests passed.
+- `git diff --check`: passed.

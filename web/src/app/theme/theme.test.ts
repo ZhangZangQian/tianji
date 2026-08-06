@@ -49,7 +49,8 @@ describe('workbench theme', () => {
     expect(style.getPropertyValue('--tianji-control-height')).toBe('32px')
     expect(style.getPropertyValue('--tianji-control-input-min-width')).toBe('260px')
     expect(style.getPropertyValue('--tianji-control-input-max-width')).toBe('420px')
-    expect(style.getPropertyValue('--tianji-shadow-focus')).toBe(shadowTokens.focus)
+    expect(style.getPropertyValue('--tianji-control-input-padding-block')).toBe('4px')
+    expect(style.getPropertyValue('--tianji-control-input-padding-inline')).toBe('12px')
   })
 
   it('mirrors PageHeader typography and structural values onto root CSS custom properties', () => {

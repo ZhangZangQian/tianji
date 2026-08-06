@@ -118,7 +118,7 @@ export function WorkspacePage() {
   }
 
   return (
-    <section aria-labelledby="workspace-title" className={styles.workspace}>
+    <section aria-label={t('workspace.agentWorkspace')} className={styles.workspace}>
       <PageHeader title={t('workspace.agentWorkspace')} subtitle={t('workspace.subtitle')} />
       <ConnectionBanner status={state.status} error={state.error} connection={state.connection} />
       <div className={styles.workspace__layout}>

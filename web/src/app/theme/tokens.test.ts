@@ -36,8 +36,8 @@ describe('Tianji Modern tokens', () => {
     expect(Object.values(radiusTokens).sort((a, b) => a - b)).toEqual([4, 6, 8, 12, 9999])
   })
 
-  it('exposes elevation tiers and a reusable focus ring', () => {
-    expect(Object.keys(shadowTokens).sort()).toEqual(['focus', 'overlay', 'raised', 'rest'])
+  it('exposes exactly three shadow tiers', () => {
+    expect(Object.keys(shadowTokens).sort()).toEqual(['overlay', 'raised', 'rest'])
   })
 
   it('defines compact text-entry metrics on the spacing scale', () => {
