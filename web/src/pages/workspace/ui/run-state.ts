@@ -1,6 +1,7 @@
 import type { TFunction } from 'i18next'
 
 import type { WorkspaceStatus } from '@/entities/agent-event/model/types'
+import type { StatusKind } from '@/shared/ui/StatusBadge'
 
 /**
  * A run's lifecycle as a phase strip, newest phase last. `extra` lets a phase
@@ -57,14 +58,12 @@ export function phaseStateFor(
   return { states, done: true }
 }
 
-/** Ant status-pill variants are driven by these "tone" buckets. */
-export type RunTone = 'idle' | 'waiting' | 'running' | 'ok'
-
-export function toneForStatus(status: WorkspaceStatus): RunTone {
-  if (status === 'waiting-approval') return 'waiting'
-  if (status === 'completed' || status === 'failed' || status === 'cancelled') return 'ok'
+/** StatusBadge variants are driven by these presentation-tone buckets. */
+export function toneForStatus(status: WorkspaceStatus): StatusKind {
+  if (status === 'waiting-approval') return 'warning'
+  if (status === 'completed' || status === 'failed' || status === 'cancelled') return 'success'
   if (status === 'streaming' || status === 'cancellation-requested') return 'running'
-  return 'idle'
+  return 'neutral'
 }
 
 export function formatStatus(status: WorkspaceStatus, t: TFunction): string {
