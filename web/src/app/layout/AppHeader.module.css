@@ -1,11 +1,12 @@
 .appHeader {
-  height: 100%;
+  height: var(--tianji-full-height);
 }
 
 .appHeader__brand {
   font-family: var(--tianji-font-sans);
   font-size: var(--tianji-text-md);
   font-weight: var(--tianji-font-weight-medium);
+  letter-spacing: var(--tianji-letter-spacing-normal);
   color: var(--tianji-text-strong);
 }
 

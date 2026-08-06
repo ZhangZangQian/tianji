@@ -57,6 +57,7 @@ export const typographyTokens = {
   text2xl: 24,
   text3xl: 30,
   text4xl: 36,
+  letterSpacingNormal: 0,
   weightRegular: 400,
   weightMedium: 500,
   weightSemibold: 600,
@@ -101,6 +102,7 @@ export const layoutTokens = {
   edgeOffset: 0,
   borderWidth: 1,
   topbarZIndex: 30,
+  fullHeight: '100%',
 } as const
 
 /** Status → semantic color mapping for Run/Incident/Approval badges. */

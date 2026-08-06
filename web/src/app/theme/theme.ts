@@ -53,6 +53,7 @@ export function applyWorkbenchCssVars(): void {
     '--tianji-text-sm': `${typographyTokens.textSm}px`,
     '--tianji-text-md': `${typographyTokens.textMd}px`,
     '--tianji-font-weight-medium': String(typographyTokens.weightMedium),
+    '--tianji-letter-spacing-normal': `${typographyTokens.letterSpacingNormal}px`,
     '--tianji-radius-sm': `${radiusTokens.sm}px`,
     '--tianji-radius-md': `${radiusTokens.md}px`,
     '--tianji-radius-lg': `${radiusTokens.lg}px`,
@@ -77,6 +78,7 @@ export function applyWorkbenchCssVars(): void {
     '--tianji-edge-offset': `${layoutTokens.edgeOffset}px`,
     '--tianji-border-width': `${layoutTokens.borderWidth}px`,
     '--tianji-topbar-z-index': String(layoutTokens.topbarZIndex),
+    '--tianji-full-height': layoutTokens.fullHeight,
     // Temporary aliases for existing custom CSS and inline styles.
     '--tianji-ink': colorTokens.gray[9],
     '--tianji-ink-2': colorTokens.gray[8],

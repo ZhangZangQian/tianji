@@ -37,6 +37,8 @@ describe('workbench theme', () => {
     expect(style.getPropertyValue('--tianji-edge-offset')).toBe('0px')
     expect(style.getPropertyValue('--tianji-border-width')).toBe('1px')
     expect(style.getPropertyValue('--tianji-topbar-z-index')).toBe('30')
+    expect(style.getPropertyValue('--tianji-full-height')).toBe('100%')
+    expect(style.getPropertyValue('--tianji-letter-spacing-normal')).toBe('0px')
   })
 
   it('preserves legacy CSS variables while shipped styles migrate', () => {
