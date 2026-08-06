@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
-import { Card, List, Result, Space, Typography } from 'antd'
+import { Card, List, Result, Space } from 'antd'
 import { useTranslation } from 'react-i18next'
 
 import { useAuthStore } from '@/features/auth-session/model/auth-store'
 import { ExecutorConnections } from '@/features/executor-administration/ui/ExecutorConnections'
 import { SkillAdministration } from '@/features/skill-administration/ui/SkillAdministration'
 import { apiRequest } from '@/shared/api/api-client'
+import { PageHeader } from '@/shared/ui/PageHeader'
 
 type ClusterCatalogEntry = { id: string; name: string; external_id?: string; environment_id?: string | null }
 type ModelCatalogEntry = { id: string; provider: string; model: string }
@@ -27,17 +28,14 @@ export function AdminPage() {
     return (
       <Result
         status="403"
-        title={<Typography.Title level={2}>{t('admin.accessRequired')}</Typography.Title>}
+        title={t('admin.accessRequired')}
         subTitle={t('admin.accessRequiredHint')}
       />
     )
   }
   return (
     <section aria-labelledby="admin-title">
-      <Typography.Title id="admin-title" level={2}>
-        {t('admin.title')}
-      </Typography.Title>
-      <Typography.Paragraph>{t('admin.description')}</Typography.Paragraph>
+      <PageHeader title={t('admin.title')} subtitle={t('admin.description')} />
       <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
         <CatalogCard
           title={t('admin.clusters')}

@@ -50,6 +50,7 @@ describe('AdminPage', () => {
       </AppProviders>,
     )
 
+    expect(screen.getByRole('heading', { level: 1, name: 'Administration' })).toBeInTheDocument()
     expect(await screen.findByText('Payments')).toBeInTheDocument()
     expect(screen.getByText('openai · gpt-5')).toBeInTheDocument()
     expect(screen.getByText('payments-prod')).toBeInTheDocument()

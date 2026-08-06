@@ -52,9 +52,7 @@ describe('workbench routes', () => {
   it('guards the administrator catalog shell with an authenticated session', async () => {
     renderRoute('/admin')
 
-    expect(
-      await screen.findByRole('heading', { name: /administrator access required/i }),
-    ).toBeInTheDocument()
+    expect(await screen.findByText(/administrator access required/i)).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: /cluster catalog/i })).not.toBeInTheDocument()
   })
 
