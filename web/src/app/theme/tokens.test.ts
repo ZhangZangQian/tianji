@@ -7,6 +7,7 @@ import {
   semanticTokens,
   shadowTokens,
   spacingTokens,
+  statusBadgeTokens,
   typographyTokens,
 } from './tokens'
 
@@ -54,6 +55,17 @@ describe('Tianji Modern tokens', () => {
     expect(layoutTokens.contentMaxWidth).toBe(1200)
     expect(layoutTokens.contentPadding).toBe(32)
     expect(layoutTokens.contextRailWidth).toBe(280)
+  })
+
+  it('defines compact metrics for inline status badges', () => {
+    expect(statusBadgeTokens).toMatchObject({
+      display: 'inline-flex',
+      gap: 6,
+      paddingBlock: 2,
+      paddingInline: spacingTokens.space2,
+      lineHeight: 18,
+      whiteSpace: 'nowrap',
+    })
   })
 
   it('preserves legacy navigation dimensions in the compatibility alias', () => {

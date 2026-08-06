@@ -1,0 +1,41 @@
+.statusBadge {
+  display: var(--tianji-status-badge-display);
+  align-items: var(--tianji-align-center);
+  gap: var(--tianji-status-badge-gap);
+  padding: var(--tianji-status-badge-padding-block) var(--tianji-status-badge-padding-inline);
+  border-radius: var(--tianji-radius-sm);
+  font-size: var(--tianji-status-badge-font-size);
+  font-weight: var(--tianji-font-weight-medium);
+  line-height: var(--tianji-status-badge-line-height);
+  white-space: var(--tianji-status-badge-white-space);
+}
+
+.statusBadge--success {
+  background: var(--tianji-success-bg);
+  color: var(--tianji-success);
+}
+
+.statusBadge--warning {
+  background: var(--tianji-warning-bg);
+  color: var(--tianji-warning);
+}
+
+.statusBadge--error {
+  background: var(--tianji-error-bg);
+  color: var(--tianji-error);
+}
+
+.statusBadge--info {
+  background: var(--tianji-info-bg);
+  color: var(--tianji-info);
+}
+
+.statusBadge--neutral {
+  background: var(--tianji-bg-hover);
+  color: var(--tianji-text-muted);
+}
+
+.statusBadge--running {
+  background: var(--tianji-accent-bg);
+  color: var(--tianji-accent-active);
+}

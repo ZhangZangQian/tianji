@@ -7,6 +7,7 @@ import {
   radiusTokens,
   shadowTokens,
   spacingTokens,
+  statusBadgeTokens,
   typographyTokens,
 } from './tokens'
 import { applyWorkbenchCssVars, createWorkbenchTheme } from './theme'
@@ -63,6 +64,29 @@ describe('workbench theme', () => {
     expect(style.getPropertyValue('--tianji-justify-between')).toBe(layoutTokens.justifyBetween)
     expect(style.getPropertyValue('--tianji-flex-grow')).toBe(String(layoutTokens.flexGrow))
     expect(style.getPropertyValue('--tianji-flex-shrink')).toBe(String(layoutTokens.flexShrink))
+  })
+
+  it('mirrors StatusBadge layout and typography values onto root CSS custom properties', () => {
+    applyWorkbenchCssVars()
+
+    const { style } = document.documentElement
+    expect(style.getPropertyValue('--tianji-status-badge-display')).toBe(statusBadgeTokens.display)
+    expect(style.getPropertyValue('--tianji-status-badge-gap')).toBe(`${statusBadgeTokens.gap}px`)
+    expect(style.getPropertyValue('--tianji-status-badge-padding-block')).toBe(
+      `${statusBadgeTokens.paddingBlock}px`,
+    )
+    expect(style.getPropertyValue('--tianji-status-badge-padding-inline')).toBe(
+      `${statusBadgeTokens.paddingInline}px`,
+    )
+    expect(style.getPropertyValue('--tianji-status-badge-font-size')).toBe(
+      `${typographyTokens.textXs}px`,
+    )
+    expect(style.getPropertyValue('--tianji-status-badge-line-height')).toBe(
+      `${statusBadgeTokens.lineHeight}px`,
+    )
+    expect(style.getPropertyValue('--tianji-status-badge-white-space')).toBe(
+      statusBadgeTokens.whiteSpace,
+    )
   })
 
   it('preserves legacy CSS variables while shipped styles migrate', () => {

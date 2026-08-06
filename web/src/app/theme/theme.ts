@@ -6,6 +6,7 @@ import {
   radiusTokens,
   shadowTokens,
   spacingTokens,
+  statusBadgeTokens,
   typographyTokens,
 } from './tokens'
 
@@ -90,6 +91,13 @@ export function applyWorkbenchCssVars(): void {
     '--tianji-justify-between': layoutTokens.justifyBetween,
     '--tianji-flex-grow': String(layoutTokens.flexGrow),
     '--tianji-flex-shrink': String(layoutTokens.flexShrink),
+    '--tianji-status-badge-display': statusBadgeTokens.display,
+    '--tianji-status-badge-gap': `${statusBadgeTokens.gap}px`,
+    '--tianji-status-badge-padding-block': `${statusBadgeTokens.paddingBlock}px`,
+    '--tianji-status-badge-padding-inline': `${statusBadgeTokens.paddingInline}px`,
+    '--tianji-status-badge-font-size': `${typographyTokens.textXs}px`,
+    '--tianji-status-badge-line-height': `${statusBadgeTokens.lineHeight}px`,
+    '--tianji-status-badge-white-space': statusBadgeTokens.whiteSpace,
     // Temporary aliases for existing custom CSS and inline styles.
     '--tianji-ink': colorTokens.gray[9],
     '--tianji-ink-2': colorTokens.gray[8],

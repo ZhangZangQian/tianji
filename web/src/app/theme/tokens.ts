@@ -114,6 +114,16 @@ export const layoutTokens = {
   flexShrink: 0,
 } as const
 
+/** Component-level measurements for compact inline status labels. */
+export const statusBadgeTokens = {
+  display: 'inline-flex',
+  gap: 6,
+  paddingBlock: 2,
+  paddingInline: spacingTokens.space2,
+  lineHeight: 18,
+  whiteSpace: 'nowrap',
+} as const
+
 /** Status → semantic color mapping for Run/Incident/Approval badges. */
 export const operationalStatusColors = {
   queued: colorTokens.info,
