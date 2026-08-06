@@ -2,9 +2,10 @@ import { Layout } from 'antd'
 import { useEffect, useState, type ReactNode } from 'react'
 import { Outlet } from 'react-router'
 
-import { semanticTokens } from '@/app/theme/tokens'
+import { layoutTokens } from '@/app/theme/tokens'
 
 import { AppHeader } from './AppHeader'
+import styles from './AppShell.module.css'
 import { PrimaryNavigation } from './PrimaryNavigation'
 
 export function AppShell({ content }: { content?: ReactNode }) {
@@ -19,35 +20,28 @@ export function AppShell({ content }: { content?: ReactNode }) {
   }, [])
 
   return (
-    <Layout style={{ minHeight: '100vh' }}>
+    <Layout className={styles.appShell}>
       <Layout.Sider
         theme="light"
-        width={semanticTokens.layout.navigationWidth}
-        collapsedWidth={semanticTokens.layout.navigationCollapsedWidth}
+        width={layoutTokens.navWidth}
+        collapsedWidth={layoutTokens.navCollapsedWidth}
         collapsed={isCollapsed}
         breakpoint="lg"
         trigger={null}
         onBreakpoint={setBreakpointCollapsed}
-        style={{ position: 'sticky', top: 0, height: '100vh', borderRight: `1px solid var(--tianji-sd-line)` }}
+        className={styles.appShell__sider}
       >
-        <PrimaryNavigation collapsed={isCollapsed} onToggle={() => setCollapsed((value) => !value)} />
+        <PrimaryNavigation
+          collapsed={isCollapsed}
+          onToggle={() => setCollapsed((value) => !value)}
+        />
       </Layout.Sider>
       <Layout>
-        <Layout.Header
-          style={{
-            position: 'sticky',
-            top: 0,
-            zIndex: 30,
-            height: 56,
-            lineHeight: '56px',
-            padding: 0,
-            borderBottom: `1px solid var(--tianji-hair)`,
-          }}
-        >
+        <Layout.Header className={styles.appShell__topbar}>
           <AppHeader />
         </Layout.Header>
-        <Layout.Content role="main" style={{ padding: 0, minWidth: 0 }}>
-          {content ?? <Outlet />}
+        <Layout.Content role="main" className={styles.appShell__content}>
+          <div className={styles.appShell__contentInner}>{content ?? <Outlet />}</div>
         </Layout.Content>
       </Layout>
     </Layout>
