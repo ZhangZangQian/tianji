@@ -156,8 +156,8 @@ export const semanticTokens = {
   },
   radius: { control: radiusTokens.md, panel: radiusTokens.lg },
   layout: {
-    navigationWidth: layoutTokens.navWidth,
-    navigationCollapsedWidth: layoutTokens.navCollapsedWidth,
+    navigationWidth: 224,
+    navigationCollapsedWidth: 80,
     contextRailWidth: layoutTokens.contextRailWidth,
   },
 } as const

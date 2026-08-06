@@ -4,6 +4,7 @@ import {
   colorTokens,
   layoutTokens,
   radiusTokens,
+  semanticTokens,
   shadowTokens,
   spacingTokens,
   typographyTokens,
@@ -53,5 +54,10 @@ describe('Tianji Modern tokens', () => {
     expect(layoutTokens.contentMaxWidth).toBe(1200)
     expect(layoutTokens.contentPadding).toBe(32)
     expect(layoutTokens.contextRailWidth).toBe(280)
+  })
+
+  it('preserves legacy navigation dimensions in the compatibility alias', () => {
+    expect(semanticTokens.layout.navigationWidth).toBe(224)
+    expect(semanticTokens.layout.navigationCollapsedWidth).toBe(80)
   })
 })
