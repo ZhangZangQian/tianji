@@ -39,7 +39,6 @@ describe('workbench theme', () => {
     expect(style.getPropertyValue('--tianji-border-width')).toBe('1px')
     expect(style.getPropertyValue('--tianji-topbar-z-index')).toBe('30')
     expect(style.getPropertyValue('--tianji-full-height')).toBe('100%')
-    expect(style.getPropertyValue('--tianji-letter-spacing-normal')).toBe('0px')
   })
 
   it('mirrors reusable control dimensions onto root CSS custom properties', () => {
@@ -127,7 +126,7 @@ describe('workbench theme', () => {
     expect(style.getPropertyValue('--tianji-metadata-label-width')).toBe(
       `${layoutTokens.metadataLabelWidth}px`,
     )
-    expect(style.getPropertyValue('--tianji-grid-auto-fill')).toBe(layoutTokens.gridAutoFill)
+    expect(style.getPropertyValue('--tianji-grid-fraction')).toBe(layoutTokens.gridFraction)
     expect(style.getPropertyValue('--tianji-word-break')).toBe(layoutTokens.wordBreak)
   })
 

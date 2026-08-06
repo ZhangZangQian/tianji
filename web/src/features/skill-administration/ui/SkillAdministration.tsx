@@ -2,6 +2,7 @@ import { App, Alert, Button, Card, Input, Space, Spin, Typography } from 'antd'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { layoutTokens } from '@/app/theme/tokens'
 import { SkillVersionTable } from '@/entities/skill/ui/SkillVersionTable'
 import type { InstalledSkillVersion } from '@/entities/skill/model/types'
 import { isSkillProfileIdentifier } from '@/entities/skill/model/profile'
@@ -134,7 +135,7 @@ function SkillAdministrationContent() {
               <Typography.Text type="secondary">{t('skills.referenceDescription')}</Typography.Text>
               <Space orientation="vertical" size="small" style={{ display: 'flex' }}>
                 {(management.data?.reference ?? []).map((reference) => (
-                  <Space key={reference.name} orientation="vertical" size={0}>
+                  <Space key={reference.name} orientation="vertical" size={layoutTokens.zero}>
                     <Typography.Text strong>{reference.name}</Typography.Text>
                     <Typography.Text>{reference.description}</Typography.Text>
                   </Space>

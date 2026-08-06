@@ -2,6 +2,7 @@ import { Button, Space, Table, Tag } from 'antd'
 import type { TableColumnsType } from 'antd'
 import { useTranslation } from 'react-i18next'
 
+import { layoutTokens } from '@/app/theme/tokens'
 import type { InstalledSkillVersion } from '@/entities/skill/model/types'
 
 export type SkillVersionTableProps = {
@@ -34,27 +35,32 @@ export function SkillVersionTable({ versions, pendingIds, onSetEnabled, onUpgrad
       title: t('skills.columnSkill'),
       dataIndex: 'name',
       key: 'name',
-      width: 150,
+      width: layoutTokens.standardColumnWidth,
       onCell: (_, index) => ({ rowSpan: skillNameRowSpan(versions, index ?? 0) }),
     },
-    { title: t('skills.columnDescription'), dataIndex: 'description', key: 'description', width: 260 },
+    {
+      title: t('skills.columnDescription'),
+      dataIndex: 'description',
+      key: 'description',
+      width: layoutTokens.wideColumnWidth,
+    },
     {
       title: t('skills.columnVersion'),
       key: 'version',
-      width: 120,
+      width: layoutTokens.narrowColumnWidth,
       render: (_, version) => <span title={version.digest}>{abbreviatedDigest(version)}</span>,
     },
     {
       title: t('skills.columnInstalled'),
       dataIndex: 'created_at',
       key: 'created_at',
-      width: 170,
+      width: layoutTokens.standardColumnWidth,
       render: (createdAt: string) => installedAt(createdAt),
     },
     {
       title: t('skills.columnStatus'),
       key: 'status',
-      width: 110,
+      width: layoutTokens.narrowColumnWidth,
       render: (_, version) => (
         <Tag color={version.enabled ? 'success' : 'default'}>{version.enabled ? t('skills.enabled') : t('skills.disabled')}</Tag>
       ),
@@ -62,7 +68,7 @@ export function SkillVersionTable({ versions, pendingIds, onSetEnabled, onUpgrad
     {
       title: t('skills.columnActions'),
       key: 'actions',
-      width: 220,
+      width: layoutTokens.wideColumnWidth,
       render: (_, version) => {
         const digest = abbreviatedDigest(version)
         const pending = pendingIds.includes(version.id)
@@ -101,7 +107,7 @@ export function SkillVersionTable({ versions, pendingIds, onSetEnabled, onUpgrad
       onRow={(version) => ({ 'aria-busy': pendingIds.includes(version.id) })}
       pagination={false}
       rowKey="id"
-      scroll={{ x: 880 }}
+      scroll={{ x: 'max-content' }}
       size="small"
     />
   )

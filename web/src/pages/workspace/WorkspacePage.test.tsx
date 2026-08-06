@@ -55,6 +55,27 @@ describe('WorkspacePage', () => {
     expect(screen.getByRole('heading', { name: 'Agent workspace' }).closest('header')).toBeInTheDocument()
   })
 
+  it('stacks the workspace columns when the shared layout breakpoint matches', () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('1279px'),
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    )
+
+    const { container } = renderWorkspace()
+    const layout = container.querySelector('[class*="workspace__layout"]')
+
+    expect(layout?.classList).toHaveLength(2)
+  })
+
   it('creates a conversation, streams a Run, and reaches completed state', async () => {
     const user = userEvent.setup()
     const fetchMock = vi.fn().mockImplementation((path: string, init?: RequestInit) => {

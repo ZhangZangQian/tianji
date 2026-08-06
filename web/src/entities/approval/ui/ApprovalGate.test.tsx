@@ -29,6 +29,12 @@ function renderGate({
 }
 
 describe('ApprovalGate', () => {
+  it('renders a pending gate with only its base visual class', () => {
+    renderGate()
+
+    expect(screen.getByTestId('approval-gate').classList).toHaveLength(1)
+  })
+
   it('submits an approval once and replaces actions with the approved decision', async () => {
     const user = userEvent.setup()
     let resolveDecision: (() => void) | undefined

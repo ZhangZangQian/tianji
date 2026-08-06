@@ -7,7 +7,7 @@
 
 .kvList__row {
   display: var(--tianji-display-grid);
-  grid-template-columns: var(--tianji-metadata-label-width) var(--tianji-grid-auto-fill);
+  grid-template-columns: var(--tianji-metadata-label-width) var(--tianji-grid-fraction);
   gap: var(--tianji-space-4);
   align-items: var(--tianji-align-baseline);
 }

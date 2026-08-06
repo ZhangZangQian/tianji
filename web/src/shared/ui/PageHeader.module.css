@@ -26,7 +26,6 @@
   font-weight: var(--tianji-font-weight-semibold);
   line-height: var(--tianji-line-height-tight);
   color: var(--tianji-text-strong);
-  letter-spacing: var(--tianji-letter-spacing-normal);
 }
 
 .pageHeader__subtitle {

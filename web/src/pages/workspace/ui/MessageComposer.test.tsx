@@ -56,7 +56,7 @@ describe('MessageComposer', () => {
     expect(onSend).toHaveBeenCalledTimes(2)
   })
 
-  it('keeps Shift+Enter and IME composition Enter available for new lines', () => {
+  it('keeps Shift+Enter and both IME composition Enter signals available for new lines', () => {
     const { onSend } = renderComposer()
     const input = screen.getByRole('textbox', { name: 'Message' })
 
@@ -68,8 +68,11 @@ describe('MessageComposer', () => {
     })
     Object.defineProperty(composingEnter, 'isComposing', { value: true })
     input.dispatchEvent(composingEnter)
+    const legacyImeEnter = fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
 
     expect(shiftedEnter).toBe(true)
+    expect(composingEnter.defaultPrevented).toBe(false)
+    expect(legacyImeEnter).toBe(true)
     expect(onSend).not.toHaveBeenCalled()
   })
 

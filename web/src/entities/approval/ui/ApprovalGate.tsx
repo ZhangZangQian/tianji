@@ -57,7 +57,7 @@ export function ApprovalGate({
     ? status === 'approved'
       ? styles['approvalGate--approved']
       : styles['approvalGate--rejected']
-    : styles['approvalGate--pending']
+    : ''
 
   return (
     <section

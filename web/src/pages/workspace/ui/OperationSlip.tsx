@@ -24,9 +24,9 @@ export function OperationSlip({ toolCall }: { toolCall: WorkspaceToolCall }) {
     >
       <div
         className={styles.opSlip__head}
-        role="button"
-        tabIndex={hasDetails ? 0 : -1}
-        aria-expanded={open}
+        role={hasDetails ? 'button' : undefined}
+        tabIndex={hasDetails ? 0 : undefined}
+        aria-expanded={hasDetails ? open : undefined}
         onClick={() => {
           if (hasDetails) {
             setOpen((value) => !value)

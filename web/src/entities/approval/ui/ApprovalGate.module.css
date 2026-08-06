@@ -1,7 +1,7 @@
 .approvalGate {
   background: var(--tianji-bg-surface);
-  border: 1px solid var(--tianji-border-subtle);
-  border-left: 4px solid var(--tianji-warning);
+  border: var(--tianji-border-width) solid var(--tianji-border-subtle);
+  border-left: var(--tianji-space-1) solid var(--tianji-warning);
   border-radius: var(--tianji-radius-lg);
   box-shadow: var(--tianji-shadow-rest);
   overflow: hidden;
@@ -23,7 +23,7 @@
 }
 
 .approvalGate__hint {
-  font-size: 12px;
+  font-size: var(--tianji-text-xs);
   color: var(--tianji-text-faint);
 }
 
@@ -33,10 +33,10 @@
 
 .approvalGate__summary {
   margin: 0 0 var(--tianji-space-3);
-  font-size: 14px;
-  font-weight: 500;
+  font-size: var(--tianji-text-base);
+  font-weight: var(--tianji-font-weight-medium);
   color: var(--tianji-text-strong);
-  line-height: 1.5;
+  line-height: var(--tianji-line-height-base);
 }
 
 .approvalGate__preview {
@@ -50,8 +50,8 @@
 .approvalGate__preview pre {
   margin: 0;
   font-family: var(--tianji-font-mono);
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: var(--tianji-text-xs);
+  line-height: var(--tianji-line-height-base);
   color: var(--tianji-code-text);
   white-space: pre;
 }
@@ -66,7 +66,7 @@
 
 .approvalGate__error {
   margin: 0 0 var(--tianji-space-3);
-  font-size: 13px;
+  font-size: var(--tianji-text-sm);
   color: var(--tianji-error);
 }
 
@@ -77,12 +77,12 @@
 }
 
 .approvalGate__note {
-  font-size: 12px;
+  font-size: var(--tianji-text-xs);
   color: var(--tianji-text-faint);
   margin-left: var(--tianji-space-2);
 }
 
 .approvalGate__decided {
-  font-size: 13px;
+  font-size: var(--tianji-text-sm);
   color: var(--tianji-text-muted);
 }

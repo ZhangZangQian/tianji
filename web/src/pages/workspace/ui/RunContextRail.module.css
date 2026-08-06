@@ -25,7 +25,6 @@
   font-size: var(--tianji-text-xs);
   font-weight: var(--tianji-font-weight-medium);
   color: var(--tianji-text-faint);
-  letter-spacing: var(--tianji-letter-spacing-normal);
   text-transform: none;
 }
 

@@ -6,15 +6,13 @@
 
 .workspace__layout {
   display: var(--tianji-display-grid);
-  grid-template-columns: minmax(var(--tianji-zero), var(--tianji-grid-auto-fill)) var(--tianji-context-rail-width);
+  grid-template-columns: minmax(var(--tianji-zero), var(--tianji-grid-fraction)) var(--tianji-context-rail-width);
   gap: var(--tianji-space-6);
   align-items: var(--tianji-align-start);
 }
 
-@media (max-width: 1279px) {
-  .workspace__layout {
-    grid-template-columns: var(--tianji-grid-auto-fill);
-  }
+.workspace__layout--stacked {
+  grid-template-columns: var(--tianji-grid-fraction);
 }
 
 .workspace__main {

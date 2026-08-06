@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { OperationSlip } from './OperationSlip'
 
 describe('OperationSlip', () => {
-  it('does not toggle a slip without details', async () => {
+  it('does not expose button semantics when a slip has no details', async () => {
     const user = userEvent.setup()
     render(
       <OperationSlip
@@ -13,13 +13,15 @@ describe('OperationSlip', () => {
       />,
     )
 
-    const header = screen.getByRole('button')
-    expect(header).toHaveAttribute('tabindex', '-1')
-    expect(header).toHaveAttribute('aria-expanded', 'false')
+    const header = screen.getByTestId('operation-slip').firstElementChild
+    expect(header).not.toBeNull()
+    expect(header).not.toHaveAttribute('tabindex')
+    expect(header).not.toHaveAttribute('role')
+    expect(header).not.toHaveAttribute('aria-expanded')
 
-    await user.click(header)
+    await user.click(header!)
 
-    expect(header).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('button')).toBeNull()
   })
 
   it('reveals escaped, highlighted arguments and result only after toggling', async () => {

@@ -11,6 +11,7 @@ import { useCreateConversation } from '@/features/create-conversation/api/useCre
 import { RunStreamClient } from '@/features/run-stream/api/RunStreamClient'
 import { useSendMessage } from '@/features/send-message/api/useSendMessage'
 import { ApiError } from '@/shared/api/ApiError'
+import { layoutTokens } from '@/app/theme/tokens'
 import type { ConversationScope } from '@/entities/conversation/api/conversations'
 import { PageHeader } from '@/shared/ui/PageHeader'
 
@@ -40,6 +41,7 @@ export function WorkspacePage() {
   const streamClient = useMemo(() => new RunStreamClient(), [])
   const screens = Grid.useBreakpoint()
   const compactRail = screens.md === false
+  const stackedLayout = useMediaQuery(`(max-width: ${layoutTokens.wideLayoutMinWidth - 1}px)`)
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const applySuggestion = (text: string) => {
     setDraft(text)
@@ -121,7 +123,9 @@ export function WorkspacePage() {
     <section aria-label={t('workspace.agentWorkspace')} className={styles.workspace}>
       <PageHeader title={t('workspace.agentWorkspace')} subtitle={t('workspace.subtitle')} />
       <ConnectionBanner status={state.status} error={state.error} connection={state.connection} />
-      <div className={styles.workspace__layout}>
+      <div
+        className={`${styles.workspace__layout} ${stackedLayout ? styles['workspace__layout--stacked'] : ''}`}
+      >
         <div className={styles.workspace__main}>
           <RunDeck status={state.status} scope={scope} onNewSession={reset} />
           <MessageTimeline
@@ -158,6 +162,19 @@ export function WorkspacePage() {
       </div>
     </section>
   )
+}
+
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches)
+
+  useEffect(() => {
+    const mediaQuery = window.matchMedia(query)
+    const update = (event: MediaQueryListEvent) => setMatches(event.matches)
+    mediaQuery.addEventListener('change', update)
+    return () => mediaQuery.removeEventListener('change', update)
+  }, [query])
+
+  return matches
 }
 
 function safeErrorDetail(error: unknown, t: TFunction): string {

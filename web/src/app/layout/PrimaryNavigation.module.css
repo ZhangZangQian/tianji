@@ -17,7 +17,6 @@
   font-size: var(--tianji-text-md);
   font-weight: var(--tianji-font-weight-medium);
   color: var(--tianji-text-strong);
-  letter-spacing: var(--tianji-letter-spacing-normal);
   white-space: nowrap;
 }
 

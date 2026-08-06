@@ -1,7 +1,7 @@
 .tianji-markdown {
   white-space: normal;
   word-break: break-word;
-  line-height: 1.6;
+  line-height: var(--tianji-line-height-base);
 }
 
 .tianji-markdown p,
@@ -24,7 +24,7 @@
 .tianji-markdown blockquote,
 .tianji-markdown dl,
 .tianji-markdown dd {
-  margin: 0.4em 0;
+  margin: var(--tianji-space-2) 0;
 }
 
 .tianji-markdown h1,
@@ -33,8 +33,8 @@
 .tianji-markdown h4,
 .tianji-markdown h5,
 .tianji-markdown h6 {
-  margin: 0.8em 0 0.4em;
-  line-height: 1.3;
+  margin: var(--tianji-space-3) 0 var(--tianji-space-2);
+  line-height: var(--tianji-line-height-tight);
 }
 
 .tianji-markdown a {
@@ -47,19 +47,19 @@
 }
 
 .tianji-markdown code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.9em;
-  background: rgba(127, 127, 127, 0.12);
-  border-radius: 4px;
-  padding: 0.1em 0.3em;
+  font-family: var(--tianji-font-mono);
+  font-size: var(--tianji-text-sm);
+  background: var(--tianji-bg-hover);
+  border-radius: var(--tianji-radius-sm);
+  padding: var(--tianji-space-1);
 }
 
 .tianji-markdown pre {
   white-space: pre;
   overflow-x: auto;
-  background: rgba(127, 127, 127, 0.12);
-  border-radius: 6px;
-  padding: 10px 12px;
+  background: var(--tianji-bg-hover);
+  border-radius: var(--tianji-radius-md);
+  padding: var(--tianji-space-3);
 }
 
 .tianji-markdown pre code {
@@ -74,20 +74,20 @@
 
 .tianji-markdown table th,
 .tianji-markdown table td {
-  border: 1px solid var(--tianji-hair-2);
-  padding: 6px 10px;
+  border: var(--tianji-border-width) solid var(--tianji-hair-2);
+  padding: var(--tianji-space-2) var(--tianji-space-3);
 }
 
 .tianji-markdown blockquote {
-  border-left: 3px solid var(--tianji-hair-2);
+  border-left: var(--tianji-space-1) solid var(--tianji-hair-2);
   margin: 0;
-  padding-left: 12px;
+  padding-left: var(--tianji-space-3);
   opacity: 0.9;
 }
 
 .tianji-markdown ul,
 .tianji-markdown ol {
-  padding-left: 22px;
+  padding-left: var(--tianji-space-6);
 }
 
 .tianji-markdown img {
