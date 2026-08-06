@@ -35,7 +35,7 @@ describe('workbench routes', () => {
   ])('renders the %s route shell', async (path, heading) => {
     renderRoute(path)
 
-    expect(await screen.findByRole('heading', { name: heading })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: heading })).toBeInTheDocument()
   })
 
   it('shows purposeful later-milestone states without fake rows', async () => {
