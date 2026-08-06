@@ -45,3 +45,16 @@ API and accessible inline status semantics.
 
 None identified in the requested scope. The pre-existing
 `task-1.2-report.md` worktree change was intentionally left unmodified.
+
+## Fix Round 1
+
+Replaced the badge's off-scale 6px gap and 2px block padding with the legal
+4px `spacingTokens.space1` metric. The theme bridge continues to derive its
+values from `statusBadgeTokens`, and the focused token contract now enforces
+the shared spacing scale.
+
+- RED: the focused token test expected `spacingTokens.space1` for both values
+  and failed against the prior 6px/2px metrics.
+- `npm test -- --run src/app/theme/tokens.test.ts src/app/theme/theme.test.ts src/shared/ui/StatusBadge.test.tsx`: 3 files, 21 tests passed.
+- `npm run typecheck && npm run lint && npm test -- --run`: passed; 29 files,
+  147 tests.

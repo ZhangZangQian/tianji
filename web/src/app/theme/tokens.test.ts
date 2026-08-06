@@ -60,8 +60,8 @@ describe('Tianji Modern tokens', () => {
   it('defines compact metrics for inline status badges', () => {
     expect(statusBadgeTokens).toMatchObject({
       display: 'inline-flex',
-      gap: 6,
-      paddingBlock: 2,
+      gap: spacingTokens.space1,
+      paddingBlock: spacingTokens.space1,
       paddingInline: spacingTokens.space2,
       lineHeight: 18,
       whiteSpace: 'nowrap',
