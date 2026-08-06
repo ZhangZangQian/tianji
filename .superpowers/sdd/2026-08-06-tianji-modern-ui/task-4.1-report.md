@@ -24,3 +24,20 @@ translated return link, and `/workspace` destination.
 ## Commit
 
 `refactor(ui): route MilestoneEmptyState through shared UI`
+
+## Fix Round 1
+
+- Replaced the dangling `aria-labelledby` reference with `aria-label={title}`
+  so the containing region has a self-contained accessible name.
+- Restored the trailing period after the workspace return link in the action
+  slot, matching the previous visible copy.
+- Strengthened the render test to query the named region and verify the action
+  text includes the trailing period.
+
+Verification:
+
+- `npm test -- --run src/shared/ui/MilestoneEmptyState.test.tsx src/app/router.test.tsx`:
+  2 files, 10 tests passed.
+- `npm run typecheck`: passed.
+- `npm run lint`: passed.
+- `npm test -- --run`: 38 files, 190 tests passed.

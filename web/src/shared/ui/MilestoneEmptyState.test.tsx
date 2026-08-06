@@ -18,9 +18,13 @@ describe('MilestoneEmptyState', () => {
       </MemoryRouter>,
     )
 
+    expect(screen.getByRole('region', { name: 'Sessions' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 1, name: 'Sessions' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 2, name: 'Sessions' })).toBeInTheDocument()
     expect(screen.getByText('Session history is not ready yet. This capability is available in a later milestone.')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Return to workspace' })).toHaveAttribute('href', '/workspace')
+    expect(screen.getByRole('region', { name: 'Sessions' })).toHaveTextContent(
+      'Return to workspace.',
+    )
   })
 })
