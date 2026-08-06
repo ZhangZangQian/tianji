@@ -372,7 +372,7 @@ npm test -- --run
 
 ### Commit
 
-Fix Round 1 implementation commit: `PENDING`.
+Fix Round 1 implementation commit: `0c34787`.
 
 ### Concerns
 
