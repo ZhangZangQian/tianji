@@ -16,3 +16,7 @@ Implemented. `web/src/app/theme/workbench.css` was reduced from 731 lines to a 5
 ## Concerns
 
 The current injected CSS variables provide font families but no `--tianji-*` typography-size variable. The removed hard-coded `14px` body size was therefore omitted; body sizing remains controlled by the configured Ant Design theme/default browser inheritance until a size variable is introduced in a later token task.
+
+## Round 1 Fix
+
+Removed the remaining raw body `font-weight` and `line-height` declarations. Reduced-motion handling now uses keyword-only `animation: none !important` and `transition: none !important`, leaving no raw numeric visual values outside the reset's zero margins and padding.
