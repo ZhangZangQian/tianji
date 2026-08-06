@@ -1,7 +1,9 @@
-import { render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi } from 'vitest'
 
 import { sortTimeline } from '@/entities/agent-event/model/workspace-reducer'
+import '@/shared/i18n'
 
 import { MessageTimeline } from './MessageTimeline'
 
@@ -10,12 +12,27 @@ function onDecision(): Promise<void> {
 }
 
 describe('MessageTimeline', () => {
-  it('shows the empty state when there are no items', () => {
-    render(<MessageTimeline items={[]} approvalsDisabled={false} onApprovalDecision={onDecision} />)
+  it('offers localized suggestions that submit their selected prompt from the empty state', async () => {
+    const user = userEvent.setup()
+    const onSuggestion = vi.fn()
+    render(
+      <MessageTimeline
+        items={[]}
+        approvalsDisabled={false}
+        onApprovalDecision={onDecision}
+        onSuggestion={onSuggestion}
+      />,
+    )
+
     expect(screen.getByText('Ask what changed in your cluster.')).not.toBeNull()
+    expect(screen.getAllByRole('button')).toHaveLength(3)
+
+    await user.click(screen.getByRole('button', { name: 'What changed in payments?' }))
+
+    expect(onSuggestion).toHaveBeenCalledWith('What changed in payments?')
   })
 
-  it('renders user and agent messages with markdown applied', () => {
+  it('renders user and agent messages with flat letter avatars and markdown applied', () => {
     render(
       <MessageTimeline
         items={[
@@ -26,8 +43,10 @@ describe('MessageTimeline', () => {
         onApprovalDecision={onDecision}
       />,
     )
-    expect(screen.getByText('You')).not.toBeNull()
-    expect(screen.getByText('Agent')).not.toBeNull()
+    expect(within(screen.getByRole('article', { name: 'You message' })).getByText('U')).toBeInTheDocument()
+    expect(
+      within(screen.getByRole('article', { name: 'Agent message' })).getByText('T'),
+    ).toBeInTheDocument()
     expect(screen.getByText('status').closest('strong')).not.toBeNull()
     expect(screen.getByText('healthy').closest('strong')).not.toBeNull()
   })
