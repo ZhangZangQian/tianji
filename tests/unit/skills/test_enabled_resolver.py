@@ -7,7 +7,7 @@ from deepagents import create_deep_agent
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import HumanMessage
 
-from tianji_ops_agent.agent.runtime import _skill_backend, _skill_sources
+from tianji_ops_agent.agent.runtime import _skill_backend, _skill_permissions, _skill_sources
 from tianji_ops_agent.skills.registry import RepositorySkillResolver, SkillRegistry
 from tianji_ops_agent.storage.repositories import InstalledSkillRecord, SkillAssignmentRecord
 
@@ -125,10 +125,14 @@ async def test_enabled_persisted_skill_is_discoverable_only_for_its_exact_assign
 
     roots = await resolver.enabled_roots("org-1", "triage")
     backend = _skill_backend(roots)
+    sources = _skill_sources(roots)
+    permissions = _skill_permissions(sources)
+    assert permissions  # deny-write rules must build for every mounted Skill source
+    assert all(rule.mode == "deny" for rule in permissions)
     agent = create_deep_agent(
         model=FakeListChatModel(responses=["unused"]),
         backend=backend,
-        skills=_skill_sources(roots),
+        skills=sources,
         subagents=[],
     )
     stream = agent.astream(
@@ -165,3 +169,28 @@ async def test_repository_resolver_rejects_malicious_persisted_content_root(tmp_
 
     with pytest.raises(ValueError, match="content root"):
         await resolver.enabled_roots("org-1", "triage")
+
+
+def test_windows_style_skill_root_uses_virtual_mount_paths() -> None:
+    """A drive-qualified Skill root must map onto leading-slash virtual paths.
+
+    Regression test for the Windows crash where `_skill_permissions` built
+    `D:\\...\\skills/**`, which `FilesystemPermission` rejects because every
+    pattern must start with ``/``. Sources, mount routes, and deny patterns
+    must all live in the same leading-slash path space on every platform.
+    """
+    root = Path("D:/repo/skills")
+
+    sources = _skill_sources([root])
+
+    assert sources == ["/D:/repo/skills"]
+    permissions = _skill_permissions(sources)
+    assert permissions[0].paths == ["/D:/repo/skills/**"]
+    assert permissions[0].mode == "deny"
+    assert all(rule.operations == ["write"] for rule in permissions)
+    backend = _skill_backend([root])
+    assert "/D:/repo/skills/" in backend.routes
+
+    # Native-style sources are normalized defensively before building rules.
+    defensive = _skill_permissions(["D:\\repo\\skills"])
+    assert defensive[0].paths == ["/D:/repo/skills/**"]

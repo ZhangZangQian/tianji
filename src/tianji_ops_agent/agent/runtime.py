@@ -466,9 +466,21 @@ def _approval_interrupt_update(
 _PERSISTED_SKILLS_SOURCE = "/tianji-enabled-skills/"
 
 
+def _skill_mount_path(root: Path) -> str:
+    """Map a Skill root onto the virtual backend path space used by Deep Agents tools.
+
+    File tools operate on virtual paths that start with ``/`` and reject Windows
+    absolute paths, so native roots (e.g. ``D:\\code\\...``) must be normalized to
+    the same leading-slash, forward-slash form used as the CompositeBackend route
+    prefix. Every Skill root is routed through this so sources, mount routes, and
+    deny-write permission patterns stay in one consistent path space on all platforms.
+    """
+    return "/" + root.as_posix().lstrip("/")
+
+
 def _skill_sources(skill_roots: Sequence[Path]) -> list[str]:
     """Return Deep Agents collection roots without exposing persisted version roots directly."""
-    sources = [str(root) for root in skill_roots if not (root / "SKILL.md").is_file()]
+    sources = [_skill_mount_path(root) for root in skill_roots if not (root / "SKILL.md").is_file()]
     if any((root / "SKILL.md").is_file() for root in skill_roots):
         sources.append(_PERSISTED_SKILLS_SOURCE)
     return sources
@@ -479,7 +491,7 @@ def _skill_backend(
 ) -> BackendProtocol:
     """Mount trusted collections and an isolated virtual collection of persisted Skill versions."""
     routes: dict[str, BackendProtocol] = {
-        f"{root.as_posix().rstrip('/')}/": FilesystemBackend(root_dir=root, virtual_mode=True)
+        f"{_skill_mount_path(root).rstrip('/')}/": FilesystemBackend(root_dir=root, virtual_mode=True)
         for root in skill_roots
         if not (root / "SKILL.md").is_file()
     }
@@ -501,10 +513,18 @@ def _skill_backend(
 
 
 def _skill_permissions(skill_sources: Sequence[str]) -> list[FilesystemPermission]:
+    """Deny writes into every mounted Skill collection.
+
+    Sources produced by `_skill_sources` are already virtual paths (leading ``/``);
+    native paths are normalized defensively so a non-virtual source can never
+    reach `FilesystemPermission`, which rejects patterns not starting with ``/``.
+    """
     return [
         FilesystemPermission(
             operations=["write"],
-            paths=[f"{source.rstrip('/')}/**"],
+            paths=[
+                f"{(_skill_mount_path(Path(source)) if not source.startswith('/') else source).rstrip('/')}/**"
+            ],
             mode="deny",
         )
         for source in skill_sources

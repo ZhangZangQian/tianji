@@ -18,11 +18,18 @@ Run these commands from the repository root:
 uv sync
 docker compose up -d postgres
 ./scripts/kind-pilot.sh create
-uv run uvicorn tianji_ops_agent.api.app:create_app --factory --host 0.0.0.0 --port 8000
+( cd web && npm ci --no-audit --no-fund && npm run build )
+uv run --env-file .env uvicorn tianji_ops_agent.api.app:create_app --factory --host 0.0.0.0 --port 8000 --loop tianji_ops_agent.asyncio_windows:selector_loop_factory
 ./scripts/kind-pilot.sh test
 uv run pytest
 ./scripts/kind-pilot.sh destroy
 ```
+
+The workbench build step emits `src/tianji_ops_agent/web/dist` (see `web/vite.config.ts`), which uvicorn serves at `/`, `/workspace`, and the other client routes. Rebuild it after changing `web/` sources; the `dist` directory is not committed, and running uvicorn without it returns `{"detail":"Workbench build unavailable"}`.
+
+On Windows, uvicorn defaults to the `ProactorEventLoop`, which psycopg's async mode does not support; the `--loop tianji_ops_agent.asyncio_windows:selector_loop_factory` flag selects a selector-based loop instead. The flag is harmless on Linux/macOS and may be omitted there. Startup takes roughly 20-30 seconds: the two connection pools each complete a bounded `connect_timeout` handshake and the database migrations then run.
+
+`uv run --env-file .env` loads the `.env` file into the process environment. This is required because model credentials and pilot settings are read from environment variables (for example `DEEPSEEK_API_KEY` for the default `deepseek` profile, resolved by `RuntimeCompositionFactory`), not through pydantic-settings; without the flag, the server starts but model construction fails with `model credential environment variable is not configured`.
 
 Copy `.env.example` to `.env` and replace every `replace-...` value before starting the control plane. Before `create`, export `TIANJI_PILOT_CONTROL_PLANE_URL`, `TIANJI_PILOT_EXECUTOR_TOKEN_CLUSTER_A`, `TIANJI_PILOT_EXECUTOR_TOKEN_CLUSTER_B`, and `TIANJI_PILOT_SHELL_SANDBOX_IMAGE`; `TIANJI_PILOT_ORGANIZATION_ID` defaults to `pilot-org`. The two unique bearer values must also be represented in `TIANJI_AGENT_EXECUTOR_TOKEN_BINDINGS` with the canonical pairs `cluster-a`/`executor-cluster-a` and `cluster-b`/`executor-cluster-b`. The sandbox image must be an administrator-reviewed, credential-free image referenced by an immutable `@sha256:` digest; the pilot pulls and loads that exact image into both clusters.
 
@@ -44,6 +51,8 @@ This is an acceptance gate for a configured pilot, not a claim that a general mo
 
 ## Troubleshooting
 
+- `{"detail":"Workbench build unavailable"}` on a client route such as `/` or `/workspace`: the workbench has not been built. Run `( cd web && npm ci --no-audit --no-fund && npm run build )` from the repository root to produce `src/tianji_ops_agent/web/dist`; this is a required step of the local workflow above, while container deployments build it inside the image.
+- `error connecting in 'pool-1': Psycopg cannot use the 'ProactorEventLoop'...` on Windows: uvicorn's default event loop on win32 is the Proactor loop, which psycopg async mode rejects. Start uvicorn with the extra flag `--loop tianji_ops_agent.asyncio_windows:selector_loop_factory` as shown in the workflow above. If startup then hangs at `Waiting for application startup.` and times out in the pool, confirm `docker compose up -d postgres` is running and healthy; the pools bound each connect with a 10-second `connect_timeout` (see `storage/postgres.py`), so startup completes within about 30 seconds.
 - `required command is missing: kind`: install Kind using its official release instructions or place a verified binary on `PATH`; the script will not install it globally.
 - Docker pull errors such as `unexpected EOF`: retry the failed pull after checking Docker Desktop networking and available disk space. Image builds require the Python, Node, Prometheus, and Loki base images.
 - Control plane startup reports missing authentication or model settings: populate `.env` with a real JWT signing key, issuer/audience, provider credentials, and matching `TIANJI_AGENT_EXECUTOR_TOKEN_BINDINGS`. The shipped runtime composition factory is the default.

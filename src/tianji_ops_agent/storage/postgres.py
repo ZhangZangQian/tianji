@@ -17,6 +17,11 @@ type DictConnectionPool = AsyncConnectionPool[DictConnection]
 type QueryParameters = Sequence[object] | Mapping[str, object] | None
 
 _MIGRATION_LOCK_KEY = "tianji-ops-agent:postgres-migrations:v1"
+# Windows + SelectorEventLoop: psycopg's fd-readiness wait rarely fires, so the
+# connect handshake only completes when the timeout drives the poll loop. Without
+# a bounded connect_timeout the pool worker hangs forever; on other platforms the
+# timeout is just an upper bound and connects complete in milliseconds.
+_CONNECT_TIMEOUT_SECONDS = 10
 
 
 class PostgresDatabase:
@@ -45,7 +50,11 @@ class PostgresDatabase:
         pool: DictConnectionPool = AsyncConnectionPool(
             conninfo=dsn,
             connection_class=AsyncConnection,
-            kwargs={"autocommit": True, "row_factory": dict_row},
+            kwargs={
+                "autocommit": True,
+                "row_factory": dict_row,
+                "connect_timeout": _CONNECT_TIMEOUT_SECONDS,
+            },
             min_size=min_size,
             max_size=max_size,
             open=False,
@@ -53,7 +62,11 @@ class PostgresDatabase:
         resume_lock_pool: DictConnectionPool = AsyncConnectionPool(
             conninfo=dsn,
             connection_class=AsyncConnection,
-            kwargs={"autocommit": True, "row_factory": dict_row},
+            kwargs={
+                "autocommit": True,
+                "row_factory": dict_row,
+                "connect_timeout": _CONNECT_TIMEOUT_SECONDS,
+            },
             min_size=min_size,
             max_size=max_size,
             open=False,
