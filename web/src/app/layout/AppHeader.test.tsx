@@ -3,7 +3,9 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import i18n from '@/shared/i18n'
+
 import { AppHeader } from './AppHeader'
+import styles from './AppHeader.module.css'
 
 afterEach(async () => {
   localStorage.clear()
@@ -17,6 +19,13 @@ describe('AppHeader', () => {
     expect(screen.getByText('Intelligent Operations Agent')).toBeInTheDocument()
     expect(screen.getByText('API ready')).toBeInTheDocument()
     expect(screen.queryByText('Authenticated session')).not.toBeInTheDocument()
+  })
+
+  it('uses the modern brand and static status presentation', () => {
+    render(<AppHeader />)
+
+    expect(screen.getByText('Intelligent Operations Agent')).toHaveClass(styles.appHeader__brand)
+    expect(screen.getByText('API ready').previousElementSibling).toHaveClass(styles.appHeader__statusDot)
   })
 
   it('switches to zh-CN and persists', async () => {

@@ -1,0 +1,29 @@
+.appHeader {
+  height: 100%;
+}
+
+.appHeader__brand {
+  font-family: var(--tianji-font-sans);
+  font-size: var(--tianji-text-md);
+  font-weight: var(--tianji-font-weight-medium);
+  color: var(--tianji-text-strong);
+}
+
+.appHeader__actions {
+  gap: var(--tianji-space-4);
+}
+
+.appHeader__status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tianji-space-2);
+  font-size: var(--tianji-text-sm);
+  color: var(--tianji-text-muted);
+}
+
+.appHeader__statusDot {
+  width: var(--tianji-radius-md);
+  height: var(--tianji-radius-md);
+  border-radius: var(--tianji-radius-full);
+  background: var(--tianji-success);
+}
