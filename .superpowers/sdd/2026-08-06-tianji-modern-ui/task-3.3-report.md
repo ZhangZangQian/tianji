@@ -72,3 +72,17 @@ Fresh final verification from `web/`:
 ## Commit
 
 Implementation: `ac5bd8c feat(workspace): rebuild MessageTimeline with shared EmptyState`
+
+## Review Fix Round 1/5
+
+Removed the six single-use keyword theme bridges introduced with the initial
+timeline CSS: row reversal, wrapping, full width, inline-block display, pointer
+cursor, and transparent border color now use ordinary CSS keywords directly.
+They are structural CSS language values rather than reusable design values;
+all actual colors, sizes, spacing, radii, and typography remain token-backed.
+
+- Focused verification: `npm test -- --run src/app/theme/theme.test.ts src/pages/workspace/ui/MessageTimeline.test.tsx`
+  passed: 2 files, 13 tests.
+- Full verification: `npm run typecheck`, `npm run lint`, and
+  `npm test -- --run` passed: 33 files, 172 tests.
+- `git diff --check` passed.

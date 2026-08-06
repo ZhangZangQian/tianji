@@ -75,16 +75,6 @@ describe('workbench theme', () => {
     expect(style.getPropertyValue('--tianji-justify-between')).toBe(layoutTokens.justifyBetween)
     expect(style.getPropertyValue('--tianji-flex-grow')).toBe(String(layoutTokens.flexGrow))
     expect(style.getPropertyValue('--tianji-flex-shrink')).toBe(String(layoutTokens.flexShrink))
-    expect(style.getPropertyValue('--tianji-flex-direction-row-reverse')).toBe(
-      layoutTokens.flexDirectionRowReverse,
-    )
-    expect(style.getPropertyValue('--tianji-flex-wrap')).toBe(layoutTokens.flexWrap)
-    expect(style.getPropertyValue('--tianji-full-width')).toBe(layoutTokens.fullWidth)
-    expect(style.getPropertyValue('--tianji-display-inline-block')).toBe(
-      layoutTokens.displayInlineBlock,
-    )
-    expect(style.getPropertyValue('--tianji-cursor-pointer')).toBe(layoutTokens.cursorPointer)
-    expect(style.getPropertyValue('--tianji-transparent')).toBe(layoutTokens.transparent)
   })
 
   it('mirrors StatusBadge layout and typography values onto root CSS custom properties', () => {

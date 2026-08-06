@@ -4,7 +4,7 @@
 
 .msgTimeline__suggestions {
   display: var(--tianji-display-flex);
-  flex-wrap: var(--tianji-flex-wrap);
+  flex-wrap: wrap;
   gap: var(--tianji-space-2);
   justify-content: var(--tianji-justify-center);
 }
@@ -13,10 +13,10 @@
   font-size: var(--tianji-text-sm);
   color: var(--tianji-accent-active);
   background: var(--tianji-accent-bg);
-  border: var(--tianji-border-width) var(--tianji-border-style-solid) var(--tianji-transparent);
+  border: var(--tianji-border-width) var(--tianji-border-style-solid) transparent;
   border-radius: var(--tianji-radius-md);
   padding: var(--tianji-space-2) var(--tianji-space-3);
-  cursor: var(--tianji-cursor-pointer);
+  cursor: pointer;
 }
 
 .msgTimeline__suggestions button:hover {
@@ -27,11 +27,11 @@
 .msgRow {
   display: var(--tianji-display-flex);
   gap: var(--tianji-space-3);
-  max-width: var(--tianji-full-width);
+  max-width: 100%;
 }
 
 .msgRow--user {
-  flex-direction: var(--tianji-flex-direction-row-reverse);
+  flex-direction: row-reverse;
 }
 
 .msgRow__avatar {
@@ -89,7 +89,7 @@
   border-radius: var(--tianji-radius-lg);
   border-bottom-right-radius: var(--tianji-radius-sm);
   padding: var(--tianji-space-3) var(--tianji-space-4);
-  display: var(--tianji-display-inline-block);
+  display: inline-block;
 }
 
 .msgRow__waiting {
