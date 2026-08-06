@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   colorTokens,
+  emptyStateTokens,
   layoutTokens,
   radiusTokens,
   semanticTokens,
@@ -66,6 +67,10 @@ describe('Tianji Modern tokens', () => {
       lineHeight: 18,
       whiteSpace: 'nowrap',
     })
+  })
+
+  it('defines a readable line length for EmptyState descriptions', () => {
+    expect(emptyStateTokens.descriptionMaxWidth).toBe(480)
   })
 
   it('preserves legacy navigation dimensions in the compatibility alias', () => {

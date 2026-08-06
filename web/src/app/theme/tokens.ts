@@ -103,13 +103,17 @@ export const layoutTokens = {
   viewportHeight: '100vh',
   edgeOffset: 0,
   borderWidth: 1,
+  borderStyleSolid: 'solid',
   topbarZIndex: 30,
   fullHeight: '100%',
   zero: 0,
   displayFlex: 'flex',
+  flexDirectionColumn: 'column',
   alignStart: 'flex-start',
   alignCenter: 'center',
+  justifyCenter: 'center',
   justifyBetween: 'space-between',
+  textAlignCenter: 'center',
   flexGrow: 1,
   flexShrink: 0,
 } as const
@@ -122,6 +126,11 @@ export const statusBadgeTokens = {
   paddingInline: spacingTokens.space2,
   lineHeight: 18,
   whiteSpace: 'nowrap',
+} as const
+
+/** Component-level content constraint for EmptyState descriptions. */
+export const emptyStateTokens = {
+  descriptionMaxWidth: 480,
 } as const
 
 /** Status → semantic color mapping for Run/Incident/Approval badges. */

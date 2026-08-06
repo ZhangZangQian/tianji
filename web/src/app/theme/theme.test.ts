@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import {
   colorTokens,
+  emptyStateTokens,
   layoutTokens,
   radiusTokens,
   shadowTokens,
@@ -86,6 +87,20 @@ describe('workbench theme', () => {
     )
     expect(style.getPropertyValue('--tianji-status-badge-white-space')).toBe(
       statusBadgeTokens.whiteSpace,
+    )
+  })
+
+  it('mirrors EmptyState layout values onto root CSS custom properties', () => {
+    applyWorkbenchCssVars()
+
+    const { style } = document.documentElement
+    expect(style.getPropertyValue('--tianji-flex-direction-column')).toBe('column')
+    expect(style.getPropertyValue('--tianji-justify-center')).toBe('center')
+    expect(style.getPropertyValue('--tianji-text-align-center')).toBe('center')
+    expect(style.getPropertyValue('--tianji-border-style-solid')).toBe('solid')
+    expect(style.getPropertyValue('--tianji-text-base')).toBe(`${typographyTokens.textBase}px`)
+    expect(style.getPropertyValue('--tianji-empty-state-description-max-width')).toBe(
+      `${emptyStateTokens.descriptionMaxWidth}px`,
     )
   })
 
