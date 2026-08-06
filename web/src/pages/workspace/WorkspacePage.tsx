@@ -1,5 +1,5 @@
-import { Card, Flex, Grid } from 'antd'
-import { useEffect, useMemo, useReducer, useState } from 'react'
+import { Flex, Grid } from 'antd'
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 
@@ -14,10 +14,10 @@ import { ApiError } from '@/shared/api/ApiError'
 import type { ConversationScope } from '@/entities/conversation/api/conversations'
 
 import { ConnectionBanner } from './ui/ConnectionBanner'
-import { ConversationHeader } from './ui/ConversationHeader'
 import { MessageComposer } from './ui/MessageComposer'
 import { MessageTimeline } from './ui/MessageTimeline'
 import { RunContextRail } from './ui/RunContextRail'
+import { RunDeck } from './ui/RunDeck'
 
 const DEFAULT_SCOPE: ConversationScope = { environment: null, cluster_ids: [], namespaces: [] }
 
@@ -38,6 +38,11 @@ export function WorkspacePage() {
   const streamClient = useMemo(() => new RunStreamClient(), [])
   const screens = Grid.useBreakpoint()
   const compactRail = screens.md === false
+  const composerRef = useRef<HTMLTextAreaElement>(null)
+  const applySuggestion = (text: string) => {
+    setDraft(text)
+    composerRef.current?.focus()
+  }
 
   useEffect(() => {
     if (!runId || !token) return
@@ -112,16 +117,23 @@ export function WorkspacePage() {
 
   return (
     <section aria-labelledby="workspace-title">
-      <Flex vertical gap={16}>
-        <ConversationHeader token={token} status={state.status} scope={scope} onTokenChange={setToken} onNewSession={reset} />
+      <Flex vertical gap={14}>
+        <div style={{ padding: '18px 20px 0' }}>
+          <h1 id="workspace-title" className="tj-page-title" style={{ margin: 0, fontSize: 17, fontWeight: 600, color: 'var(--tianji-ink)' }}>
+            {t('workspace.agentWorkspace')}
+          </h1>
+          <p style={{ margin: '1px 0 0', fontSize: 12, color: 'var(--tianji-ink-2)' }}>{t('workspace.subtitle')}</p>
+        </div>
         <ConnectionBanner status={state.status} error={state.error} connection={state.connection} />
-        <Flex gap={16} align="flex-start" wrap={compactRail}>
-          <Card style={{ flex: '1 1 520px', minWidth: 0 }}>
-            <Flex vertical gap={16}>
+        <Flex align="flex-start" wrap={compactRail} gap={0}>
+          <div style={{ flex: '1 1 520px', minWidth: 0, padding: '0 20px' }}>
+            <Flex vertical gap={14}>
+              <RunDeck status={state.status} scope={scope} onNewSession={reset} />
               <MessageTimeline
                 items={state.timeline}
                 approvalsDisabled={cancellationRequested || cancelRun.isPending}
                 onApprovalDecision={decideApproval}
+                onSuggestion={applySuggestion}
               />
               <MessageComposer
                 draft={draft}
@@ -129,13 +141,37 @@ export function WorkspacePage() {
                 sending={sendMessage.isPending || createConversation.isPending}
                 canCancel={Boolean(runId) && !['completed', 'failed', 'cancelled'].includes(state.status)}
                 cancelling={cancellationRequested || cancelRun.isPending}
+                textareaRef={composerRef}
                 onDraftChange={setDraft}
                 onSend={() => void submit()}
                 onCancel={() => void cancel()}
               />
             </Flex>
-          </Card>
+          </div>
           <RunContextRail state={state} compact={compactRail} />
+        </Flex>
+        <Flex align="center" gap={8} wrap style={{ padding: '0 20px 6px' }}>
+          <input
+            id="workspace-token"
+            type="password"
+            autoComplete="off"
+            aria-label={t('workspace.bearerToken')}
+            placeholder={t('workspace.tokenPlaceholder')}
+            value={token}
+            onChange={(event) => setToken(event.target.value)}
+            style={{
+              flex: '1 1 260px',
+              maxWidth: 420,
+              fontFamily: 'var(--tianji-mono)',
+              fontSize: 11.5,
+              padding: '5px 10px',
+              color: 'var(--tianji-ink)',
+              background: 'var(--tianji-panel)',
+              border: '1px solid var(--tianji-hair-2)',
+              borderRadius: 'var(--tianji-r)',
+              outline: 'none',
+            }}
+          />
         </Flex>
       </Flex>
     </section>

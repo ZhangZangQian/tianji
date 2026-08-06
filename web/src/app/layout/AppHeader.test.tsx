@@ -12,10 +12,11 @@ afterEach(async () => {
 })
 
 describe('AppHeader', () => {
-  it('renders title and auth text', () => {
+  it('renders title and readiness', () => {
     render(<AppHeader />)
     expect(screen.getByText('Intelligent Operations Agent')).toBeInTheDocument()
-    expect(screen.getByText('No bearer token')).toBeInTheDocument()
+    expect(screen.getByText('API ready')).toBeInTheDocument()
+    expect(screen.queryByText('Authenticated session')).not.toBeInTheDocument()
   })
 
   it('switches to zh-CN and persists', async () => {

@@ -12,7 +12,7 @@ function onDecision(): Promise<void> {
 describe('MessageTimeline', () => {
   it('shows the empty state when there are no items', () => {
     render(<MessageTimeline items={[]} approvalsDisabled={false} onApprovalDecision={onDecision} />)
-    expect(screen.getByText('Ask an operational question to begin.')).not.toBeNull()
+    expect(screen.getByText('Ask what changed in your cluster.')).not.toBeNull()
   })
 
   it('renders user and agent messages with markdown applied', () => {
@@ -64,15 +64,15 @@ describe('MessageTimeline', () => {
     )
 
     const userArticle = screen.getByText('有集群吗').closest('article')
-    const toolCard = screen.getByText('discover').closest('.ant-card')
-    const approvalCard = screen.getByText('Restart payments').closest('.ant-card')
+    const toolSlip = screen.getByText('discover').closest('.tj-slip')
+    const gate = screen.getAllByText('Restart payments')[0]!.closest('.tj-gate')
     const agentArticle = screen.getByText('没有').closest('article')
     expect(userArticle).not.toBeNull()
-    expect(toolCard).not.toBeNull()
-    expect(approvalCard).not.toBeNull()
+    expect(toolSlip).not.toBeNull()
+    expect(gate).not.toBeNull()
     expect(agentArticle).not.toBeNull()
-    expect(userArticle!.compareDocumentPosition(toolCard!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(toolCard!.compareDocumentPosition(approvalCard!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(approvalCard!.compareDocumentPosition(agentArticle!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(userArticle!.compareDocumentPosition(toolSlip!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(toolSlip!.compareDocumentPosition(gate!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(gate!.compareDocumentPosition(agentArticle!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 })

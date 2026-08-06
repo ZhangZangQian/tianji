@@ -8,7 +8,6 @@ import { useAuthStore } from '@/features/auth-session/model/auth-store'
 
 import { WorkspacePage } from './WorkspacePage'
 import { ConnectionBanner } from './ui/ConnectionBanner'
-import { ConversationHeader } from './ui/ConversationHeader'
 import { RunContextRail } from './ui/RunContextRail'
 
 function jsonResponse(value: unknown, status = 200): Response {
@@ -277,22 +276,6 @@ describe('WorkspacePage', () => {
     )
 
     expect(screen.getByText('1 model turn')).toBeInTheDocument()
-  })
-
-  it('shows the selected environment and scope in the conversation header', () => {
-    render(
-      <ConversationHeader
-        token=""
-        status="idle"
-        scope={{ environment: 'prod', cluster_ids: ['cluster-a'], namespaces: ['payments'] }}
-        onTokenChange={vi.fn()}
-        onNewSession={vi.fn()}
-      />,
-    )
-
-    expect(screen.getByText('Environment: prod')).toBeInTheDocument()
-    expect(screen.getByText('Clusters: cluster-a')).toBeInTheDocument()
-    expect(screen.getByText('Namespaces: payments')).toBeInTheDocument()
   })
 
   it('presents terminal, authorization, and offline stream states', () => {

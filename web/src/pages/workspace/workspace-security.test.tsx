@@ -3,15 +3,15 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
 import '@/shared/i18n'
-import { ApprovalCard } from '@/entities/approval/ui/ApprovalCard'
+import { ApprovalGate } from '@/entities/approval/ui/ApprovalGate'
 import { EvidenceLink } from '@/entities/evidence/ui/EvidenceLink'
 
-import { ToolCallCard } from './ui/ToolCallCard'
+import { OperationSlip } from './ui/OperationSlip'
 
 describe('workspace rendering security', () => {
   it('renders script-shaped tool output as inert text', () => {
     const { container } = render(
-      <ToolCallCard
+      <OperationSlip
         toolCall={{
           callId: 'call-1',
           toolName: 'inspect_logs',
@@ -22,6 +22,7 @@ describe('workspace rendering security', () => {
       />,
     )
 
+    // Arguments and result are rendered by React (escaped); no live nodes.
     expect(screen.getByText('<script>window.pwned=true</script>')).toBeInTheDocument()
     expect(container.querySelector('script')).toBeNull()
     expect(container.querySelector('img')).toBeNull()
@@ -49,7 +50,7 @@ describe('workspace rendering security', () => {
     const user = userEvent.setup()
     const decide = vi.fn().mockRejectedValue(new Error('network detail must stay hidden'))
     render(
-      <ApprovalCard
+      <ApprovalGate
         approval={{ id: 'approval-1', summary: 'Restart payments', status: 'pending' }}
         onDecision={decide}
       />,

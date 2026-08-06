@@ -38,7 +38,7 @@
 }
 
 .tianji-markdown a {
-  color: #155eef;
+  color: var(--tianji-signal-ink);
   text-decoration: none;
 }
 
@@ -72,14 +72,14 @@
   width: 100%;
 }
 
-.tianji-markdown th,
-.tianji-markdown td {
-  border: 1px solid rgba(127, 127, 127, 0.35);
+.tianji-markdown table th,
+.tianji-markdown table td {
+  border: 1px solid var(--tianji-hair-2);
   padding: 6px 10px;
 }
 
 .tianji-markdown blockquote {
-  border-left: 3px solid rgba(127, 127, 127, 0.4);
+  border-left: 3px solid var(--tianji-hair-2);
   margin: 0;
   padding-left: 12px;
   opacity: 0.9;

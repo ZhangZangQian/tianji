@@ -1,9 +1,7 @@
-import { Badge, Button, Card, Descriptions, Drawer, Empty, Flex, List, Typography } from 'antd'
-import type { TFunction } from 'i18next'
+import { Button, Drawer, Flex } from 'antd'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { semanticTokens } from '@/app/theme/tokens'
 import type {
   WorkspaceActivity,
   WorkspaceOperation,
@@ -12,7 +10,7 @@ import type {
 } from '@/entities/agent-event/model/types'
 import { EvidenceLink } from '@/entities/evidence/ui/EvidenceLink'
 
-import { formatStatus } from './status'
+import { formatStatus, toneForStatus } from './run-state'
 
 type RailState = {
   status: WorkspaceStatus
@@ -21,6 +19,116 @@ type RailState = {
   activities: WorkspaceActivity[]
   operation?: WorkspaceOperation | null
   budget?: Record<string, unknown> | null
+}
+
+function readFiniteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function toTitle(value: string): string {
+  return value.replace(/\b\w/g, (letter) => letter.toUpperCase())
+}
+
+/** One small telemetry cell: uppercase label + monospace reading. */
+function Cell({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="tj-tel">
+      <h4 className="tj-tel__h">{title}</h4>
+      {children}
+    </section>
+  )
+}
+
+function RailContent({ state }: { state: RailState }) {
+  const { t } = useTranslation()
+  const pendingCount = state.timeline.filter(
+    (item) => item.kind === 'approval' && item.status === 'pending',
+  ).length
+  const tone = toneForStatus(state.status)
+  const elapsed = readFiniteNumber(state.budget?.elapsed_seconds)
+  return (
+    <Flex vertical gap={12}>
+      <Cell title={t('workspace.runStatus')}>
+        <Flex align="center" justify="space-between">
+          <span className={`tj-stat tj-stat--${tone}`}>{formatStatus(state.status, t)}</span>
+          <span className="tj-beam">
+            <span className="tj-beam__dot" />
+            SSE
+          </span>
+        </Flex>
+      </Cell>
+      <Cell title={t('workspace.budgetElapsed')}>
+        <Flex gap={16} align="flex-end">
+          <div>
+            <div className="tj-bignum">{readFiniteNumber(state.budget?.model_turns) ?? '—'}</div>
+            <div className="tj-clock__lab">
+              {readFiniteNumber(state.budget?.model_turns) === null
+                ? t('workspace.notReported')
+                : t('workspace.modelTurns', {
+                    count: readFiniteNumber(state.budget?.model_turns),
+                    n: readFiniteNumber(state.budget?.model_turns),
+                  })}
+            </div>
+          </div>
+          <div>
+            <div className="tj-clock">{elapsed === null ? '—' : `${elapsed}s`}</div>
+            <div className="tj-clock__lab">
+              {elapsed === null
+                ? t('workspace.notReported')
+                : t('workspace.elapsedSeconds', { n: elapsed })}
+            </div>
+          </div>
+        </Flex>
+      </Cell>
+      <Cell title={t('workspace.phaseTimeline')}>
+        {state.activities.length ? (
+          <ul className="tj-activity" style={{ margin: 0, padding: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 5 }}>
+            {state.activities.map((activity) => (
+              <li key={activity.id} style={{ display: 'flex', gap: 8, alignItems: 'baseline', fontSize: 12, color: 'var(--tianji-ink-2)' }}>
+                <span aria-hidden="true" style={{ width: 5, height: 5, borderRadius: '50%', background: 'var(--tianji-signal)', flex: '0 0 5px' }} />
+                <span style={{ minWidth: 0 }}>
+                  <strong style={{ fontWeight: 600, color: 'var(--tianji-ink)' }}>{toTitle(activity.label)}</strong>
+                  {activity.detail ? <span> {activity.detail}</span> : null}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <span style={{ fontSize: 12, color: 'var(--tianji-ink-3)' }}>{t('workspace.waitingForActivity')}</span>
+        )}
+      </Cell>
+      <Cell title={t('workspace.approvals')}>
+        <span className="tj-pill">
+          <span className="tj-pill__n">{pendingCount}</span> {t('workspace.pendingCount', { n: pendingCount })}
+        </span>
+      </Cell>
+      <Cell title={t('workspace.evidence')}>
+        {state.evidence.length ? (
+          <div className="tj-evid" style={{ border: 0, background: 'transparent', padding: 0 }}>
+            <ul>
+              {state.evidence.map((uri) => (
+                <li key={uri}>
+                  <EvidenceLink uri={uri} />
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : (
+          <span style={{ fontSize: 12, color: 'var(--tianji-ink-3)' }}>{t('workspace.noEvidence')}</span>
+        )}
+      </Cell>
+      <Cell title={t('workspace.operationOutcome')}>
+        <dl className="tj-kv" style={{ margin: 0 }}>
+          <dt>{t('workspace.tool')}</dt>
+          <dd>{state.operation?.tool_name ?? '—'}</dd>
+          <dt>{t('workspace.status')}</dt>
+          <dd>{state.operation?.status ?? '—'}</dd>
+          <dt>{t('workspace.outcome')}</dt>
+          <dd>{state.operation?.outcome ?? '—'}</dd>
+        </dl>
+      </Cell>
+    </Flex>
+  )
 }
 
 export function RunContextRail({ state, compact }: { state: RailState; compact: boolean }) {
@@ -38,84 +146,17 @@ export function RunContextRail({ state, compact }: { state: RailState; compact: 
     )
   }
   return (
-    <aside aria-label={t('workspace.runDetails')} style={{ width: semanticTokens.layout.contextRailWidth, flex: '0 0 auto' }}>
+    <aside
+      aria-label={t('workspace.runDetails')}
+      style={{
+        width: 'var(--tianji-rail-w)',
+        flex: '0 0 auto',
+        borderLeft: '1px solid var(--tianji-hair)',
+        background: 'var(--tianji-panel)',
+        padding: '16px 16px 20px',
+      }}
+    >
       {content}
     </aside>
   )
-}
-
-function RailContent({ state }: { state: RailState }) {
-  const { t } = useTranslation()
-  const pendingCount = state.timeline.filter(
-    (item) => item.kind === 'approval' && item.status === 'pending',
-  ).length
-  return (
-    <Flex vertical gap={12}>
-      <Card size="small" title={t('workspace.runStatus')}>
-        <Badge status={state.status === 'failed' ? 'error' : state.status === 'completed' ? 'success' : 'processing'} />{' '}
-        <Typography.Text>{formatStatus(state.status, t)}</Typography.Text>
-      </Card>
-      <Card size="small" title={t('workspace.phaseTimeline')}>
-        {state.activities.length ? (
-          <ol aria-label={t('workspace.runActivity')} style={{ margin: 0, paddingInlineStart: 20 }}>
-            {state.activities.map((activity) => (
-              <li key={activity.id}>
-                <Typography.Text strong>{toTitle(activity.label)}</Typography.Text>
-                {activity.detail ? <Typography.Paragraph>{activity.detail}</Typography.Paragraph> : null}
-              </li>
-            ))}
-          </ol>
-        ) : (
-          <Typography.Text type="secondary">{t('workspace.waitingForActivity')}</Typography.Text>
-        )}
-      </Card>
-      <Card size="small" title={t('workspace.budgetElapsed')}>
-        <Descriptions column={1} size="small">
-          <Descriptions.Item label={t('workspace.usage')}>{formatBudget(state.budget, t)}</Descriptions.Item>
-          <Descriptions.Item label={t('workspace.elapsed')}>{formatElapsed(state.budget, t)}</Descriptions.Item>
-        </Descriptions>
-      </Card>
-      <Card size="small" title={t('workspace.evidence')}>
-        {state.evidence.length ? (
-          <List dataSource={state.evidence} renderItem={(uri) => <List.Item><EvidenceLink uri={uri} /></List.Item>} />
-        ) : (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('workspace.noEvidence')} />
-        )}
-      </Card>
-      <Card size="small" title={t('workspace.approvals')}>
-        <Typography.Text>{t('workspace.pendingCount', { n: pendingCount })}</Typography.Text>
-      </Card>
-      <Card size="small" title={t('workspace.operationOutcome')}>
-        {state.operation ? (
-          <Descriptions column={1} size="small">
-            <Descriptions.Item label={t('workspace.tool')}>{state.operation.tool_name}</Descriptions.Item>
-            <Descriptions.Item label={t('workspace.status')}>{state.operation.status}</Descriptions.Item>
-            <Descriptions.Item label={t('workspace.outcome')}>{state.operation.outcome ?? t('workspace.pending')}</Descriptions.Item>
-          </Descriptions>
-        ) : (
-          <Typography.Text type="secondary">{t('workspace.noOperation')}</Typography.Text>
-        )}
-      </Card>
-    </Flex>
-  )
-}
-
-function toTitle(value: string): string {
-  return value.replace(/\b\w/g, (letter) => letter.toUpperCase())
-}
-
-function formatBudget(budget: Record<string, unknown> | null | undefined, t: TFunction): string {
-  const modelTurns = readFiniteNumber(budget?.model_turns)
-  return modelTurns === null
-    ? t('workspace.notReported')
-    : t('workspace.modelTurns', { count: modelTurns, n: modelTurns })
-}
-
-function formatElapsed(budget: Record<string, unknown> | null | undefined, t: TFunction): string {
-  const elapsed = readFiniteNumber(budget?.elapsed_seconds)
-  return elapsed === null ? t('workspace.notReported') : t('workspace.elapsedSeconds', { n: elapsed })
-}
-
-function readFiniteNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null
 }

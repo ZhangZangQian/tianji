@@ -1,5 +1,5 @@
 import { Layout } from 'antd'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Outlet } from 'react-router'
 
 import { semanticTokens } from '@/app/theme/tokens'
@@ -12,6 +12,12 @@ export function AppShell({ content }: { content?: ReactNode }) {
   const [breakpointCollapsed, setBreakpointCollapsed] = useState(false)
   const isCollapsed = collapsed || breakpointCollapsed
 
+  useEffect(() => {
+    const handleScroll = () => window.scrollTo({ top: 0 })
+    window.addEventListener('scroll', handleScroll)
+    return () => window.removeEventListener('scroll', handleScroll)
+  }, [])
+
   return (
     <Layout style={{ minHeight: '100vh' }}>
       <Layout.Sider
@@ -22,17 +28,25 @@ export function AppShell({ content }: { content?: ReactNode }) {
         breakpoint="lg"
         trigger={null}
         onBreakpoint={setBreakpointCollapsed}
-        style={{ borderRight: `1px solid ${semanticTokens.color.border}` }}
+        style={{ position: 'sticky', top: 0, height: '100vh', borderRight: `1px solid var(--tianji-sd-line)` }}
       >
         <PrimaryNavigation collapsed={isCollapsed} onToggle={() => setCollapsed((value) => !value)} />
       </Layout.Sider>
       <Layout>
         <Layout.Header
-          style={{ height: 64, padding: 0, borderBottom: `1px solid ${semanticTokens.color.border}` }}
+          style={{
+            position: 'sticky',
+            top: 0,
+            zIndex: 30,
+            height: 56,
+            lineHeight: '56px',
+            padding: 0,
+            borderBottom: `1px solid var(--tianji-hair)`,
+          }}
         >
           <AppHeader />
         </Layout.Header>
-        <Layout.Content role="main" style={{ padding: 24, minWidth: 0 }}>
+        <Layout.Content role="main" style={{ padding: 0, minWidth: 0 }}>
           {content ?? <Outlet />}
         </Layout.Content>
       </Layout>
