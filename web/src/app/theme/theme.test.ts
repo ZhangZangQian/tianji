@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import {
   colorTokens,
-  emptyStateTokens,
   layoutTokens,
   radiusTokens,
   shadowTokens,
@@ -99,8 +98,8 @@ describe('workbench theme', () => {
     expect(style.getPropertyValue('--tianji-text-align-center')).toBe('center')
     expect(style.getPropertyValue('--tianji-border-style-solid')).toBe('solid')
     expect(style.getPropertyValue('--tianji-text-base')).toBe(`${typographyTokens.textBase}px`)
-    expect(style.getPropertyValue('--tianji-empty-state-description-max-width')).toBe(
-      `${emptyStateTokens.descriptionMaxWidth}px`,
+    expect(style.getPropertyValue('--tianji-readable-text-max-width')).toBe(
+      `${layoutTokens.readableTextMaxWidth}px`,
     )
   })
 

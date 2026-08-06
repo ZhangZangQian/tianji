@@ -2,7 +2,6 @@ import { theme, type ThemeConfig } from 'antd'
 
 import {
   colorTokens,
-  emptyStateTokens,
   layoutTokens,
   radiusTokens,
   shadowTokens,
@@ -80,7 +79,7 @@ export function applyWorkbenchCssVars(): void {
     '--tianji-topbar-height': `${layoutTokens.topbarHeight}px`,
     '--tianji-content-max-width': `${layoutTokens.contentMaxWidth}px`,
     '--tianji-content-padding': `${layoutTokens.contentPadding}px`,
-    '--tianji-empty-state-description-max-width': `${emptyStateTokens.descriptionMaxWidth}px`,
+    '--tianji-readable-text-max-width': `${layoutTokens.readableTextMaxWidth}px`,
     '--tianji-context-rail-width': `${layoutTokens.contextRailWidth}px`,
     '--tianji-viewport-height': layoutTokens.viewportHeight,
     '--tianji-edge-offset': `${layoutTokens.edgeOffset}px`,

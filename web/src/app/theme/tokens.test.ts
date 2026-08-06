@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 
 import {
   colorTokens,
-  emptyStateTokens,
   layoutTokens,
   radiusTokens,
   semanticTokens,
@@ -56,6 +55,7 @@ describe('Tianji Modern tokens', () => {
     expect(layoutTokens.contentMaxWidth).toBe(1200)
     expect(layoutTokens.contentPadding).toBe(32)
     expect(layoutTokens.contextRailWidth).toBe(280)
+    expect(layoutTokens.readableTextMaxWidth).toBe(480)
   })
 
   it('defines compact metrics for inline status badges', () => {
@@ -67,10 +67,6 @@ describe('Tianji Modern tokens', () => {
       lineHeight: 18,
       whiteSpace: 'nowrap',
     })
-  })
-
-  it('defines a readable line length for EmptyState descriptions', () => {
-    expect(emptyStateTokens.descriptionMaxWidth).toBe(480)
   })
 
   it('preserves legacy navigation dimensions in the compatibility alias', () => {

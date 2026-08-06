@@ -26,7 +26,7 @@
 
 .emptyState__description {
   margin: var(--tianji-zero) var(--tianji-zero) var(--tianji-space-6);
-  max-width: var(--tianji-empty-state-description-max-width);
+  max-width: var(--tianji-readable-text-max-width);
   font-size: var(--tianji-text-base);
   color: var(--tianji-text-muted);
   line-height: var(--tianji-line-height-base);

@@ -100,6 +100,7 @@ export const layoutTokens = {
   contentMaxWidth: 1200,
   contentPadding: 32,
   contextRailWidth: 280,
+  readableTextMaxWidth: 480,
   viewportHeight: '100vh',
   edgeOffset: 0,
   borderWidth: 1,
@@ -126,11 +127,6 @@ export const statusBadgeTokens = {
   paddingInline: spacingTokens.space2,
   lineHeight: 18,
   whiteSpace: 'nowrap',
-} as const
-
-/** Component-level content constraint for EmptyState descriptions. */
-export const emptyStateTokens = {
-  descriptionMaxWidth: 480,
 } as const
 
 /** Status → semantic color mapping for Run/Incident/Approval badges. */

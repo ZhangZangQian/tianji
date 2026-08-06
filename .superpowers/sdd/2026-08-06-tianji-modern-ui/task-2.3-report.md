@@ -45,3 +45,17 @@ optional icon, description, and action slots.
 None identified in the requested scope. The pre-existing
 `task-1.2-report.md` worktree change was intentionally left unmodified and
 unstaged.
+
+## Fix Round 1
+
+Promoted the EmptyState-only 480px description constraint to the reusable
+`layoutTokens.readableTextMaxWidth` layout value and mirrored it as
+`--tianji-readable-text-max-width`. Removed `emptyStateTokens` and the
+component-specific CSS variable entirely.
+
+- RED: focused token/theme tests failed until the reusable layout token and
+  bridge entry existed.
+- `npm test -- --run src/shared/ui/EmptyState.test.tsx src/app/theme/tokens.test.ts src/app/theme/theme.test.ts`:
+  3 files, 19 tests passed.
+- `npm run typecheck`, `npm run lint`, and `npm test -- --run`: passed; full
+  suite is 30 files and 151 tests.
