@@ -206,7 +206,7 @@ npm test -- --run
 
 ## Commit
 
-Commit hash: `PENDING` (updated immediately after the scoped commit).
+Implementation commit hash: `f4458cd`.
 
 ## Concerns
 
