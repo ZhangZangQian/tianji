@@ -1,0 +1,74 @@
+.rail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tianji-space-4);
+}
+
+.rail__aside {
+  width: var(--tianji-context-rail-width);
+  flex: var(--tianji-zero) var(--tianji-zero) auto;
+  background: var(--tianji-bg-surface);
+  border: var(--tianji-border-width) solid var(--tianji-border-subtle);
+  border-radius: var(--tianji-radius-lg);
+  padding: var(--tianji-space-4) var(--tianji-space-6);
+  box-shadow: var(--tianji-shadow-rest);
+}
+
+.rail__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tianji-space-2);
+}
+
+.rail__sectionTitle {
+  margin: var(--tianji-zero);
+  font-size: var(--tianji-text-xs);
+  font-weight: var(--tianji-font-weight-medium);
+  color: var(--tianji-text-faint);
+  letter-spacing: var(--tianji-letter-spacing-normal);
+  text-transform: none;
+}
+
+.rail__activityList,
+.rail__evidenceList {
+  display: flex;
+  flex-direction: column;
+  margin: var(--tianji-zero);
+  padding: var(--tianji-zero);
+  list-style: none;
+}
+
+.rail__activityList {
+  gap: var(--tianji-space-2);
+}
+
+.rail__activityItem {
+  display: flex;
+  gap: var(--tianji-space-2);
+  align-items: baseline;
+  font-size: var(--tianji-text-sm);
+  color: var(--tianji-text-muted);
+}
+
+.rail__activityItem strong {
+  font-weight: var(--tianji-font-weight-medium);
+  color: var(--tianji-text-primary);
+}
+
+.rail__activityDot {
+  width: var(--tianji-space-1);
+  height: var(--tianji-space-1);
+  flex: var(--tianji-zero) var(--tianji-zero) var(--tianji-space-1);
+  border-radius: var(--tianji-radius-full);
+  background: var(--tianji-accent);
+}
+
+.rail__evidenceList {
+  gap: var(--tianji-space-1);
+  font-size: var(--tianji-text-sm);
+}
+
+.rail__empty {
+  font-size: var(--tianji-text-sm);
+  color: var(--tianji-text-faint);
+}
