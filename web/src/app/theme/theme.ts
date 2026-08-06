@@ -50,7 +50,6 @@ export function applyWorkbenchCssVars(): void {
     '--tianji-code-text': colorTokens.codeText,
     '--tianji-font-sans': typographyTokens.fontSans,
     '--tianji-font-mono': typographyTokens.fontMono,
-    '--tianji-text-xs': `${typographyTokens.textXs}px`,
     '--tianji-text-sm': `${typographyTokens.textSm}px`,
     '--tianji-text-md': `${typographyTokens.textMd}px`,
     '--tianji-text-xl': `${typographyTokens.textXl}px`,

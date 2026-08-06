@@ -39,3 +39,12 @@ optional subtitles, breadcrumbs, and primary actions.
 
 None identified in the requested scope. The pre-existing
 `task-1.2-report.md` worktree change was intentionally left unmodified.
+
+## Fix Round 1
+
+Removed the unused `--tianji-text-xs` CSS-variable bridge entry. PageHeader
+does not consume that token, so retaining it would add an unneeded untested
+mirrored value.
+
+- `npm test -- --run src/shared/ui/PageHeader.test.tsx src/app/theme/theme.test.ts`: 2 files, 10 tests passed.
+- `npm run typecheck && npm run lint && npm test -- --run`: passed; 28 files, 139 tests.
