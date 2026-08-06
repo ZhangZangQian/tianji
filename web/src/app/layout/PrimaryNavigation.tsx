@@ -1,100 +1,105 @@
 import {
   AlertOutlined,
+  ApartmentOutlined,
+  AppstoreOutlined,
   AuditOutlined,
-  ClusterOutlined,
-  CommentOutlined,
-  ControlOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
+  RocketOutlined,
+  SettingOutlined,
 } from '@ant-design/icons'
 import { Button, Menu } from 'antd'
 import { useTranslation } from 'react-i18next'
 import { NavLink, useLocation } from 'react-router'
 
+import styles from './PrimaryNavigation.module.css'
+
 type Props = {
   collapsed: boolean
   onToggle(): void
+  /** Pending human-approval decisions. Renders a count badge when > 0. */
+  pendingApprovals?: number
 }
 
-const items = [
-  { path: '/workspace', labelKey: 'nav.workspace', icon: <DashboardIcon /> },
-  { path: '/sessions', labelKey: 'nav.sessions', icon: <CommentOutlined /> },
-  { path: '/operations', labelKey: 'nav.operations', icon: <ControlOutlined /> },
-  { path: '/approvals', labelKey: 'nav.approvals', icon: <AuditOutlined /> },
+type NavItem = {
+  path: string
+  labelKey: string
+  icon: React.ReactNode
+  /** When true, an approval count badge is shown after the label. */
+  badge?: boolean
+}
+
+const items: NavItem[] = [
+  { path: '/workspace', labelKey: 'nav.workspace', icon: <RocketOutlined /> },
+  { path: '/sessions', labelKey: 'nav.sessions', icon: <AppstoreOutlined /> },
+  { path: '/operations', labelKey: 'nav.operations', icon: <ApartmentOutlined /> },
+  { path: '/approvals', labelKey: 'nav.approvals', icon: <AuditOutlined />, badge: true },
   { path: '/incidents', labelKey: 'nav.incidents', icon: <AlertOutlined /> },
-  { path: '/admin', labelKey: 'nav.administration', icon: <ClusterOutlined /> },
+  { path: '/admin', labelKey: 'nav.administration', icon: <SettingOutlined /> },
 ]
 
-/** Dashboard icon in the brand stroke, matching the Tianji star mark. */
-function DashboardIcon() {
-  return (
-    <svg width="1em" height="1em" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <rect x="1.5" y="1.5" width="13" height="13" rx="2" stroke="currentColor" strokeWidth="1.4" />
-      <path d="M5 9.5l2-2.5 1.6 2 1.4-1.7 1 1.2" stroke="currentColor" strokeWidth="1.2" fill="none" />
-    </svg>
-  )
-}
-
-/** The Big Dipper asterism — the third star (Tianji) glows amber. */
-export function TianjiMark({ size = 30 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 30 30" fill="none" aria-hidden="true">
-      <g stroke="#5c7290" strokeWidth="1.4">
-        <line x1="4" y1="22" x2="9" y2="15" />
-        <line x1="9" y1="15" x2="14" y2="17" />
-        <line x1="14" y1="17" x2="17" y2="12" />
-        <line x1="17" y1="12" x2="22" y2="13" />
-        <line x1="22" y1="13" x2="25" y2="7" />
-      </g>
-      <circle cx="4" cy="22" r="1.9" fill="#5c7290" />
-      <circle cx="9" cy="15" r="1.9" fill="#5c7290" />
-      <circle cx="14" cy="17" r="2.6" fill="#f5b942" />
-      <circle cx="17" cy="12" r="1.9" fill="#5c7290" />
-      <circle cx="22" cy="13" r="1.9" fill="#5c7290" />
-      <circle cx="25" cy="7" r="1.9" fill="#5c7290" />
-    </svg>
-  )
-}
-
-export function PrimaryNavigation({ collapsed, onToggle }: Props) {
+export function PrimaryNavigation({ collapsed, onToggle, pendingApprovals = 0 }: Props) {
   const { t } = useTranslation()
   const location = useLocation()
+  const showApprovalBadge = pendingApprovals > 0
+  const pendingApprovalLabel = `${pendingApprovals} ${t('workspace.pending')} ${t('nav.approvals')}`
+
   return (
-    <nav aria-label="Primary navigation">
-      <div className="tj-brand">
-        <TianjiMark size={30} />
-        {!collapsed && (
-          <span className="tj-brand__copy">
-            <span className="tj-brand__name">天机 · TIANJI</span>
-            <span className="tj-brand__sub">INTELLIGENT OPS</span>
-          </span>
-        )}
+    <nav aria-label="Primary navigation" className={styles.nav}>
+      <div className={styles.nav__brand}>
+        {!collapsed && <span className={styles.nav__brandText}>{t('header.appTitle')}</span>}
       </div>
       <Menu
         mode="inline"
         inlineCollapsed={collapsed}
         selectedKeys={[location.pathname]}
-        style={{ borderInlineEnd: 'none', padding: '12px 10px' }}
+        className={styles.nav__menu}
         items={items.map((item) => {
           const label = t(item.labelKey)
           return {
             key: item.path,
-            icon: item.icon,
-            label: <NavLink to={item.path}>{label}</NavLink>,
+            icon: item.badge ? (
+              <span className={styles.nav__approvalIcon}>
+                {item.icon}
+                {showApprovalBadge && collapsed && (
+                  <span
+                    className={`${styles.nav__badge} ${styles['nav__badge--dot']}`}
+                    role="status"
+                    aria-label={pendingApprovalLabel}
+                  />
+                )}
+              </span>
+            ) : (
+              item.icon
+            ),
+            label: (
+              <NavLink to={item.path} className={styles.nav__link}>
+                <span className={styles.nav__label}>{label}</span>
+                {item.badge && showApprovalBadge && !collapsed && (
+                  <span
+                    className={styles.nav__badge}
+                    aria-label={pendingApprovalLabel}
+                  >
+                    {pendingApprovals}
+                  </span>
+                )}
+              </NavLink>
+            ),
             title: label,
           }
         })}
       />
-      <Button
-        block
-        type="text"
-        onClick={onToggle}
-        aria-label={`${collapsed ? t('nav.expand') : t('nav.collapse')} navigation`}
-        style={{ margin: '0 12px', width: 'calc(100% - 24px)' }}
-        icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-      >
-        {!collapsed && t('nav.collapse')}
-      </Button>
+      <div className={styles.nav__footer}>
+        <Button
+          className={styles.nav__toggle}
+          type="text"
+          onClick={onToggle}
+          aria-label={`${collapsed ? t('nav.expand') : t('nav.collapse')} navigation`}
+          icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+        >
+          {!collapsed && t('nav.collapse')}
+        </Button>
+      </div>
     </nav>
   )
 }

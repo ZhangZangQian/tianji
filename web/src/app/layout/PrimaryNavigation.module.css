@@ -1,0 +1,87 @@
+.nav {
+  display: flex;
+  flex-direction: column;
+  height: var(--tianji-full-height);
+  min-height: var(--tianji-edge-offset);
+}
+
+.nav__brand {
+  display: flex;
+  align-items: center;
+  height: var(--tianji-topbar-height);
+  padding: var(--tianji-edge-offset) var(--tianji-space-6);
+  border-bottom: var(--tianji-border-width) solid var(--tianji-border-subtle);
+}
+
+.nav__brandText {
+  font-size: var(--tianji-text-md);
+  font-weight: var(--tianji-font-weight-medium);
+  color: var(--tianji-text-strong);
+  letter-spacing: var(--tianji-letter-spacing-normal);
+  white-space: nowrap;
+}
+
+.nav__menu {
+  flex: 1;
+  min-height: var(--tianji-edge-offset);
+  padding: var(--tianji-space-2) var(--tianji-edge-offset);
+  border-inline-end: none !important;
+}
+
+.nav__link {
+  position: relative;
+  display: flex;
+  align-items: center;
+  color: inherit;
+  text-decoration: none;
+}
+
+.nav__approvalIcon {
+  position: relative;
+  display: inline-flex;
+}
+
+.nav__label {
+  flex: 1;
+  min-width: var(--tianji-edge-offset);
+}
+
+.nav__badge {
+  min-width: var(--tianji-space-4);
+  height: var(--tianji-space-4);
+  margin-left: auto;
+  padding: var(--tianji-edge-offset) var(--tianji-space-2);
+  border-radius: var(--tianji-radius-full);
+  background: var(--tianji-warning);
+  color: var(--tianji-on-guard);
+  font-size: var(--tianji-text-sm);
+  font-weight: var(--tianji-font-weight-medium);
+  line-height: var(--tianji-space-4);
+  text-align: center;
+}
+
+.nav__badge--dot {
+  min-width: var(--tianji-space-2);
+  width: var(--tianji-space-2);
+  height: var(--tianji-space-2);
+  padding: var(--tianji-edge-offset);
+  position: absolute;
+  top: var(--tianji-space-1);
+  right: var(--tianji-space-1);
+}
+
+.nav__footer {
+  border-top: var(--tianji-border-width) solid var(--tianji-border-subtle);
+  padding: var(--tianji-space-2);
+}
+
+.nav__toggle {
+  width: var(--tianji-full-height);
+  justify-content: flex-start;
+  color: var(--tianji-text-muted);
+}
+
+.nav__toggle:hover {
+  background: var(--tianji-bg-hover);
+  color: var(--tianji-text-primary);
+}
