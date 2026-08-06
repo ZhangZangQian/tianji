@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
+import * as tokens from './tokens'
 
 import {
   colorTokens,
   controlTokens,
   layoutTokens,
   radiusTokens,
-  semanticTokens,
   shadowTokens,
   spacingTokens,
   statusBadgeTokens,
@@ -80,8 +80,7 @@ describe('Tianji Modern tokens', () => {
     })
   })
 
-  it('preserves legacy navigation dimensions in the compatibility alias', () => {
-    expect(semanticTokens.layout.navigationWidth).toBe(224)
-    expect(semanticTokens.layout.navigationCollapsedWidth).toBe(80)
+  it('does not expose the removed compatibility alias', () => {
+    expect(tokens).not.toHaveProperty('semantic' + 'Tokens')
   })
 })
