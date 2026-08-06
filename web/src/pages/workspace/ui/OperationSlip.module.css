@@ -1,0 +1,86 @@
+.opSlip {
+  background: var(--tianji-bg-surface);
+  border: var(--tianji-border-width) var(--tianji-border-style-solid) var(--tianji-border-subtle);
+  border-radius: var(--tianji-radius-lg);
+  overflow: hidden;
+  box-shadow: var(--tianji-shadow-rest);
+}
+
+.opSlip__head {
+  display: var(--tianji-display-flex);
+  align-items: var(--tianji-align-center);
+  gap: var(--tianji-space-3);
+  padding: var(--tianji-space-3) var(--tianji-space-4);
+  cursor: pointer;
+  user-select: none;
+}
+
+.opSlip__head:hover {
+  background: var(--tianji-bg-hover);
+}
+
+.opSlip__rail {
+  width: var(--tianji-space-1);
+  align-self: stretch;
+  background: var(--tianji-accent);
+  border-radius: var(--tianji-radius-sm);
+  flex: var(--tianji-flex-shrink) var(--tianji-flex-shrink) var(--tianji-space-1);
+}
+
+.opSlip__name {
+  font-family: var(--tianji-font-mono);
+  font-size: var(--tianji-text-sm);
+  font-weight: var(--tianji-font-weight-medium);
+  color: var(--tianji-text-primary);
+}
+
+.opSlip__state {
+  margin-left: auto;
+  font-size: var(--tianji-text-xs);
+  color: var(--tianji-text-faint);
+}
+
+.opSlip__chev {
+  color: var(--tianji-text-faint);
+  font-size: var(--tianji-text-xs);
+}
+
+.opSlip--open .opSlip__chev {
+  transform: rotate(90deg);
+}
+
+.opSlip__body {
+  border-top: var(--tianji-border-width) var(--tianji-border-style-solid) var(--tianji-border-subtle);
+  padding: var(--tianji-space-3) var(--tianji-space-4);
+  display: var(--tianji-display-flex);
+  flex-direction: var(--tianji-flex-direction-column);
+  gap: var(--tianji-space-3);
+}
+
+.opSlip__well {
+  background: var(--tianji-code-bg);
+  border-radius: var(--tianji-radius-md);
+  padding: var(--tianji-space-3) var(--tianji-space-4);
+  overflow-x: auto;
+}
+
+.opSlip__wellLabel {
+  display: block;
+  margin-bottom: var(--tianji-space-2);
+  font-size: var(--tianji-text-xs);
+  font-weight: var(--tianji-font-weight-medium);
+  color: var(--tianji-text-faint);
+}
+
+.opSlip__well pre {
+  margin: var(--tianji-zero);
+  font-family: var(--tianji-font-mono);
+  font-size: var(--tianji-text-xs);
+  line-height: var(--tianji-line-height-base);
+  color: var(--tianji-code-text);
+  white-space: pre;
+}
+
+.opSlip__well :global(.tj-json-key) {
+  color: var(--tianji-accent);
+}

@@ -83,7 +83,7 @@ describe('MessageTimeline', () => {
     )
 
     const userArticle = screen.getByText('有集群吗').closest('article')
-    const toolSlip = screen.getByText('discover').closest('.tj-slip')
+    const toolSlip = screen.getByTestId('operation-slip')
     const gate = screen.getAllByText('Restart payments')[0]!.closest('.tj-gate')
     const agentArticle = screen.getByText('没有').closest('article')
     expect(userArticle).not.toBeNull()

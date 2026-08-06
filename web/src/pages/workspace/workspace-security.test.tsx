@@ -9,7 +9,7 @@ import { EvidenceLink } from '@/entities/evidence/ui/EvidenceLink'
 import { OperationSlip } from './ui/OperationSlip'
 
 describe('workspace rendering security', () => {
-  it('renders script-shaped tool output as inert text', () => {
+  it('renders script-shaped tool output as inert text', async () => {
     const { container } = render(
       <OperationSlip
         toolCall={{
@@ -22,7 +22,9 @@ describe('workspace rendering security', () => {
       />,
     )
 
-    // Arguments and result are rendered by React (escaped); no live nodes.
+    await userEvent.setup().click(screen.getByRole('button'))
+
+    // JSON is escaped before highlighted HTML is inserted; no live nodes.
     expect(screen.getByText('<script>window.pwned=true</script>')).toBeInTheDocument()
     expect(container.querySelector('script')).toBeNull()
     expect(container.querySelector('img')).toBeNull()
