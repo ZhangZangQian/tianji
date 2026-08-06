@@ -61,7 +61,8 @@ export function phaseStateFor(
 /** StatusBadge variants are driven by these presentation-tone buckets. */
 export function toneForStatus(status: WorkspaceStatus): StatusKind {
   if (status === 'waiting-approval') return 'warning'
-  if (status === 'completed' || status === 'failed' || status === 'cancelled') return 'success'
+  if (status === 'completed') return 'success'
+  if (status === 'failed') return 'error'
   if (status === 'streaming' || status === 'cancellation-requested') return 'running'
   return 'neutral'
 }

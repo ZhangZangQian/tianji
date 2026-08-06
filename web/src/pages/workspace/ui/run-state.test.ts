@@ -13,8 +13,8 @@ describe('toneForStatus', () => {
     ['waiting-approval', 'warning'],
     ['operation-terminal', 'neutral'],
     ['completed', 'success'],
-    ['failed', 'success'],
-    ['cancelled', 'success'],
+    ['failed', 'error'],
+    ['cancelled', 'neutral'],
   ] as const)('maps %s to the %s status-badge kind', (status, tone) => {
     expect(toneForStatus(status)).toBe(tone)
   })

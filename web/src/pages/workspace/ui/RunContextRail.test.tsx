@@ -79,4 +79,24 @@ describe('RunContextRail', () => {
     expect(screen.getByText('inspect_payments').closest('dd')).not.toBeNull()
     expect(screen.getByText('No incidents found').closest('dd')).not.toBeNull()
   })
+
+  it('labels missing or non-finite budget readings as not reported', () => {
+    render(
+      <RunContextRail
+        compact={false}
+        state={{
+          status: 'queued',
+          evidence: [],
+          activities: [],
+          timeline: [],
+          budget: { model_turns: Number.NaN, elapsed_seconds: Number.POSITIVE_INFINITY },
+        }}
+      />,
+    )
+
+    expect(screen.getAllByText('Not reported')).toHaveLength(2)
+    expect(screen.getAllByText('—')).toHaveLength(5)
+    expect(screen.queryByText('0 model turns')).toBeNull()
+    expect(screen.queryByText('0s elapsed')).toBeNull()
+  })
 })

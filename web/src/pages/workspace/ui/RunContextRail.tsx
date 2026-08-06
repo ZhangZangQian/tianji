@@ -61,13 +61,17 @@ function RailContent({ state }: { state: RailState }) {
           items={[
             {
               key: 'turns',
-              label: t('workspace.modelTurns', { count: modelTurns ?? 0, n: modelTurns ?? 0 }),
+              label:
+                modelTurns === null
+                  ? t('workspace.notReported')
+                  : t('workspace.modelTurns', { count: modelTurns, n: modelTurns }),
               value: modelTurns === null ? '—' : String(modelTurns),
               mono: true,
             },
             {
               key: 'elapsed',
-              label: t('workspace.elapsedSeconds', { n: elapsed ?? 0 }),
+              label:
+                elapsed === null ? t('workspace.notReported') : t('workspace.elapsedSeconds', { n: elapsed }),
               value: elapsed === null ? '—' : `${elapsed}s`,
               mono: true,
             },

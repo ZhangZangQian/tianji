@@ -30,3 +30,14 @@ contract, localized content, or compact drawer behavior.
 
 The unrelated `task-1.2-report.md` modification remains unstaged and
 untouched.
+
+## Review Fix Round 1
+
+- Restored the legacy metadata-label behavior: missing or non-finite budget
+  readings now show `workspace.notReported`; interpolation runs only for finite
+  values.
+- Clarified direct `StatusBadge` semantics: completed is success, failed is
+  error, cancelled is neutral, with waiting, running, and default mappings
+  unchanged.
+- Added regression cases for non-finite budget readings plus failed and
+  cancelled status tones.
