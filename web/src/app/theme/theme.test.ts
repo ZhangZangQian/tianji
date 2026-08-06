@@ -77,6 +77,8 @@ describe('workbench theme', () => {
       algorithm: theme.defaultAlgorithm,
       token: {
         colorPrimary: colorTokens.accent[9],
+        colorPrimaryHover: colorTokens.accent[10],
+        colorPrimaryActive: colorTokens.accent[11],
         colorBgLayout: colorTokens.gray[1],
         colorBgContainer: colorTokens.gray[2],
         colorTextQuaternary: colorTokens.gray[6],
@@ -87,7 +89,11 @@ describe('workbench theme', () => {
       },
       components: {
         Layout: { headerHeight: layoutTokens.topbarHeight },
-        Menu: { itemHeight: typographyTokens.text4xl, iconSize: spacingTokens.space4 },
+        Menu: {
+          itemHeight: typographyTokens.text4xl,
+          itemMarginBlock: spacingTokens.space1,
+          iconSize: spacingTokens.space4,
+        },
         Button: { controlHeight: spacingTokens.space8 },
       },
     })
@@ -96,6 +102,8 @@ describe('workbench theme', () => {
       algorithm: theme.darkAlgorithm,
       token: {
         colorPrimary: colorTokens.accent[9],
+        colorPrimaryHover: colorTokens.accent[10],
+        colorPrimaryActive: colorTokens.accent[11],
         fontFamily: typographyTokens.fontSans,
       },
     })

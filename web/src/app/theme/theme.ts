@@ -125,6 +125,8 @@ export function createWorkbenchTheme(mode: ThemeMode): ThemeConfig {
       algorithm: theme.darkAlgorithm,
       token: {
         colorPrimary: colorTokens.accent[9],
+        colorPrimaryHover: colorTokens.accent[10],
+        colorPrimaryActive: colorTokens.accent[11],
         colorInfo: colorTokens.info,
         colorSuccess: colorTokens.success,
         colorWarning: colorTokens.warning,
@@ -139,6 +141,8 @@ export function createWorkbenchTheme(mode: ThemeMode): ThemeConfig {
     algorithm: theme.defaultAlgorithm,
     token: {
       colorPrimary: colorTokens.accent[9],
+      colorPrimaryHover: colorTokens.accent[10],
+      colorPrimaryActive: colorTokens.accent[11],
       colorInfo: colorTokens.info,
       colorSuccess: colorTokens.success,
       colorWarning: colorTokens.warning,
@@ -179,7 +183,7 @@ export function createWorkbenchTheme(mode: ThemeMode): ThemeConfig {
         itemSelectedColor: colorTokens.accent[11],
         itemHeight: typographyTokens.text4xl,
         itemMarginInline: spacingTokens.space2,
-        itemMarginBlock: radiusTokens.sm / 2,
+        itemMarginBlock: spacingTokens.space1,
         itemBorderRadius: radiusTokens.md,
         fontSize: typographyTokens.textBase,
         iconSize: spacingTokens.space4,
