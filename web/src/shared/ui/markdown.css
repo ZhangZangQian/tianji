@@ -46,12 +46,22 @@
   text-decoration: underline;
 }
 
+.tianji-markdown--inverted a {
+  color: var(--tianji-user-bubble-link);
+  text-decoration: underline;
+}
+
 .tianji-markdown code {
   font-family: var(--tianji-font-mono);
   font-size: var(--tianji-text-sm);
   background: var(--tianji-bg-hover);
   border-radius: var(--tianji-radius-sm);
   padding: var(--tianji-space-1);
+}
+
+.tianji-markdown--inverted code {
+  color: var(--tianji-user-bubble-code-text);
+  background: var(--tianji-user-bubble-code-bg);
 }
 
 .tianji-markdown pre {
@@ -65,6 +75,17 @@
 .tianji-markdown pre code {
   background: transparent;
   padding: var(--tianji-zero);
+}
+
+.tianji-markdown--inverted pre {
+  background: var(--tianji-user-bubble-code-bg);
+}
+
+.tianji-markdown--inverted pre code,
+.tianji-markdown--inverted pre code.hljs,
+.tianji-markdown--inverted pre code.hljs * {
+  color: var(--tianji-user-bubble-code-text);
+  background: transparent;
 }
 
 .tianji-markdown table {

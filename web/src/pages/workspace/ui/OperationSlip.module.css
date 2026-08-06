@@ -11,11 +11,14 @@
   align-items: var(--tianji-align-center);
   gap: var(--tianji-space-3);
   padding: var(--tianji-space-3) var(--tianji-space-4);
-  cursor: pointer;
   user-select: none;
 }
 
-.opSlip__head:hover {
+.opSlip__head--interactive {
+  cursor: pointer;
+}
+
+.opSlip__head--interactive:hover {
   background: var(--tianji-bg-hover);
 }
 

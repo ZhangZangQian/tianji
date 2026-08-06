@@ -69,5 +69,18 @@ export function toneForStatus(status: WorkspaceStatus): StatusKind {
 
 export function formatStatus(status: WorkspaceStatus, t: TFunction): string {
   if (status === 'idle') return t('workspace.noActiveRun')
-  return status.replaceAll('-', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase())
+  const keys: Record<Exclude<WorkspaceStatus, 'idle'>, string> = {
+    'creating-conversation': 'workspace.creatingConversation',
+    queued: 'runPhase.queued',
+    streaming: 'workspace.streaming',
+    'cancellation-requested': 'workspace.cancellationRequested',
+    reconnecting: 'workspace.reconnecting',
+    'waiting-approval': 'approvals.required',
+    'operation-terminal': 'workspace.operationOutcome',
+    completed: 'workspace.completed',
+    failed: 'workspace.runFailed',
+    cancelled: 'workspace.cancelled',
+  }
+  const label = t(keys[status])
+  return label.charAt(0).toLocaleUpperCase() + label.slice(1)
 }

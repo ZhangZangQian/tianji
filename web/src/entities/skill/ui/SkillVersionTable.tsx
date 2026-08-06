@@ -1,4 +1,4 @@
-import { Button, Space, Table, Tag } from 'antd'
+import { Button, Modal, Space, Table, Tag } from 'antd'
 import type { TableColumnsType } from 'antd'
 import { useTranslation } from 'react-i18next'
 
@@ -30,6 +30,7 @@ function skillNameRowSpan(versions: InstalledSkillVersion[], index: number): num
 
 export function SkillVersionTable({ versions, pendingIds, onSetEnabled, onUpgrade }: SkillVersionTableProps) {
   const { t } = useTranslation()
+  const [modal, modalContext] = Modal.useModal()
   const columns: TableColumnsType<InstalledSkillVersion> = [
     {
       title: t('skills.columnSkill'),
@@ -74,13 +75,28 @@ export function SkillVersionTable({ versions, pendingIds, onSetEnabled, onUpgrad
         const pending = pendingIds.includes(version.id)
         const enabled = version.enabled
         const statusActionKey = enabled ? 'skills.disableAction' : 'skills.enableAction'
+        const statusActionLabel = t(statusActionKey, { name: version.name, digest })
+        const setEnabled = () => {
+          if (!enabled) {
+            onSetEnabled(version, true)
+            return
+          }
+          void modal.confirm({
+            title: statusActionLabel,
+            okText: t('skills.disable'),
+            okButtonProps: { danger: true },
+            cancelText: t('common.cancel'),
+            onOk: () => onSetEnabled(version, false),
+          })
+        }
         return (
           <Space size="small">
             <Button
-              aria-label={t(statusActionKey, { name: version.name, digest })}
+              aria-label={statusActionLabel}
+              danger={enabled}
               disabled={pending}
               loading={pending}
-              onClick={() => onSetEnabled(version, !enabled)}
+              onClick={setEnabled}
               size="small"
             >
               {t(enabled ? 'skills.disable' : 'skills.enable')}
@@ -100,15 +116,18 @@ export function SkillVersionTable({ versions, pendingIds, onSetEnabled, onUpgrad
   ]
 
   return (
-    <Table<InstalledSkillVersion>
-      columns={columns}
-      dataSource={versions}
-      locale={{ emptyText: t('skills.emptyVersions') }}
-      onRow={(version) => ({ 'aria-busy': pendingIds.includes(version.id) })}
-      pagination={false}
-      rowKey="id"
-      scroll={{ x: layoutTokens.detailTableScrollWidth }}
-      size="small"
-    />
+    <>
+      {modalContext}
+      <Table<InstalledSkillVersion>
+        columns={columns}
+        dataSource={versions}
+        locale={{ emptyText: t('skills.emptyVersions') }}
+        onRow={(version) => ({ 'aria-busy': pendingIds.includes(version.id) })}
+        pagination={false}
+        rowKey="id"
+        scroll={{ x: layoutTokens.detailTableScrollWidth }}
+        size="small"
+      />
+    </>
   )
 }

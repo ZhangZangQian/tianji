@@ -18,7 +18,10 @@ function Segment({
 }) {
   const { t } = useTranslation()
   return (
-    <div className={`${styles.runDeck__segment} ${styles[`runDeck__segment--${state}`]}`}>
+    <div
+      className={`${styles.runDeck__segment} ${styles[`runDeck__segment--${state}`]}`}
+      role="listitem"
+    >
       <span className={styles.runDeck__segmentNode} aria-hidden="true">
         {state === 'done' && (
           <svg className={styles.runDeck__segmentCheck} viewBox="0 0 10 10" fill="none">
@@ -70,7 +73,7 @@ export function RunDeck({
       <div
         className={`${styles.runDeck__track} ${done ? styles['runDeck__track--done'] : ''}`}
         role="list"
-        aria-label="Run phases"
+        aria-label={t('workspace.phaseTimeline')}
       >
         {RUN_PHASES.map((phase) => (
           <Segment key={phase.key} phase={phase} state={states[phase.key]} />

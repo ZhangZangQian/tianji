@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -57,7 +57,51 @@ describe('SkillVersionTable', () => {
 
     await user.click(screen.getByRole('button', { name: 'Upgrade audit version 12345678' }))
     expect(onUpgrade).toHaveBeenCalledWith(versions[1])
+    await user.click(screen.getByRole('button', { name: 'Enable audit version 12345678' }))
+    expect(onSetEnabled).toHaveBeenCalledWith(versions[1], true)
+  })
+
+  it('requires confirmation before disabling an enabled Skill and treats cancellation as inert', async () => {
+    const user = userEvent.setup()
+    const onSetEnabled = vi.fn()
+    render(
+      <SkillVersionTable
+        versions={versions}
+        pendingIds={[]}
+        onSetEnabled={onSetEnabled}
+        onUpgrade={vi.fn()}
+      />,
+    )
+
+    const disable = screen.getByRole('button', { name: 'Disable safe version abcdef12' })
+    expect(disable).toHaveClass('ant-btn-dangerous')
+    await user.click(disable)
+
+    expect(onSetEnabled).not.toHaveBeenCalled()
+    const dialog = screen.getByRole('dialog', { name: 'Disable safe version abcdef12' })
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+
+    expect(onSetEnabled).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog', { name: 'Disable safe version abcdef12' })).not.toBeInTheDocument()
+  })
+
+  it('disables an enabled Skill only after confirmation', async () => {
+    const user = userEvent.setup()
+    const onSetEnabled = vi.fn()
+    render(
+      <SkillVersionTable
+        versions={versions}
+        pendingIds={[]}
+        onSetEnabled={onSetEnabled}
+        onUpgrade={vi.fn()}
+      />,
+    )
+
     await user.click(screen.getByRole('button', { name: 'Disable safe version abcdef12' }))
+    const dialog = screen.getByRole('dialog', { name: 'Disable safe version abcdef12' })
+    await user.click(within(dialog).getByRole('button', { name: 'Disable' }))
+
+    expect(onSetEnabled).toHaveBeenCalledOnce()
     expect(onSetEnabled).toHaveBeenCalledWith(versions[0], false)
   })
 

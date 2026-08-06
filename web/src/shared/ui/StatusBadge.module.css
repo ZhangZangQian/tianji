@@ -12,22 +12,22 @@
 
 .statusBadge--success {
   background: var(--tianji-success-bg);
-  color: var(--tianji-success);
+  color: var(--tianji-success-text);
 }
 
 .statusBadge--warning {
   background: var(--tianji-warning-bg);
-  color: var(--tianji-warning);
+  color: var(--tianji-warning-text);
 }
 
 .statusBadge--error {
   background: var(--tianji-error-bg);
-  color: var(--tianji-error);
+  color: var(--tianji-error-text);
 }
 
 .statusBadge--info {
   background: var(--tianji-info-bg);
-  color: var(--tianji-info);
+  color: var(--tianji-info-text);
 }
 
 .statusBadge--neutral {

@@ -45,7 +45,7 @@ export function PrimaryNavigation({ collapsed, onToggle, pendingApprovals = 0 }:
   const pendingApprovalLabel = `${pendingApprovals} ${t('workspace.pending')} ${t('nav.approvals')}`
 
   return (
-    <nav aria-label="Primary navigation" className={styles.nav}>
+    <nav aria-label={t('nav.tianjiOperations')} className={styles.nav}>
       <div className={styles.nav__brand}>
         {!collapsed && <span className={styles.nav__brandText}>{t('header.appTitle')}</span>}
       </div>
@@ -94,7 +94,7 @@ export function PrimaryNavigation({ collapsed, onToggle, pendingApprovals = 0 }:
           className={styles.nav__toggle}
           type="text"
           onClick={onToggle}
-          aria-label={`${collapsed ? t('nav.expand') : t('nav.collapse')} navigation`}
+          aria-label={collapsed ? t('nav.expand') : t('nav.collapse')}
           icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
         >
           {!collapsed && t('nav.collapse')}

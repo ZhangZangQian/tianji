@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
 
 import type { WorkspaceToolCall } from '@/entities/agent-event/model/types'
 
@@ -13,6 +14,7 @@ function highlightJson(value: unknown): string {
 }
 
 export function OperationSlip({ toolCall }: { toolCall: WorkspaceToolCall }) {
+  const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const hasDetails =
     toolCall.arguments !== undefined ||
@@ -23,7 +25,7 @@ export function OperationSlip({ toolCall }: { toolCall: WorkspaceToolCall }) {
       data-testid="operation-slip"
     >
       <div
-        className={styles.opSlip__head}
+        className={`${styles.opSlip__head} ${hasDetails ? styles['opSlip__head--interactive'] : ''}`}
         role={hasDetails ? 'button' : undefined}
         tabIndex={hasDetails ? 0 : undefined}
         aria-expanded={hasDetails ? open : undefined}
@@ -42,9 +44,9 @@ export function OperationSlip({ toolCall }: { toolCall: WorkspaceToolCall }) {
         <span className={styles.opSlip__rail} aria-hidden="true" />
         <span className={styles.opSlip__name}>{toolCall.toolName}</span>
         <span className={styles.opSlip__state}>
-          {toolCall.status === 'completed' ? 'completed' : 'proposed'}
+          {t(toolCall.status === 'completed' ? 'workspace.completed' : 'workspace.proposed')}
         </span>
-        {toolCall.status === 'completed' && (
+        {hasDetails && (
           <span className={styles.opSlip__chev} aria-hidden="true">
             ▶
           </span>
@@ -54,13 +56,13 @@ export function OperationSlip({ toolCall }: { toolCall: WorkspaceToolCall }) {
         <div className={styles.opSlip__body}>
           {toolCall.arguments !== undefined && (
             <div className={styles.opSlip__well}>
-              <span className={styles.opSlip__wellLabel}>arguments</span>
+              <span className={styles.opSlip__wellLabel}>{t('workspace.arguments')}</span>
               <pre dangerouslySetInnerHTML={{ __html: highlightJson(toolCall.arguments) }} />
             </div>
           )}
           {toolCall.status === 'completed' && toolCall.result !== undefined && (
             <div className={styles.opSlip__well}>
-              <span className={styles.opSlip__wellLabel}>result</span>
+              <span className={styles.opSlip__wellLabel}>{t('workspace.result')}</span>
               <pre dangerouslySetInnerHTML={{ __html: highlightJson(toolCall.result) }} />
             </div>
           )}

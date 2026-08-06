@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RouterProvider } from 'react-router'
 
 import { useAuthStore } from '@/features/auth-session/model/auth-store'
@@ -19,6 +19,16 @@ function renderRoute(path: string) {
 
 describe('workbench routes', () => {
   afterEach(() => useAuthStore.getState().clearToken())
+
+  it('loads a lazy client route without a missing HydrateFallback warning', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    renderRoute('/workspace')
+
+    expect(await screen.findByRole('heading', { name: 'Agent workspace' })).toBeInTheDocument()
+    expect(warn).not.toHaveBeenCalledWith(
+      expect.stringContaining('No `HydrateFallback` element provided'),
+    )
+  })
 
   it('redirects the root route to the workspace', async () => {
     renderRoute('/')

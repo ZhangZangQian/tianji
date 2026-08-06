@@ -28,6 +28,13 @@ describe('workbench theme', () => {
     expect(style.getPropertyValue('--tianji-shadow-overlay')).toBe(shadowTokens.overlay)
     expect(style.getPropertyValue('--tianji-space-4')).toBe(`${spacingTokens.space4}px`)
     expect(style.getPropertyValue('--tianji-nav-width')).toBe(`${layoutTokens.navWidth}px`)
+    expect(style.getPropertyValue('--tianji-success-text')).toBe('#047857')
+    expect(style.getPropertyValue('--tianji-warning-text')).toBe('#92400E')
+    expect(style.getPropertyValue('--tianji-error-text')).toBe('#B91C1C')
+    expect(style.getPropertyValue('--tianji-info-text')).toBe('#1D4ED8')
+    expect(style.getPropertyValue('--tianji-user-bubble-link')).toBe('#C7CCFF')
+    expect(style.getPropertyValue('--tianji-user-bubble-code-bg')).toBe('#4B5563')
+    expect(style.getPropertyValue('--tianji-user-bubble-code-text')).toBe('#FCFCFD')
   })
 
   it('mirrors structural layout values onto root CSS custom properties', () => {
@@ -111,6 +118,7 @@ describe('workbench theme', () => {
     expect(style.getPropertyValue('--tianji-readable-text-max-width')).toBe(
       `${layoutTokens.readableTextMaxWidth}px`,
     )
+    expect(style.getPropertyValue('--tianji-space-16')).toBe(`${spacingTokens.space16}px`)
   })
 
   it('mirrors reusable metadata-list values onto root CSS custom properties', () => {

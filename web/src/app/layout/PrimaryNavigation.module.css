@@ -52,7 +52,7 @@
   padding: var(--tianji-edge-offset) var(--tianji-space-2);
   border-radius: var(--tianji-radius-full);
   background: var(--tianji-warning);
-  color: var(--tianji-on-guard);
+  color: var(--tianji-text-primary);
   font-size: var(--tianji-text-sm);
   font-weight: var(--tianji-font-weight-medium);
   line-height: var(--tianji-space-4);

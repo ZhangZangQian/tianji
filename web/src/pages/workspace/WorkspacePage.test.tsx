@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -55,27 +55,63 @@ describe('WorkspacePage', () => {
     expect(screen.getByRole('heading', { name: 'Agent workspace' }).closest('header')).toBeInTheDocument()
   })
 
-  it('stacks the workspace columns below the shared wide-layout breakpoint', () => {
-    const matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches: false,
-      media: query,
+  it('uses one live wide-layout query for both column stacking and the compact context rail', () => {
+    const wideQuery = '(min-width: 1280px)'
+    const listeners = new Set<(event: MediaQueryListEvent) => void>()
+    const addEventListener = vi.fn(
+      (type: string, listener: (event: MediaQueryListEvent) => void) => {
+        if (type === 'change') listeners.add(listener)
+      },
+    )
+    const removeEventListener = vi.fn(
+      (type: string, listener: (event: MediaQueryListEvent) => void) => {
+        if (type === 'change') listeners.delete(listener)
+      },
+    )
+    const wideMedia = {
+      matches: true,
+      media: wideQuery,
       onchange: null,
       addListener: vi.fn(),
       removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
+      addEventListener,
+      removeEventListener,
       dispatchEvent: vi.fn(),
-    }))
-    vi.stubGlobal(
-      'matchMedia',
-      matchMedia,
+    }
+    const matchMedia = vi.fn().mockImplementation((query: string) =>
+      query === wideQuery
+        ? wideMedia
+        : {
+            ...wideMedia,
+            matches: true,
+            media: query,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          },
     )
+    vi.stubGlobal('matchMedia', matchMedia)
 
-    const { container } = renderWorkspace()
+    const { container, unmount } = renderWorkspace()
     const layout = container.querySelector('[class*="workspace__layout"]')
 
-    expect(matchMedia).toHaveBeenCalledWith('(min-width: 1280px)')
+    expect(matchMedia).toHaveBeenCalledWith(wideQuery)
+    expect(layout?.classList).toHaveLength(1)
+    expect(screen.getByRole('complementary', { name: 'Run details' })).toBeInTheDocument()
+
+    act(() => {
+      for (const listener of listeners) {
+        listener({ matches: false, media: wideQuery } as MediaQueryListEvent)
+      }
+    })
+
     expect(layout?.classList).toHaveLength(2)
+    expect(screen.getByRole('button', { name: 'Run details' })).toBeInTheDocument()
+    expect(screen.queryByRole('complementary', { name: 'Run details' })).not.toBeInTheDocument()
+
+    const subscribedListener = addEventListener.mock.calls[0]?.[1]
+    unmount()
+    expect(removeEventListener).toHaveBeenCalledWith('change', subscribedListener)
+    expect(listeners).toHaveLength(0)
   })
 
   it('creates a conversation, streams a Run, and reaches completed state', async () => {
@@ -170,7 +206,7 @@ describe('WorkspacePage', () => {
 
     expect(streamSignals[0]?.aborted).toBe(true)
     expect(screen.getByRole('button', { name: /cancel run/i })).toBeDisabled()
-    expect(screen.getByText('Cancellation Requested')).toBeInTheDocument()
+    expect(screen.getByText('Cancellation requested')).toBeInTheDocument()
     expect(screen.queryByText('Cancelled')).not.toBeInTheDocument()
     resolveCancel?.(jsonResponse({ id: 'run-1', conversation_id: 'conversation-1', status: 'cancelled' }))
     await vi.waitFor(() => expect(screen.getByText('Cancelled')).toBeInTheDocument())
@@ -259,13 +295,14 @@ describe('WorkspacePage', () => {
     expect(streamSignals[0]?.aborted).toBe(true)
   })
 
-  it('moves the context rail into a drawer on compact layouts', async () => {
+  it('moves the context rail into a token-sized drawer on compact layouts', async () => {
     const user = userEvent.setup()
     render(<RunContextRail state={{ status: 'queued', timeline: [], evidence: [], activities: [] }} compact />)
 
     await user.click(screen.getByRole('button', { name: 'Run details' }))
 
-    expect(await screen.findByRole('dialog', { name: 'Run details' })).toBeInTheDocument()
+    const dialog = await screen.findByRole('dialog', { name: 'Run details' })
+    expect(dialog.closest('.ant-drawer-content-wrapper')).toHaveStyle({ width: '360px' })
     expect(screen.getByText('Queued')).toBeInTheDocument()
   })
 

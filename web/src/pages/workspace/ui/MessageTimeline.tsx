@@ -47,7 +47,10 @@ function MessageRow({
   const { t } = useTranslation()
   const label = author === 'user' ? t('workspace.you') : t('workspace.agent')
   return (
-    <article className={`${styles.msgRow} ${styles[`msgRow--${author}`]}`} aria-label={`${label} message`}>
+    <article
+      className={`${styles.msgRow} ${styles[`msgRow--${author}`]}`}
+      aria-label={`${label} — ${t('workspace.message')}`}
+    >
       <span className={styles.msgRow__avatar} aria-hidden="true">
         {author === 'user' ? 'U' : 'T'}
       </span>
@@ -98,7 +101,7 @@ export function MessageTimeline({
           <MessageRow key={item.id} author={item.author}>
             {item.text ? (
               <div className={styles.msgRow__text}>
-                <MarkdownMessage text={item.text} />
+                <MarkdownMessage text={item.text} inverted={item.author === 'user'} />
               </div>
             ) : (
               <div className={styles.msgRow__text}>

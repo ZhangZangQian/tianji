@@ -12,6 +12,20 @@ import {
   typographyTokens,
 } from './tokens'
 
+function relativeLuminance(hex: string): number {
+  const channels = [1, 3, 5].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16) / 255)
+  const linear = channels.map((channel) =>
+    channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4,
+  )
+  return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!
+}
+
+function contrastRatio(foreground: string, background: string): number {
+  const lighter = Math.max(relativeLuminance(foreground), relativeLuminance(background))
+  const darker = Math.min(relativeLuminance(foreground), relativeLuminance(background))
+  return (lighter + 0.05) / (darker + 0.05)
+}
+
 describe('Tianji Modern tokens', () => {
   it('exposes 12-step gray scale', () => {
     expect(Object.keys(colorTokens.gray)).toHaveLength(12)
@@ -67,6 +81,47 @@ describe('Tianji Modern tokens', () => {
     expect(layoutTokens.contentPadding).toBe(32)
     expect(layoutTokens.contextRailWidth).toBe(280)
     expect(layoutTokens.readableTextMaxWidth).toBe(480)
+    expect((layoutTokens as Record<string, unknown>).detailPanelWidth).toBe(360)
+  })
+
+  it('provides WCAG AA semantic text colors for every small status badge', () => {
+    const semanticColors = colorTokens as typeof colorTokens & {
+      successText?: string
+      warningText?: string
+      errorText?: string
+      infoText?: string
+    }
+    const pairs = [
+      [semanticColors.successText ?? '#FFFFFF', colorTokens.successBg],
+      [semanticColors.warningText ?? '#FFFFFF', colorTokens.warningBg],
+      [semanticColors.errorText ?? '#FFFFFF', colorTokens.errorBg],
+      [semanticColors.infoText ?? '#FFFFFF', colorTokens.infoBg],
+      [colorTokens.gray[8], colorTokens.gray[3]],
+      [colorTokens.accent[11], colorTokens.accent[1]],
+    ]
+
+    for (const [foreground, background] of pairs) {
+      expect(contrastRatio(foreground!, background!)).toBeGreaterThanOrEqual(4.5)
+    }
+    expect(contrastRatio(colorTokens.gray[9], colorTokens.warning)).toBeGreaterThanOrEqual(4.5)
+  })
+
+  it('provides readable link and inline-code colors for inverted user bubbles', () => {
+    const bubbleColors = colorTokens as typeof colorTokens & {
+      userBubbleLink?: string
+      userBubbleCodeBg?: string
+      userBubbleCodeText?: string
+    }
+
+    expect(
+      contrastRatio(bubbleColors.userBubbleLink ?? '#111827', colorTokens.userBubble),
+    ).toBeGreaterThanOrEqual(4.5)
+    expect(
+      contrastRatio(
+        bubbleColors.userBubbleCodeText ?? '#4B5563',
+        bubbleColors.userBubbleCodeBg ?? '#4B5563',
+      ),
+    ).toBeGreaterThanOrEqual(4.5)
   })
 
   it('defines compact metrics for inline status badges', () => {

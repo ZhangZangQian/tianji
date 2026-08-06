@@ -2,7 +2,7 @@ import { Button, Drawer } from 'antd'
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { layoutTokens, spacingTokens } from '@/app/theme/tokens'
+import { layoutTokens } from '@/app/theme/tokens'
 import type {
   WorkspaceActivity,
   WorkspaceOperation,
@@ -144,7 +144,7 @@ export function RunContextRail({ state, compact }: { state: RailState; compact: 
           title={t('workspace.runDetails')}
           open={open}
           onClose={() => setOpen(false)}
-          size={layoutTokens.contextRailWidth + spacingTokens.space20}
+          size={layoutTokens.detailPanelWidth}
         >
           {content}
         </Drawer>

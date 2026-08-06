@@ -1,4 +1,3 @@
-import { Grid } from 'antd'
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
@@ -39,9 +38,9 @@ export function WorkspacePage() {
   const cancelRun = useCancelRun()
   const approvalDecision = useApprovalDecision()
   const streamClient = useMemo(() => new RunStreamClient(), [])
-  const screens = Grid.useBreakpoint()
-  const compactRail = screens.md === false
-  const stackedLayout = !useMediaQuery(`(min-width: ${layoutTokens.wideLayoutMinWidth}px)`)
+  const wideLayout = useMediaQuery(`(min-width: ${layoutTokens.wideLayoutMinWidth}px)`)
+  const compactRail = !wideLayout
+  const stackedLayout = !wideLayout
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const applySuggestion = (text: string) => {
     setDraft(text)

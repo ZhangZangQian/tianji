@@ -22,7 +22,7 @@ describe('RunContextRail', () => {
       />,
     )
 
-    expect(screen.getByText('Waiting Approval').closest('[role="status"]')).not.toBeNull()
+    expect(screen.getByText('Approval required').closest('[role="status"]')).not.toBeNull()
     expect(screen.getByText('1 pending').closest('[role="status"]')).not.toBeNull()
   })
 

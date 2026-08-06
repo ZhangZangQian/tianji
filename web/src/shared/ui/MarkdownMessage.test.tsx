@@ -1,7 +1,13 @@
+/// <reference types="node" />
+
+import { readFileSync } from 'node:fs'
+
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import { MarkdownMessage } from './MarkdownMessage'
+
+const markdownCss = readFileSync('src/shared/ui/markdown.css', 'utf8')
 
 describe('MarkdownMessage', () => {
   it('renders bold and inline code as elements', () => {
@@ -28,6 +34,24 @@ describe('MarkdownMessage', () => {
     const highlighted = document.querySelector('code.hljs')
     expect(highlighted).not.toBeNull()
     expect(highlighted?.textContent).toContain('console.log')
+  })
+
+  it('keeps inverted fenced code and highlighted spans on the dark code surface', () => {
+    render(<MarkdownMessage inverted text={'```js\nconst healthy = true\n```'} />)
+
+    const pre = document.querySelector('.tianji-markdown--inverted pre')
+    const highlighted = pre?.querySelector('code.hljs')
+    const syntaxSpan = highlighted?.querySelector('span')
+
+    expect(pre).not.toBeNull()
+    expect(highlighted).not.toBeNull()
+    expect(syntaxSpan).not.toBeNull()
+    expect(markdownCss).toMatch(
+      /\.tianji-markdown--inverted pre\s*{[^}]*background:\s*var\(--tianji-user-bubble-code-bg\)/,
+    )
+    expect(markdownCss).toMatch(
+      /\.tianji-markdown--inverted pre code\.hljs \*\s*{[^}]*color:\s*var\(--tianji-user-bubble-code-text\)/,
+    )
   })
 
   it('escapes raw HTML instead of executing it', () => {

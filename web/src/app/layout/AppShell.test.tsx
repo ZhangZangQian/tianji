@@ -17,15 +17,15 @@ it('provides accessible primary navigation and manual collapse', async () => {
   const user = userEvent.setup()
   renderShell()
 
-  const navigation = screen.getByRole('navigation', { name: /primary/i })
+  const navigation = screen.getByRole('navigation', { name: 'Tianji Operations' })
   const sider = navigation.closest('aside')
   expect(sider).toHaveStyle({ width: '240px' })
   expect(screen.getByRole('link', { name: 'Workspace' })).toBeInTheDocument()
 
-  await user.click(screen.getByRole('button', { name: /collapse navigation/i }))
+  await user.click(screen.getByRole('button', { name: 'Collapse' }))
 
   expect(sider).toHaveStyle({ width: '64px' })
-  expect(screen.getByRole('button', { name: /expand navigation/i })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Expand' })).toBeInTheDocument()
 })
 
 it('collapses at the Ant Design lg breakpoint', () => {
@@ -47,7 +47,7 @@ it('collapses at the Ant Design lg breakpoint', () => {
     for (const listener of listeners) listener({ matches: true } as MediaQueryListEvent)
   })
 
-  expect(screen.getByRole('navigation', { name: /primary/i }).closest('aside')).toHaveStyle({
+  expect(screen.getByRole('navigation', { name: 'Tianji Operations' }).closest('aside')).toHaveStyle({
     width: '64px',
   })
 })

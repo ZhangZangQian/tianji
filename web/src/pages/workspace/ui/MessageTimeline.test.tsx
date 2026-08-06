@@ -1,9 +1,9 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { sortTimeline } from '@/entities/agent-event/model/workspace-reducer'
-import '@/shared/i18n'
+import i18n from '@/shared/i18n'
 
 import { MessageTimeline } from './MessageTimeline'
 
@@ -12,6 +12,10 @@ function onDecision(): Promise<void> {
 }
 
 describe('MessageTimeline', () => {
+  afterEach(async () => {
+    await i18n.changeLanguage('en-US')
+  })
+
   it('offers localized suggestions that submit their selected prompt from the empty state', async () => {
     const user = userEvent.setup()
     const onSuggestion = vi.fn()
@@ -43,12 +47,36 @@ describe('MessageTimeline', () => {
         onApprovalDecision={onDecision}
       />,
     )
-    expect(within(screen.getByRole('article', { name: 'You message' })).getByText('U')).toBeInTheDocument()
     expect(
-      within(screen.getByRole('article', { name: 'Agent message' })).getByText('T'),
+      within(screen.getByRole('article', { name: 'You — Message' })).getByText('U'),
+    ).toBeInTheDocument()
+    expect(
+      within(screen.getByRole('article', { name: 'Agent — Message' })).getByText('T'),
     ).toBeInTheDocument()
     expect(screen.getByText('status').closest('strong')).not.toBeNull()
     expect(screen.getByText('healthy').closest('strong')).not.toBeNull()
+    const userMarkdown = screen.getByText('status').closest('.tianji-markdown')
+    const agentMarkdown = screen.getByText('healthy').closest('.tianji-markdown')
+    expect(userMarkdown).toHaveClass('tianji-markdown--inverted')
+    expect(agentMarkdown).not.toHaveClass('tianji-markdown--inverted')
+  })
+
+  it('localizes message accessible names in Chinese', async () => {
+    await i18n.changeLanguage('zh-CN')
+    render(
+      <MessageTimeline
+        items={[
+          { kind: 'message', position: null, id: 'u1', author: 'user', text: '状态?' },
+          { kind: 'message', position: 3, id: 'a1', author: 'agent', text: '正常' },
+        ]}
+        approvalsDisabled={false}
+        onApprovalDecision={onDecision}
+      />,
+    )
+
+    expect(screen.getByRole('article', { name: '你 — 消息' })).toBeInTheDocument()
+    expect(screen.getByRole('article', { name: 'Agent — 消息' })).toBeInTheDocument()
+    expect(screen.queryByLabelText(/message/i)).not.toBeInTheDocument()
   })
 
   it('keeps the waiting placeholder for an empty agent message', () => {

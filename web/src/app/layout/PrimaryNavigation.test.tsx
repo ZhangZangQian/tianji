@@ -1,5 +1,5 @@
 import { render, screen } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router'
 
 import i18n from '@/shared/i18n'
@@ -21,6 +21,10 @@ function renderNavigation({ collapsed = false, pendingApprovals = 0 } = {}) {
 
 describe('PrimaryNavigation', () => {
   beforeEach(async () => {
+    await i18n.changeLanguage('en-US')
+  })
+
+  afterEach(async () => {
     await i18n.changeLanguage('en-US')
   })
 
@@ -51,5 +55,14 @@ describe('PrimaryNavigation', () => {
 
     expect(indicator).toHaveClass(styles['nav__badge--dot'])
     expect(indicator.closest('.ant-menu-title-content')).toBeNull()
+  })
+
+  it('localizes the navigation and toggle accessible names in Chinese', async () => {
+    await i18n.changeLanguage('zh-CN')
+    renderNavigation()
+
+    expect(screen.getByRole('navigation', { name: 'Tianji 运维' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '收起' })).toBeInTheDocument()
+    expect(screen.queryByLabelText(/navigation/i)).not.toBeInTheDocument()
   })
 })

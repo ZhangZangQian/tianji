@@ -252,6 +252,12 @@ describe('SkillAdministration', () => {
 
     expect(await screen.findByText('Enabled')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Disable safe version abcdef12' }))
+    await user.click(
+      within(screen.getByRole('dialog', { name: 'Disable safe version abcdef12' })).getByRole(
+        'button',
+        { name: 'Disable' },
+      ),
+    )
     expect(await screen.findByText('Disabled')).toBeInTheDocument()
     expect(fetchMock).toHaveBeenCalledTimes(5)
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([

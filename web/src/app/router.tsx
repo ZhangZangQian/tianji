@@ -13,6 +13,7 @@ const routes: RouteObject[] = [
   {
     path: '/',
     element: createElement(AppShell),
+    hydrateFallbackElement: createElement(AppShell),
     errorElement: createElement(RouteErrorPage),
     children: [
       { index: true, element: createElement(Navigate, { to: '/workspace', replace: true }) },
