@@ -109,14 +109,19 @@ export const layoutTokens = {
   fullHeight: '100%',
   zero: 0,
   displayFlex: 'flex',
+  displayGrid: 'grid',
   flexDirectionColumn: 'column',
   alignStart: 'flex-start',
   alignCenter: 'center',
+  alignBaseline: 'baseline',
   justifyCenter: 'center',
   justifyBetween: 'space-between',
   textAlignCenter: 'center',
   flexGrow: 1,
   flexShrink: 0,
+  metadataLabelWidth: 120,
+  gridAutoFill: '1fr',
+  wordBreak: 'break-word',
 } as const
 
 /** Component-level measurements for compact inline status labels. */

@@ -103,6 +103,23 @@ describe('workbench theme', () => {
     )
   })
 
+  it('mirrors reusable metadata-list values onto root CSS custom properties', () => {
+    applyWorkbenchCssVars()
+
+    const { style } = document.documentElement
+    expect(style.getPropertyValue('--tianji-text-xs')).toBe(`${typographyTokens.textXs}px`)
+    expect(style.getPropertyValue('--tianji-font-weight-regular')).toBe(
+      String(typographyTokens.weightRegular),
+    )
+    expect(style.getPropertyValue('--tianji-display-grid')).toBe(layoutTokens.displayGrid)
+    expect(style.getPropertyValue('--tianji-align-baseline')).toBe(layoutTokens.alignBaseline)
+    expect(style.getPropertyValue('--tianji-metadata-label-width')).toBe(
+      `${layoutTokens.metadataLabelWidth}px`,
+    )
+    expect(style.getPropertyValue('--tianji-grid-auto-fill')).toBe(layoutTokens.gridAutoFill)
+    expect(style.getPropertyValue('--tianji-word-break')).toBe(layoutTokens.wordBreak)
+  })
+
   it('preserves legacy CSS variables while shipped styles migrate', () => {
     applyWorkbenchCssVars()
 
