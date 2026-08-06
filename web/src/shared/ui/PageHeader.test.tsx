@@ -5,9 +5,9 @@ import { PageHeader } from './PageHeader'
 
 describe('PageHeader', () => {
   it('renders the supplied title as the page heading', () => {
-    render(<PageHeader title="Sessions" />)
+    render(<PageHeader id="sessions-title" title="Sessions" />)
 
-    expect(screen.getByRole('heading', { level: 1, name: 'Sessions' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'Sessions' })).toHaveAttribute('id', 'sessions-title')
   })
 
   it('renders the supplied subtitle', () => {

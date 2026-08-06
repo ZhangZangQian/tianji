@@ -35,7 +35,7 @@ export function AdminPage() {
   }
   return (
     <section aria-labelledby="admin-title">
-      <PageHeader title={t('admin.title')} subtitle={t('admin.description')} />
+      <PageHeader id="admin-title" title={t('admin.title')} subtitle={t('admin.description')} />
       <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
         <CatalogCard
           title={t('admin.clusters')}
