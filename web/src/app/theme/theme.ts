@@ -70,6 +70,10 @@ export function applyWorkbenchCssVars(): void {
     '--tianji-content-max-width': `${layoutTokens.contentMaxWidth}px`,
     '--tianji-content-padding': `${layoutTokens.contentPadding}px`,
     '--tianji-context-rail-width': `${layoutTokens.contextRailWidth}px`,
+    '--tianji-viewport-height': layoutTokens.viewportHeight,
+    '--tianji-edge-offset': `${layoutTokens.edgeOffset}px`,
+    '--tianji-border-width': `${layoutTokens.borderWidth}px`,
+    '--tianji-topbar-z-index': String(layoutTokens.topbarZIndex),
     // Temporary aliases for existing custom CSS and inline styles.
     '--tianji-ink': colorTokens.gray[9],
     '--tianji-ink-2': colorTokens.gray[8],

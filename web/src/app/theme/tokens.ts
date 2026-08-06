@@ -97,6 +97,10 @@ export const layoutTokens = {
   contentMaxWidth: 1200,
   contentPadding: 32,
   contextRailWidth: 280,
+  viewportHeight: '100vh',
+  edgeOffset: 0,
+  borderWidth: 1,
+  topbarZIndex: 30,
 } as const
 
 /** Status → semantic color mapping for Run/Incident/Approval badges. */

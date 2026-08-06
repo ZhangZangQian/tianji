@@ -1,33 +1,33 @@
 .appShell {
-  min-height: 100vh;
+  min-height: var(--tianji-viewport-height);
   background: var(--tianji-bg-canvas);
 }
 
 .appShell__sider {
   position: sticky;
-  top: 0;
-  height: 100vh;
+  top: var(--tianji-edge-offset);
+  height: var(--tianji-viewport-height);
   background: var(--tianji-bg-surface);
-  border-right: 1px solid var(--tianji-border-subtle);
+  border-right: var(--tianji-border-width) solid var(--tianji-border-subtle);
 }
 
 .appShell__topbar {
   position: sticky;
-  top: 0;
-  z-index: 30;
+  top: var(--tianji-edge-offset);
+  z-index: var(--tianji-topbar-z-index);
   height: var(--tianji-topbar-height);
   line-height: var(--tianji-topbar-height);
-  padding: 0 var(--tianji-space-6);
+  padding: var(--tianji-edge-offset) var(--tianji-space-6);
   background: var(--tianji-bg-surface);
-  border-bottom: 1px solid var(--tianji-border-subtle);
+  border-bottom: var(--tianji-border-width) solid var(--tianji-border-subtle);
 }
 
 .appShell__content {
   padding: var(--tianji-content-padding);
-  min-width: 0;
+  min-width: var(--tianji-edge-offset);
 }
 
 .appShell__contentInner {
   max-width: var(--tianji-content-max-width);
-  margin: 0 auto;
+  margin: var(--tianji-edge-offset) auto;
 }

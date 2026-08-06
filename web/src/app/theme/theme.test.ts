@@ -29,6 +29,16 @@ describe('workbench theme', () => {
     expect(style.getPropertyValue('--tianji-nav-width')).toBe(`${layoutTokens.navWidth}px`)
   })
 
+  it('mirrors structural layout values onto root CSS custom properties', () => {
+    applyWorkbenchCssVars()
+
+    const { style } = document.documentElement
+    expect(style.getPropertyValue('--tianji-viewport-height')).toBe('100vh')
+    expect(style.getPropertyValue('--tianji-edge-offset')).toBe('0px')
+    expect(style.getPropertyValue('--tianji-border-width')).toBe('1px')
+    expect(style.getPropertyValue('--tianji-topbar-z-index')).toBe('30')
+  })
+
   it('preserves legacy CSS variables while shipped styles migrate', () => {
     applyWorkbenchCssVars()
 
