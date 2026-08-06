@@ -41,6 +41,30 @@ describe('workbench theme', () => {
     expect(style.getPropertyValue('--tianji-letter-spacing-normal')).toBe('0px')
   })
 
+  it('mirrors PageHeader typography and structural values onto root CSS custom properties', () => {
+    applyWorkbenchCssVars()
+
+    const { style } = document.documentElement
+    expect(style.getPropertyValue('--tianji-text-md')).toBe(`${typographyTokens.textMd}px`)
+    expect(style.getPropertyValue('--tianji-text-xl')).toBe(`${typographyTokens.textXl}px`)
+    expect(style.getPropertyValue('--tianji-font-weight-semibold')).toBe(
+      String(typographyTokens.weightSemibold),
+    )
+    expect(style.getPropertyValue('--tianji-line-height-tight')).toBe(
+      String(typographyTokens.lineHeightTight),
+    )
+    expect(style.getPropertyValue('--tianji-line-height-base')).toBe(
+      String(typographyTokens.lineHeightBase),
+    )
+    expect(style.getPropertyValue('--tianji-zero')).toBe(String(layoutTokens.zero))
+    expect(style.getPropertyValue('--tianji-display-flex')).toBe(layoutTokens.displayFlex)
+    expect(style.getPropertyValue('--tianji-align-start')).toBe(layoutTokens.alignStart)
+    expect(style.getPropertyValue('--tianji-align-center')).toBe(layoutTokens.alignCenter)
+    expect(style.getPropertyValue('--tianji-justify-between')).toBe(layoutTokens.justifyBetween)
+    expect(style.getPropertyValue('--tianji-flex-grow')).toBe(String(layoutTokens.flexGrow))
+    expect(style.getPropertyValue('--tianji-flex-shrink')).toBe(String(layoutTokens.flexShrink))
+  })
+
   it('preserves legacy CSS variables while shipped styles migrate', () => {
     applyWorkbenchCssVars()
 

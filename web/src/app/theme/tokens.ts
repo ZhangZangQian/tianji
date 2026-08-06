@@ -57,6 +57,8 @@ export const typographyTokens = {
   text2xl: 24,
   text3xl: 30,
   text4xl: 36,
+  lineHeightTight: 1.3,
+  lineHeightBase: 1.5,
   letterSpacingNormal: 0,
   weightRegular: 400,
   weightMedium: 500,
@@ -103,6 +105,13 @@ export const layoutTokens = {
   borderWidth: 1,
   topbarZIndex: 30,
   fullHeight: '100%',
+  zero: 0,
+  displayFlex: 'flex',
+  alignStart: 'flex-start',
+  alignCenter: 'center',
+  justifyBetween: 'space-between',
+  flexGrow: 1,
+  flexShrink: 0,
 } as const
 
 /** Status → semantic color mapping for Run/Incident/Approval badges. */
