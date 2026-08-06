@@ -55,24 +55,26 @@ describe('WorkspacePage', () => {
     expect(screen.getByRole('heading', { name: 'Agent workspace' }).closest('header')).toBeInTheDocument()
   })
 
-  it('stacks the workspace columns when the shared layout breakpoint matches', () => {
+  it('stacks the workspace columns below the shared wide-layout breakpoint', () => {
+    const matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }))
     vi.stubGlobal(
       'matchMedia',
-      vi.fn().mockImplementation((query: string) => ({
-        matches: query.includes('1279px'),
-        media: query,
-        onchange: null,
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-        dispatchEvent: vi.fn(),
-      })),
+      matchMedia,
     )
 
     const { container } = renderWorkspace()
     const layout = container.querySelector('[class*="workspace__layout"]')
 
+    expect(matchMedia).toHaveBeenCalledWith('(min-width: 1280px)')
     expect(layout?.classList).toHaveLength(2)
   })
 

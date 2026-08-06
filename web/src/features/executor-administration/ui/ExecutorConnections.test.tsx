@@ -52,7 +52,7 @@ describe('ExecutorConnections', () => {
       },
     ])))
 
-    renderFeature()
+    const { container } = renderFeature()
 
     expect(await screen.findByText('payments-prod')).toBeInTheDocument()
     expect(screen.getByText('executor-7')).toBeInTheDocument()
@@ -63,6 +63,7 @@ describe('ExecutorConnections', () => {
     expect(screen.getByText('Not assigned')).toBeInTheDocument()
     expect(screen.getAllByText('Never')).toHaveLength(2)
     expect(screen.queryByText('memory-only-token')).not.toBeInTheDocument()
+    expect(container.querySelector('table')).toHaveStyle({ width: '760px' })
   })
 
   it('shows an explicit loading state while the request is pending', () => {

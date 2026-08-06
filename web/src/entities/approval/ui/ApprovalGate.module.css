@@ -19,7 +19,7 @@
   display: flex;
   align-items: center;
   gap: var(--tianji-space-3);
-  padding: var(--tianji-space-4) var(--tianji-space-6) 0;
+  padding: var(--tianji-space-4) var(--tianji-space-6) var(--tianji-zero);
 }
 
 .approvalGate__hint {
@@ -32,7 +32,7 @@
 }
 
 .approvalGate__summary {
-  margin: 0 0 var(--tianji-space-3);
+  margin: var(--tianji-zero) var(--tianji-zero) var(--tianji-space-3);
   font-size: var(--tianji-text-base);
   font-weight: var(--tianji-font-weight-medium);
   color: var(--tianji-text-strong);
@@ -48,7 +48,7 @@
 }
 
 .approvalGate__preview pre {
-  margin: 0;
+  margin: var(--tianji-zero);
   font-family: var(--tianji-font-mono);
   font-size: var(--tianji-text-xs);
   line-height: var(--tianji-line-height-base);
@@ -65,7 +65,7 @@
 }
 
 .approvalGate__error {
-  margin: 0 0 var(--tianji-space-3);
+  margin: var(--tianji-zero) var(--tianji-zero) var(--tianji-space-3);
   font-size: var(--tianji-text-sm);
   color: var(--tianji-error);
 }

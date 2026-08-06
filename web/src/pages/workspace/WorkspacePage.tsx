@@ -41,7 +41,7 @@ export function WorkspacePage() {
   const streamClient = useMemo(() => new RunStreamClient(), [])
   const screens = Grid.useBreakpoint()
   const compactRail = screens.md === false
-  const stackedLayout = useMediaQuery(`(max-width: ${layoutTokens.wideLayoutMinWidth - 1}px)`)
+  const stackedLayout = !useMediaQuery(`(min-width: ${layoutTokens.wideLayoutMinWidth}px)`)
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const applySuggestion = (text: string) => {
     setDraft(text)

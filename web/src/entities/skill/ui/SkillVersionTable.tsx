@@ -107,7 +107,7 @@ export function SkillVersionTable({ versions, pendingIds, onSetEnabled, onUpgrad
       onRow={(version) => ({ 'aria-busy': pendingIds.includes(version.id) })}
       pagination={false}
       rowKey="id"
-      scroll={{ x: 'max-content' }}
+      scroll={{ x: layoutTokens.detailTableScrollWidth }}
       size="small"
     />
   )

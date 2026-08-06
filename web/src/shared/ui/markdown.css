@@ -10,11 +10,11 @@
 }
 
 .tianji-markdown > :first-child {
-  margin-top: 0;
+  margin-top: var(--tianji-zero);
 }
 
 .tianji-markdown > :last-child {
-  margin-bottom: 0;
+  margin-bottom: var(--tianji-zero);
 }
 
 .tianji-markdown p,
@@ -24,7 +24,7 @@
 .tianji-markdown blockquote,
 .tianji-markdown dl,
 .tianji-markdown dd {
-  margin: var(--tianji-space-2) 0;
+  margin: var(--tianji-space-2) var(--tianji-zero);
 }
 
 .tianji-markdown h1,
@@ -33,7 +33,7 @@
 .tianji-markdown h4,
 .tianji-markdown h5,
 .tianji-markdown h6 {
-  margin: var(--tianji-space-3) 0 var(--tianji-space-2);
+  margin: var(--tianji-space-3) var(--tianji-zero) var(--tianji-space-2);
   line-height: var(--tianji-line-height-tight);
 }
 
@@ -64,7 +64,7 @@
 
 .tianji-markdown pre code {
   background: transparent;
-  padding: 0;
+  padding: var(--tianji-zero);
 }
 
 .tianji-markdown table {
@@ -80,7 +80,7 @@
 
 .tianji-markdown blockquote {
   border-left: var(--tianji-space-1) solid var(--tianji-hair-2);
-  margin: 0;
+  margin: var(--tianji-zero);
   padding-left: var(--tianji-space-3);
   opacity: 0.9;
 }

@@ -211,3 +211,169 @@ Implementation commit hash: `f4458cd`.
 ## Concerns
 
 None.
+
+## Fix Round 1
+
+### Findings addressed
+
+1. Replaced `ExecutorConnections`' raw nested `scroll={{ x: 760 }}` with
+   `layoutTokens.compactTableScrollWidth` and extended scan coverage to nested
+   dimension/style props.
+2. Replaced the breakpoint arithmetic expression
+   ``${layoutTokens.wideLayoutMinWidth - 1}px`` with the exact token-valued
+   `(min-width: 1280px)` query and inverted the match for stacked layouts.
+3. Replaced production unitless zero margin/padding values in
+   `ApprovalGate.module.css`, `markdown.css`, and `workbench.css` with the
+   existing `--tianji-zero` bridge. Structural keywords and unrelated numeric
+   syntax were left literal.
+4. Restored `SkillVersionTable`'s prior numeric horizontal scroll behavior via
+   `layoutTokens.detailTableScrollWidth` instead of `max-content`.
+
+The review's minor observations concerning subscription-depth coverage,
+drawer-width semantic coupling, and OperationSlip pointer affordance remain
+deferred as directed.
+
+### Documentation check
+
+Current Ant Design 6.5.0 documentation was fetched through Context7
+(`/ant-design/ant-design/6.5.0`). It confirms that `Table.scroll.x` accepts a
+number or `max-content`, and recommends a fixed numeric/percentage value for
+controlled horizontal scrolling. That supports restoring the previous numeric
+contracts instead of retaining the behavior-changing keyword.
+
+### TDD RED/GREEN evidence
+
+#### Numeric table scroll behavior
+
+- RED command:
+  `npm test -- --run src/entities/skill/ui/SkillVersionTable.test.tsx src/features/executor-administration/ui/ExecutorConnections.test.tsx`.
+- Result: 1/2 files failed, 1/9 tests failed. The real rendered skill table
+  reported `width: max-content` instead of the independently specified
+  `width: 880px`. The executor table's new `760px` assertion passed, confirming
+  existing runtime behavior while exposing its raw production source value.
+- GREEN: after adding reusable compact/detail table-scroll tokens and wiring
+  both components to them, the same command passed 2/2 files and 9/9 tests.
+
+#### Exact breakpoint query without subtraction
+
+- RED command: `npm test -- --run src/pages/workspace/WorkspacePage.test.tsx`.
+- Result: 1/12 tests failed. The captured call was
+  `(max-width: 1279px)`, not the required `(min-width: 1280px)`.
+- GREEN: after querying the shared minimum directly and inverting the returned
+  wide-layout match for `stackedLayout`, the suite passed 1/1 files and 12/12
+  tests. The below-breakpoint rendered layout retained its stacked modifier.
+
+The unitless-zero replacements are mechanical, behavior-preserving CSS token
+migrations and were verified by scans rather than source-text tests.
+
+### Enhanced scan commands and results
+
+All commands ran from `web/`.
+
+Nested numeric dimension/style properties:
+
+```bash
+rg -n --glob '*.{tsx,ts}' \
+  '(scroll|style|styles|bodyStyle|rootStyle|size|width|height|minWidth|maxWidth|minHeight|maxHeight)\s*=\s*\{?\{[^}\n]*(x|y|width|height|minWidth|maxWidth|minHeight|maxHeight|size)?\s*:\s*[0-9]+' \
+  src | grep -v '\.test\.'
+```
+
+Result: no output (status 1). This scan covers the `scroll={{ x: 760 }}` shape
+missed by the first pass.
+
+Unitless zero spacing:
+
+```bash
+rg -n --glob '*.css' \
+  '^\s*(padding|padding-(top|right|bottom|left|block|inline)(-(start|end))?|margin|margin-(top|right|bottom|left|block|inline)(-(start|end))?|gap|row-gap|column-gap):[^;]*(^|[[:space:]])0([[:space:];]|$)' \
+  src
+```
+
+Result: no output (status 1). Twelve former results were reviewed and migrated:
+four in `ApprovalGate.module.css`, six in `markdown.css`, and two reset values
+in `workbench.css`.
+
+Arithmetic in interpolated production dimensions:
+
+```bash
+rg -n --glob '*.{tsx,ts}' \
+  '\$\{[^}]*[+*/-]\s*[0-9]+[^}]*\}(px|rem|em|vh|vw)' \
+  src | grep -v '\.test\.'
+```
+
+Result: no output (status 1).
+
+The original color, font, and off-scale pixel-spacing commands, plus the broad
+CSS dimension/color/numeric-typography and deferred-symbol scans, all returned
+no output (status 1). The label scan returned only
+`RunContextRail.module.css: text-transform: none;`, the permitted exception.
+
+### Files changed
+
+- `web/src/app/theme/tokens.ts`
+- `web/src/app/theme/workbench.css`
+- `web/src/entities/approval/ui/ApprovalGate.module.css`
+- `web/src/entities/skill/ui/SkillVersionTable.tsx`
+- `web/src/entities/skill/ui/SkillVersionTable.test.tsx`
+- `web/src/features/executor-administration/ui/ExecutorConnections.tsx`
+- `web/src/features/executor-administration/ui/ExecutorConnections.test.tsx`
+- `web/src/pages/workspace/WorkspacePage.tsx`
+- `web/src/pages/workspace/WorkspacePage.test.tsx`
+- `web/src/shared/ui/markdown.css`
+- `.superpowers/sdd/2026-08-06-tianji-modern-ui/task-5.1-report.md`
+
+The unrelated dirty `task-1.2-report.md` remains unstaged and excluded.
+
+### Verification
+
+Focused bundle after all fixes:
+
+```text
+npm test -- --run src/entities/skill/ui/SkillVersionTable.test.tsx \
+  src/features/executor-administration/ui/ExecutorConnections.test.tsx \
+  src/pages/workspace/WorkspacePage.test.tsx
+
+Test Files  3 passed (3)
+Tests       21 passed (21)
+```
+
+Fresh full trio:
+
+```text
+npm run typecheck
+  tsc -b --pretty false
+  exit 0
+
+npm run lint
+  eslint . --max-warnings 0
+  exit 0
+
+npm test -- --run
+  Test Files  38 passed (38)
+  Tests       192 passed (192)
+  Duration    13.58s
+  exit 0
+```
+
+`git diff --check` produced no output.
+
+### Self-review
+
+- Verified both table tests assert actual rendered table widths, so replacing a
+  numeric `scroll.x` with `max-content` or another value breaks the contract.
+- Confirmed the table-scroll tokens are reusable semantic tiers and preserve
+  each component's prior numeric behavior exactly.
+- Confirmed the workspace query contains the token value directly and has no
+  subtraction; below-wide layouts still receive the stacked class.
+- Reviewed every unitless zero match and changed only spacing/reset visual
+  decisions, leaving structural syntax outside the scan untouched.
+- Re-ran original and enhanced scans after the complete fix.
+- Confirmed only the unrelated Task 1.2 report remains outside the scoped diff.
+
+### Commit
+
+Fix Round 1 implementation commit: `PENDING`.
+
+### Concerns
+
+None.

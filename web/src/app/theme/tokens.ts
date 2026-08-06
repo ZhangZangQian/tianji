@@ -104,6 +104,8 @@ export const layoutTokens = {
   narrowColumnWidth: 120,
   standardColumnWidth: 160,
   wideColumnWidth: 240,
+  compactTableScrollWidth: 760,
+  detailTableScrollWidth: 880,
   viewportHeight: '100vh',
   edgeOffset: 0,
   borderWidth: 1,

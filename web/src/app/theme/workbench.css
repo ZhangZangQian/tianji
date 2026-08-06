@@ -16,8 +16,8 @@
 
 html,
 body {
-  margin: 0;
-  padding: 0;
+  margin: var(--tianji-zero);
+  padding: var(--tianji-zero);
 }
 
 body {

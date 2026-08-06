@@ -36,7 +36,7 @@ describe('SkillVersionTable', () => {
     const onSetEnabled = vi.fn()
     const onUpgrade = vi.fn()
 
-    render(
+    const { container } = render(
       <SkillVersionTable
         versions={versions}
         pendingIds={[]}
@@ -53,6 +53,7 @@ describe('SkillVersionTable', () => {
     expect(screen.getByText('Disabled')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Disable safe version abcdef12' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Enable audit version 12345678' })).toBeInTheDocument()
+    expect(container.querySelector('table')).toHaveStyle({ width: '880px' })
 
     await user.click(screen.getByRole('button', { name: 'Upgrade audit version 12345678' }))
     expect(onUpgrade).toHaveBeenCalledWith(versions[1])

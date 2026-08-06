@@ -2,6 +2,7 @@ import { Alert, Card, Space, Spin, Table, Tag, Typography } from 'antd'
 import type { TableColumnsType } from 'antd'
 import { useTranslation } from 'react-i18next'
 
+import { layoutTokens } from '@/app/theme/tokens'
 import type { ExecutorConnection } from '@/entities/executor/model/types'
 import { useExecutorConnections } from '@/features/executor-administration/api/useExecutorConnections'
 
@@ -70,7 +71,7 @@ export function ExecutorConnections() {
           locale={{ emptyText: t('executor.noConnections') }}
           pagination={false}
           rowKey={(connection) => `${connection.cluster_id}:${connection.executor_id ?? 'unassigned'}`}
-          scroll={{ x: 760 }}
+          scroll={{ x: layoutTokens.compactTableScrollWidth }}
           size="small"
         />
       )}
