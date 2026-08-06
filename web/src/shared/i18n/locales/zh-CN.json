@@ -37,7 +37,7 @@
   "executor.notAssigned": "未分配",
   "executor.requestFailed": "Executor 连接请求失败",
   "executor.title": "Executor 连接",
-  "header.appTitle": "智能运维 Agent",
+  "header.appTitle": "天机",
   "header.pilot": "Pilot",
   "nav.workspace": "工作台",
   "nav.sessions": "会话",

@@ -18,7 +18,7 @@ afterEach(async () => {
 describe('AppHeader', () => {
   it('renders title and readiness', () => {
     render(<AppHeader />)
-    expect(screen.getByText('Intelligent Operations Agent')).toBeInTheDocument()
+    expect(screen.getByText('Tianji')).toBeInTheDocument()
     expect(screen.getByText('API ready')).toBeInTheDocument()
     expect(screen.queryByText('Authenticated session')).not.toBeInTheDocument()
   })
@@ -26,7 +26,7 @@ describe('AppHeader', () => {
   it('uses the modern brand and static status presentation', () => {
     render(<AppHeader />)
 
-    expect(screen.getByText('Intelligent Operations Agent')).toHaveClass(styles.appHeader__brand)
+    expect(screen.getByText('Tianji')).toHaveClass(styles.appHeader__brand)
     expect(screen.getByText('API ready').previousElementSibling).toHaveClass(styles.appHeader__statusDot)
   })
 
@@ -44,6 +44,6 @@ describe('AppHeader', () => {
     await user.click(screen.getByText('中文'))
     expect(localStorage.getItem('tianji.locale')).toBe('zh-CN')
     expect(document.documentElement.lang).toBe('zh-CN')
-    expect(await screen.findByText('智能运维 Agent')).toBeInTheDocument()
+    expect(await screen.findByText('天机')).toBeInTheDocument()
   })
 })

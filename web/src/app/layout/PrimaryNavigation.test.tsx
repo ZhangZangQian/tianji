@@ -27,7 +27,7 @@ describe('PrimaryNavigation', () => {
   it('renders the translated app title only while expanded', () => {
     const { rerender } = renderNavigation()
 
-    expect(screen.getByText('Intelligent Operations Agent')).toBeInTheDocument()
+    expect(screen.getByText('Tianji')).toBeInTheDocument()
 
     rerender(
       <MemoryRouter initialEntries={['/approvals']}>
@@ -35,7 +35,7 @@ describe('PrimaryNavigation', () => {
       </MemoryRouter>,
     )
 
-    expect(screen.queryByText('Intelligent Operations Agent')).not.toBeInTheDocument()
+    expect(screen.queryByText('Tianji')).not.toBeInTheDocument()
   })
 
   it('shows the pending approval count while expanded', () => {

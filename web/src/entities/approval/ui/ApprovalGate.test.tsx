@@ -111,6 +111,11 @@ describe('ApprovalGate', () => {
     expect(container.querySelector('script')).toBeNull()
     expect(container.querySelectorAll('.tj-json-flag')).toHaveLength(1)
     expect(container.querySelectorAll('.tj-json-comment')).toHaveLength(2)
-    expect(container.querySelector('[class*="tj-k"], [class*="tj-s"], [class*="tj-dim"]')).toBeNull()
+    const syntaxClassPrefix = ['tj', ''].join('-')
+    const syntaxClasses = Array.from(container.querySelectorAll('[class]'))
+      .flatMap((element) => Array.from(element.classList))
+      .filter((className) => className.startsWith(syntaxClassPrefix))
+
+    expect(new Set(syntaxClasses)).toEqual(new Set(['tj-json-flag', 'tj-json-comment']))
   })
 })
