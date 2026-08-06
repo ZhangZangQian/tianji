@@ -48,6 +48,12 @@ describe('WorkspacePage', () => {
     expect(screen.getByText('No active Run')).toBeInTheDocument()
   })
 
+  it('places the workspace title in the shared page-header landmark', () => {
+    renderWorkspace()
+
+    expect(screen.getByRole('heading', { name: 'Agent workspace' }).closest('header')).toBeInTheDocument()
+  })
+
   it('creates a conversation, streams a Run, and reaches completed state', async () => {
     const user = userEvent.setup()
     const fetchMock = vi.fn().mockImplementation((path: string, init?: RequestInit) => {

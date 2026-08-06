@@ -91,6 +91,7 @@ export const shadowTokens = {
   rest: '0 1px 2px 0 rgb(0 0 0 / 0.04)',
   raised: '0 2px 4px -1px rgb(0 0 0 / 0.06), 0 4px 8px -2px rgb(0 0 0 / 0.05)',
   overlay: '0 4px 12px -2px rgb(0 0 0 / 0.08), 0 12px 32px -8px rgb(0 0 0 / 0.12)',
+  focus: '0 0 0 3px #EEF0FF',
 } as const
 
 export const layoutTokens = {
@@ -119,9 +120,19 @@ export const layoutTokens = {
   textAlignCenter: 'center',
   flexGrow: 1,
   flexShrink: 0,
+  flexShrinkEnabled: 1,
   metadataLabelWidth: 120,
   gridAutoFill: '1fr',
   wordBreak: 'break-word',
+} as const
+
+/** Reusable dimensions for compact text-entry controls. */
+export const controlTokens = {
+  height: 32,
+  inputMinWidth: 260,
+  inputMaxWidth: 420,
+  inputPaddingBlock: 4,
+  inputPaddingInline: 12,
 } as const
 
 /** Component-level measurements for compact inline status labels. */

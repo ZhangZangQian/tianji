@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   colorTokens,
+  controlTokens,
   layoutTokens,
   radiusTokens,
   semanticTokens,
@@ -35,8 +36,18 @@ describe('Tianji Modern tokens', () => {
     expect(Object.values(radiusTokens).sort((a, b) => a - b)).toEqual([4, 6, 8, 12, 9999])
   })
 
-  it('exposes exactly three shadow tiers', () => {
-    expect(Object.keys(shadowTokens).sort()).toEqual(['overlay', 'raised', 'rest'])
+  it('exposes elevation tiers and a reusable focus ring', () => {
+    expect(Object.keys(shadowTokens).sort()).toEqual(['focus', 'overlay', 'raised', 'rest'])
+  })
+
+  it('defines compact text-entry metrics on the spacing scale', () => {
+    expect(controlTokens).toMatchObject({
+      height: spacingTokens.space8,
+      inputMinWidth: 260,
+      inputMaxWidth: 420,
+      inputPaddingBlock: spacingTokens.space1,
+      inputPaddingInline: spacingTokens.space3,
+    })
   })
 
   it('constrains font weight to 400/500/600', () => {

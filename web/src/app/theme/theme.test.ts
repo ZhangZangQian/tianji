@@ -42,6 +42,16 @@ describe('workbench theme', () => {
     expect(style.getPropertyValue('--tianji-letter-spacing-normal')).toBe('0px')
   })
 
+  it('mirrors reusable control dimensions onto root CSS custom properties', () => {
+    applyWorkbenchCssVars()
+
+    const { style } = document.documentElement
+    expect(style.getPropertyValue('--tianji-control-height')).toBe('32px')
+    expect(style.getPropertyValue('--tianji-control-input-min-width')).toBe('260px')
+    expect(style.getPropertyValue('--tianji-control-input-max-width')).toBe('420px')
+    expect(style.getPropertyValue('--tianji-shadow-focus')).toBe(shadowTokens.focus)
+  })
+
   it('mirrors PageHeader typography and structural values onto root CSS custom properties', () => {
     applyWorkbenchCssVars()
 

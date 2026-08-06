@@ -1,4 +1,4 @@
-import { Flex, Grid } from 'antd'
+import { Grid } from 'antd'
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
@@ -12,7 +12,9 @@ import { RunStreamClient } from '@/features/run-stream/api/RunStreamClient'
 import { useSendMessage } from '@/features/send-message/api/useSendMessage'
 import { ApiError } from '@/shared/api/ApiError'
 import type { ConversationScope } from '@/entities/conversation/api/conversations'
+import { PageHeader } from '@/shared/ui/PageHeader'
 
+import styles from './WorkspacePage.module.css'
 import { ConnectionBanner } from './ui/ConnectionBanner'
 import { MessageComposer } from './ui/MessageComposer'
 import { MessageTimeline } from './ui/MessageTimeline'
@@ -116,41 +118,33 @@ export function WorkspacePage() {
   }
 
   return (
-    <section aria-labelledby="workspace-title">
-      <Flex vertical gap={14}>
-        <div style={{ padding: '18px 20px 0' }}>
-          <h1 id="workspace-title" className="tj-page-title" style={{ margin: 0, fontSize: 17, fontWeight: 600, color: 'var(--tianji-ink)' }}>
-            {t('workspace.agentWorkspace')}
-          </h1>
-          <p style={{ margin: '1px 0 0', fontSize: 12, color: 'var(--tianji-ink-2)' }}>{t('workspace.subtitle')}</p>
+    <section aria-labelledby="workspace-title" className={styles.workspace}>
+      <PageHeader title={t('workspace.agentWorkspace')} subtitle={t('workspace.subtitle')} />
+      <ConnectionBanner status={state.status} error={state.error} connection={state.connection} />
+      <div className={styles.workspace__layout}>
+        <div className={styles.workspace__main}>
+          <RunDeck status={state.status} scope={scope} onNewSession={reset} />
+          <MessageTimeline
+            items={state.timeline}
+            approvalsDisabled={cancellationRequested || cancelRun.isPending}
+            onApprovalDecision={decideApproval}
+            onSuggestion={applySuggestion}
+          />
+          <MessageComposer
+            draft={draft}
+            disabled={!token || sendMessage.isPending || cancellationRequested || cancelRun.isPending}
+            sending={sendMessage.isPending || createConversation.isPending}
+            canCancel={Boolean(runId) && !['completed', 'failed', 'cancelled'].includes(state.status)}
+            cancelling={cancellationRequested || cancelRun.isPending}
+            textareaRef={composerRef}
+            onDraftChange={setDraft}
+            onSend={() => void submit()}
+            onCancel={() => void cancel()}
+          />
         </div>
-        <ConnectionBanner status={state.status} error={state.error} connection={state.connection} />
-        <Flex align="flex-start" wrap={compactRail} gap={0}>
-          <div style={{ flex: '1 1 520px', minWidth: 0, padding: '0 20px' }}>
-            <Flex vertical gap={14}>
-              <RunDeck status={state.status} scope={scope} onNewSession={reset} />
-              <MessageTimeline
-                items={state.timeline}
-                approvalsDisabled={cancellationRequested || cancelRun.isPending}
-                onApprovalDecision={decideApproval}
-                onSuggestion={applySuggestion}
-              />
-              <MessageComposer
-                draft={draft}
-                disabled={!token || sendMessage.isPending || cancellationRequested || cancelRun.isPending}
-                sending={sendMessage.isPending || createConversation.isPending}
-                canCancel={Boolean(runId) && !['completed', 'failed', 'cancelled'].includes(state.status)}
-                cancelling={cancellationRequested || cancelRun.isPending}
-                textareaRef={composerRef}
-                onDraftChange={setDraft}
-                onSend={() => void submit()}
-                onCancel={() => void cancel()}
-              />
-            </Flex>
-          </div>
-          <RunContextRail state={state} compact={compactRail} />
-        </Flex>
-        <Flex align="center" gap={8} wrap style={{ padding: '0 20px 6px' }}>
+        <RunContextRail state={state} compact={compactRail} />
+      </div>
+      <div className={styles.workspace__tokenRow}>
           <input
             id="workspace-token"
             type="password"
@@ -159,21 +153,9 @@ export function WorkspacePage() {
             placeholder={t('workspace.tokenPlaceholder')}
             value={token}
             onChange={(event) => setToken(event.target.value)}
-            style={{
-              flex: '1 1 260px',
-              maxWidth: 420,
-              fontFamily: 'var(--tianji-mono)',
-              fontSize: 11.5,
-              padding: '5px 10px',
-              color: 'var(--tianji-ink)',
-              background: 'var(--tianji-panel)',
-              border: '1px solid var(--tianji-hair-2)',
-              borderRadius: 'var(--tianji-r)',
-              outline: 'none',
-            }}
+            className={styles.workspace__tokenInput}
           />
-        </Flex>
-      </Flex>
+      </div>
     </section>
   )
 }
