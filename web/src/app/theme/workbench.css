@@ -975,6 +975,7 @@ body {
 
 /* ---------- Agentic workspace ---------- */
 .tj-workspace {
+  box-sizing: border-box;
   min-height: calc(100vh - 64px);
   padding: 48px 40px 40px;
 }
@@ -1209,11 +1210,13 @@ body {
     font-size: 28px;
   }
   .tj-workspace__conversation {
-    min-height: 260px;
+    min-height: 0;
+    flex: none;
     padding-inline: 4px;
   }
   .tj-workspace__composer {
-    bottom: 12px;
+    position: static;
+    margin-top: 18px;
   }
   .tj-workspace-context {
     grid-template-columns: 1fr;
@@ -1234,12 +1237,6 @@ body {
     gap: 8px;
   }
   .tj-cmd__foot {
-    flex-wrap: wrap;
-  }
-  .tj-policy {
-    width: 100%;
-  }
-  .tj-kbd {
     display: none;
   }
 }

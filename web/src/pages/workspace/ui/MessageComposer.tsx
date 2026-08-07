@@ -53,7 +53,6 @@ export function MessageComposer({
         />
       </div>
       <div className="tj-cmd__foot">
-        <span className="tj-policy">{t('workspace.policyHint')}</span>
         <span className="tj-cmd__spacer" />
         <span className="tj-kbd">Enter {t('workspace.sendShortcut')}</span>
         <span className="tj-kbd">Shift + Enter {t('workspace.newlineShortcut')}</span>

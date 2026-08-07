@@ -23,11 +23,11 @@ describe('workbench routes', () => {
   it('redirects the root route to the workspace', async () => {
     renderRoute('/')
 
-    expect(await screen.findByRole('heading', { name: 'Agent workspace' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'How can Tianji help?' })).toBeInTheDocument()
   })
 
   it.each([
-    ['/workspace', 'Agent workspace'],
+    ['/workspace', 'How can Tianji help?'],
     ['/sessions', 'Sessions'],
     ['/operations', 'Operations'],
     ['/approvals', 'Approvals'],

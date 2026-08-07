@@ -113,7 +113,7 @@ export function WorkspacePage() {
         <header className="tj-workspace__heading">
           <div>
             <p className="tj-workspace__eyebrow">{t('workspace.eyebrow')}</p>
-            <h1 id="workspace-title">{t('workspace.agentWorkspace')}</h1>
+            <h1 id="workspace-title">{t('workspace.promptTitle')}</h1>
           </div>
           <Button
             icon={<PlusOutlined />}
