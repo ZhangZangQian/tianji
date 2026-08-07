@@ -1,30 +1,55 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
+import { MemoryRouter } from 'react-router'
 
+import { useAuthStore } from '@/features/auth-session/model/auth-store'
 import i18n from '@/shared/i18n'
 import { AppHeader } from './AppHeader'
 
+function renderHeader(path = '/workspace') {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <AppHeader />
+    </MemoryRouter>,
+  )
+}
+
 afterEach(async () => {
   localStorage.clear()
+  useAuthStore.getState().clearToken()
   document.documentElement.lang = 'en-US'
   await i18n.changeLanguage('en-US')
 })
 
 describe('AppHeader', () => {
   it('renders title and readiness', () => {
-    render(<AppHeader />)
-    expect(screen.getByText('Intelligent Operations Agent')).toBeInTheDocument()
-    expect(screen.getByText('API ready')).toBeInTheDocument()
-    expect(screen.queryByText('Authenticated session')).not.toBeInTheDocument()
+    renderHeader()
+    expect(screen.getByText('Agent workspace')).toBeInTheDocument()
+    expect(screen.queryByText('API ready')).not.toBeInTheDocument()
   })
 
   it('switches to zh-CN and persists', async () => {
     const user = userEvent.setup()
-    render(<AppHeader />)
+    renderHeader()
     await user.click(screen.getByText('中文'))
     expect(localStorage.getItem('tianji.locale')).toBe('zh-CN')
     expect(document.documentElement.lang).toBe('zh-CN')
-    expect(await screen.findByText('智能运维 Agent')).toBeInTheDocument()
+    expect(await screen.findByText('Agent 工作台')).toBeInTheDocument()
+  })
+
+  it('stores a bearer token through the protected authentication utility', async () => {
+    const user = userEvent.setup()
+    renderHeader()
+
+    await user.click(screen.getByRole('button', { name: 'Authentication settings' }))
+    const input = await screen.findByLabelText('Short-lived bearer token')
+    expect(input).toHaveAttribute('type', 'password')
+    expect(input).toHaveAttribute('autocomplete', 'off')
+
+    await user.type(input, 'secret-token')
+
+    expect(useAuthStore.getState().token).toBe('secret-token')
+    expect(screen.getAllByText('Authenticated')).toHaveLength(2)
   })
 })
