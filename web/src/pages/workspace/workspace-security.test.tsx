@@ -5,24 +5,14 @@ import { describe, expect, it, vi } from 'vitest'
 import '@/shared/i18n'
 import { ApprovalGate } from '@/entities/approval/ui/ApprovalGate'
 import { EvidenceLink } from '@/entities/evidence/ui/EvidenceLink'
-
-import { OperationSlip } from './ui/OperationSlip'
+import { MarkdownMessage } from '@/shared/ui/MarkdownMessage'
 
 describe('workspace rendering security', () => {
-  it('renders script-shaped tool output as inert text', () => {
+  it('renders script-shaped agent output as inert text', () => {
     const { container } = render(
-      <OperationSlip
-        toolCall={{
-          callId: 'call-1',
-          toolName: 'inspect_logs',
-          status: 'completed',
-          arguments: { query: '<img src=x onerror=alert(1)>' },
-          result: '<script>window.pwned=true</script>',
-        }}
-      />,
+      <MarkdownMessage text={'`<script>window.pwned=true</script>`\n\n<img src=x onerror=alert(1)>'} />,
     )
 
-    // Arguments and result are rendered by React (escaped); no live nodes.
     expect(screen.getByText('<script>window.pwned=true</script>')).toBeInTheDocument()
     expect(container.querySelector('script')).toBeNull()
     expect(container.querySelector('img')).toBeNull()

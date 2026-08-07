@@ -8,7 +8,6 @@ import { useAuthStore } from '@/features/auth-session/model/auth-store'
 
 import { WorkspacePage } from './WorkspacePage'
 import { ConnectionBanner } from './ui/ConnectionBanner'
-import { RunContextRail } from './ui/RunContextRail'
 
 function jsonResponse(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), {
@@ -21,7 +20,8 @@ function streamResponse(body: string): Response {
   return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
 }
 
-function renderWorkspace() {
+function renderWorkspace(token?: string) {
+  if (token) useAuthStore.getState().setToken(token)
   return render(
     <AppProviders>
       <WorkspacePage />
@@ -36,23 +36,43 @@ describe('WorkspacePage', () => {
     vi.unstubAllGlobals()
   })
 
-  it('shows an empty unauthenticated workspace and keeps send disabled', () => {
+  it('shows the simplified unauthenticated workspace and keeps send disabled', () => {
     renderWorkspace()
 
-    expect(screen.getByRole('heading', { name: 'Agent workspace' })).toBeInTheDocument()
-    expect(screen.getByLabelText(/short-lived bearer token/i)).toHaveAttribute(
-      'autocomplete',
-      'off',
-    )
+    expect(screen.getByText('Agentic workspace')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'How can Tianji help?' })).toBeInTheDocument()
+    expect(screen.getByText('Environment')).toBeInTheDocument()
+    expect(screen.getByText('Scope')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'checkout-api restart' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
-    expect(screen.getByText('No active Run')).toBeInTheDocument()
+    expect(screen.queryByLabelText(/short-lived bearer token/i)).not.toBeInTheDocument()
+
+    for (const removed of [
+      'Run status',
+      'Budget and elapsed',
+      'Phase timeline',
+      'Approvals',
+      'Run details',
+      'No active Run',
+    ]) {
+      expect(screen.queryByText(removed)).not.toBeInTheDocument()
+    }
   })
 
-  it('creates a conversation, streams a Run, and reaches completed state', async () => {
+  it('creates a conversation, streams messages, updates context, and starts a new session', async () => {
     const user = userEvent.setup()
     const fetchMock = vi.fn().mockImplementation((path: string, init?: RequestInit) => {
       if (path === '/v1/conversations') {
-        return Promise.resolve(jsonResponse({ id: 'conversation-1', status: 'active' }, 201))
+        return Promise.resolve(
+          jsonResponse(
+            {
+              id: 'conversation-1',
+              status: 'active',
+              scope: { environment: 'production', cluster_ids: ['east-1'], namespaces: ['payments'] },
+            },
+            201,
+          ),
+        )
       }
       if (path === '/v1/conversations/conversation-1/messages') {
         return Promise.resolve(
@@ -65,7 +85,7 @@ describe('WorkspacePage', () => {
           streamResponse(
             [
               'id: 1\nevent: run_started\ndata: {"type":"run_started","run_id":"run-1"}\n\n',
-              'id: 2\nevent: message_delta\ndata: {"type":"message_delta","text":"Payments are healthy."}\n\n',
+              'id: 2\nevent: message_delta\ndata: {"type":"message_delta","text":"Payments are healthy.","evidence_refs":["evidence:run-1"]}\n\n',
               'id: 3\nevent: run_finished\ndata: {"type":"run_finished","outcome":"responded"}\n\n',
             ].join(''),
           ),
@@ -74,15 +94,22 @@ describe('WorkspacePage', () => {
       throw new Error(`Unexpected request: ${path}`)
     })
     vi.stubGlobal('fetch', fetchMock)
-    renderWorkspace()
+    renderWorkspace('secret-token')
 
-    await user.type(screen.getByLabelText(/short-lived bearer token/i), 'secret-token')
     await user.type(screen.getByLabelText(/message/i), 'Check payments')
     await user.click(screen.getByRole('button', { name: 'Send' }))
 
     expect(await screen.findByText('Payments are healthy.')).toBeInTheDocument()
-    expect(screen.getByText('Completed')).toBeInTheDocument()
+    expect(screen.getByText('Check payments')).toBeInTheDocument()
+    expect(screen.getByText('production')).toBeInTheDocument()
+    expect(screen.getByText('east-1 / payments')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'evidence:run-1' })).toBeInTheDocument()
+    expect(screen.queryByText('Completed')).not.toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('')
+
+    await user.click(screen.getByRole('button', { name: 'New session' }))
+    expect(screen.queryByText('Check payments')).not.toBeInTheDocument()
+    expect(screen.getByText('Start with a specific symptom.')).toBeInTheDocument()
   })
 
   it('keeps the draft after message submission fails', async () => {
@@ -92,9 +119,8 @@ describe('WorkspacePage', () => {
       .mockResolvedValueOnce(jsonResponse({ id: 'conversation-1', status: 'active' }, 201))
       .mockResolvedValueOnce(jsonResponse({ detail: 'Service unavailable' }, 503))
     vi.stubGlobal('fetch', fetchMock)
-    renderWorkspace()
+    renderWorkspace('secret-token')
 
-    await user.type(screen.getByLabelText(/short-lived bearer token/i), 'secret-token')
     await user.type(screen.getByLabelText(/message/i), 'Keep this draft')
     await user.click(screen.getByRole('button', { name: 'Send' }))
 
@@ -130,20 +156,17 @@ describe('WorkspacePage', () => {
       throw new Error(`Unexpected request: ${path}`)
     })
     vi.stubGlobal('fetch', fetchMock)
-    renderWorkspace()
+    renderWorkspace('secret-token')
 
-    await user.type(screen.getByLabelText(/short-lived bearer token/i), 'secret-token')
     await user.type(screen.getByLabelText(/message/i), 'Cancel this run')
     await user.click(screen.getByRole('button', { name: 'Send' }))
     await vi.waitFor(() => expect(streamSignals).toHaveLength(1))
     await user.click(screen.getByRole('button', { name: 'Cancel Run' }))
 
     expect(streamSignals[0]?.aborted).toBe(true)
-    expect(screen.getByRole('button', { name: /cancel run/i })).toBeDisabled()
-    expect(screen.getByText('Cancellation Requested')).toBeInTheDocument()
-    expect(screen.queryByText('Cancelled')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /cancel run/i })).not.toBeInTheDocument()
     resolveCancel?.(jsonResponse({ id: 'run-1', conversation_id: 'conversation-1', status: 'cancelled' }))
-    await vi.waitFor(() => expect(screen.getByText('Cancelled')).toBeInTheDocument())
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/v1/runs/run-1/cancel', expect.anything()))
   })
 
   it('restores a failed cancellation Run, reconnects it, and allows retry', async () => {
@@ -177,9 +200,8 @@ describe('WorkspacePage', () => {
       throw new Error(`Unexpected request: ${path}`)
     })
     vi.stubGlobal('fetch', fetchMock)
-    renderWorkspace()
+    renderWorkspace('secret-token')
 
-    await user.type(screen.getByLabelText(/short-lived bearer token/i), 'secret-token')
     await user.type(screen.getByLabelText(/message/i), 'Retry cancellation')
     await user.click(screen.getByRole('button', { name: 'Send' }))
     await vi.waitFor(() => expect(streamSignals).toHaveLength(1))
@@ -192,8 +214,8 @@ describe('WorkspacePage', () => {
 
     await user.click(screen.getByRole('button', { name: 'Cancel Run' }))
     expect(streamSignals[1]?.aborted).toBe(true)
-    expect(await screen.findByText('Cancelled')).toBeInTheDocument()
-    expect(cancellationAttempts).toBe(2)
+    await vi.waitFor(() => expect(cancellationAttempts).toBe(2))
+    expect(screen.queryByRole('button', { name: 'Cancel Run' })).not.toBeInTheDocument()
   })
 
   it('aborts the active stream when the workspace unmounts', async () => {
@@ -218,9 +240,8 @@ describe('WorkspacePage', () => {
       throw new Error(`Unexpected request: ${path}`)
     })
     vi.stubGlobal('fetch', fetchMock)
-    const rendered = renderWorkspace()
+    const rendered = renderWorkspace('secret-token')
 
-    await user.type(screen.getByLabelText(/short-lived bearer token/i), 'secret-token')
     await user.type(screen.getByLabelText(/message/i), 'Unmount this run')
     await user.click(screen.getByRole('button', { name: 'Send' }))
     await vi.waitFor(() => expect(streamSignals).toHaveLength(1))
@@ -229,58 +250,9 @@ describe('WorkspacePage', () => {
     expect(streamSignals[0]?.aborted).toBe(true)
   })
 
-  it('moves the context rail into a drawer on compact layouts', async () => {
-    const user = userEvent.setup()
-    render(<RunContextRail state={{ status: 'queued', timeline: [], evidence: [], activities: [] }} compact />)
-
-    await user.click(screen.getByRole('button', { name: 'Run details' }))
-
-    expect(await screen.findByRole('dialog', { name: 'Run details' })).toBeInTheDocument()
-    expect(screen.getByText('Queued')).toBeInTheDocument()
-  })
-
-  it('presents Run phases, collected activity, and budget context on desktop', () => {
-    render(
-      <RunContextRail
-        compact={false}
-        state={{
-          status: 'streaming',
-          evidence: [],
-          timeline: [],
-          activities: [{ id: 'event-1', label: 'phase changed', detail: 'Investigating payments' }],
-          budget: { model_turns: 2, elapsed_seconds: 1.5 },
-        }}
-      />,
-    )
-
-    expect(screen.getByText('Phase timeline')).toBeInTheDocument()
-    expect(screen.getByText('Phase Changed')).toBeInTheDocument()
-    expect(screen.getByText('Investigating payments')).toBeInTheDocument()
-    expect(screen.getByText('Budget and elapsed')).toBeInTheDocument()
-    expect(screen.getByText('2 model turns')).toBeInTheDocument()
-    expect(screen.getByText('1.5s elapsed')).toBeInTheDocument()
-  })
-
-  it('renders a singular model turn label', () => {
-    render(
-      <RunContextRail
-        compact={false}
-        state={{
-          status: 'streaming',
-          evidence: [],
-          timeline: [],
-          activities: [],
-          budget: { model_turns: 1 },
-        }}
-      />,
-    )
-
-    expect(screen.getByText('1 model turn')).toBeInTheDocument()
-  })
-
-  it('presents terminal, authorization, and offline stream states', () => {
+  it('shows connection banners only for states that need attention', () => {
     const rendered = render(<ConnectionBanner status="completed" error={null} connection="terminal" />)
-    expect(screen.getByText('Run stream ended.')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 
     rendered.rerender(<ConnectionBanner status="failed" error={null} connection="auth-error" />)
     expect(screen.getByText('Stream access was denied.')).toBeInTheDocument()
