@@ -31,6 +31,26 @@ describe('MessageTimeline', () => {
     expect(screen.getByText('healthy').closest('strong')).toBeInTheDocument()
   })
 
+  it('preserves turn order when user messages have no server position', () => {
+    const { container } = render(
+      <MessageTimeline
+        items={[
+          { kind: 'message', position: null, id: 'u1', author: 'user', text: 'A1' },
+          { kind: 'message', position: 2, id: 'a1', author: 'agent', text: 'B1' },
+          { kind: 'message', position: null, id: 'u2', author: 'user', text: 'A2' },
+          { kind: 'message', position: 5, id: 'a2', author: 'agent', text: 'B2' },
+        ]}
+      />,
+    )
+
+    expect([...container.querySelectorAll('.tj-ev__txt')].map((message) => message.textContent)).toEqual([
+      'A1',
+      'B1',
+      'A2',
+      'B2',
+    ])
+  })
+
   it('keeps the waiting placeholder for an empty agent message', () => {
     render(
       <MessageTimeline

@@ -1,7 +1,6 @@
 import { Flex } from 'antd'
 import { useTranslation } from 'react-i18next'
 
-import { sortTimeline } from '@/entities/agent-event/model/workspace-reducer'
 import type { WorkspaceTimelineItem } from '@/entities/agent-event/model/types'
 import { MarkdownMessage } from '@/shared/ui/MarkdownMessage'
 
@@ -60,7 +59,7 @@ export function MessageTimeline({
   onSuggestion?(text: string): void
 }) {
   const { t } = useTranslation()
-  const timeline = sortTimeline(items).filter((item) => item.kind === 'message')
+  const timeline = items.filter((item) => item.kind === 'message')
   if (timeline.length === 0) {
     return (
       <div aria-live="polite">
