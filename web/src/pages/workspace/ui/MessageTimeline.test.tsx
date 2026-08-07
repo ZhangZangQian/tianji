@@ -8,10 +8,11 @@ import { MessageTimeline } from './MessageTimeline'
 
 describe('MessageTimeline', () => {
   it('shows the conversation-first empty state when there are no messages', () => {
-    render(<MessageTimeline items={[]} />)
+    const { container } = render(<MessageTimeline items={[]} />)
 
     expect(screen.getByText('Start with a specific symptom.')).toBeInTheDocument()
     expect(screen.getByText(/describe the service, time range, or anomalous signal/i)).toBeInTheDocument()
+    expect(container.querySelector('[aria-live="polite"]')).toBeInTheDocument()
   })
 
   it('renders user and agent messages with markdown applied', () => {

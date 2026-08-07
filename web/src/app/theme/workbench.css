@@ -223,6 +223,7 @@ body {
     display: block;
   }
   .tj-sidebar {
+    position: static;
     height: auto;
     border-right: 0;
     border-bottom: 1px solid var(--tianji-sd-line);
@@ -282,6 +283,7 @@ body {
     display: none;
   }
   .tj-topbar {
+    position: static;
     height: 52px;
   }
   .tj-topbar__inner {
@@ -1215,15 +1217,15 @@ body {
     padding-inline: 4px;
   }
   .tj-workspace__composer {
-    position: static;
+    position: sticky;
+    bottom: 12px;
     margin-top: 18px;
   }
   .tj-workspace-context {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
   .tj-workspace-context > div + div {
-    border-top: 1px solid var(--tianji-hair);
-    border-left: 0;
+    border-left: 1px solid var(--tianji-hair);
   }
   .tj-empty {
     padding: 44px 8px;

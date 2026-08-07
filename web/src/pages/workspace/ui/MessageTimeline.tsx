@@ -62,7 +62,11 @@ export function MessageTimeline({
   const { t } = useTranslation()
   const timeline = sortTimeline(items).filter((item) => item.kind === 'message')
   if (timeline.length === 0) {
-    return <EmptyPrompt onSuggestion={onSuggestion ?? (() => undefined)} />
+    return (
+      <div aria-live="polite">
+        <EmptyPrompt onSuggestion={onSuggestion ?? (() => undefined)} />
+      </div>
+    )
   }
   return (
     <Flex vertical gap={12} aria-live="polite">

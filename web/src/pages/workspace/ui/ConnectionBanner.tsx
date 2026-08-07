@@ -16,6 +16,7 @@ export function ConnectionBanner({
   if (error) return <Alert type="error" showIcon title={error} />
   if (connection === 'auth-error') return <Alert type="error" showIcon title={t('workspace.authError')} />
   if (connection === 'offline') return <Alert type="warning" showIcon title={t('workspace.offline')} />
+  if (connection === 'terminal') return <Alert type="success" showIcon title={t('workspace.terminal')} />
   if (status === 'reconnecting') return <Alert type="warning" showIcon title={t('workspace.reconnecting')} />
   if (status === 'creating-conversation') return <Alert type="info" showIcon title={t('workspace.creatingConversation')} />
   return null

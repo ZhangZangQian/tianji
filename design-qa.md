@@ -19,8 +19,10 @@
 
 ## Closed Findings
 
-- P0: Mobile empty-state suggestions overflowed their flex allocation and were covered by the sticky composer. The mobile conversation now expands with its content and the composer remains in document flow.
+- P0: Mobile empty-state suggestions overflowed their flex allocation and were covered by the sticky composer. The conversation now expands with its content before the composer applies its sticky behavior.
+- P0: Mobile sticky shell layers could cover the page while scrolling. Mobile navigation and top bar now remain in normal document flow.
 - P1: Workspace padding was added outside its viewport-height minimum and caused unnecessary empty-page scrolling. Border-box sizing now includes that padding.
+- P1: Terminal stream completion had become silent. The existing accessible terminal banner is preserved.
 - P2: Composer policy copy still referenced Workspace approvals. It was removed to match the simplified milestone scope.
 
 ## Interaction Review

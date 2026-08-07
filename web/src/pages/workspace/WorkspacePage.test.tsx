@@ -250,9 +250,9 @@ describe('WorkspacePage', () => {
     expect(streamSignals[0]?.aborted).toBe(true)
   })
 
-  it('shows connection banners only for states that need attention', () => {
+  it('keeps terminal and attention-required connection states accessible', () => {
     const rendered = render(<ConnectionBanner status="completed" error={null} connection="terminal" />)
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByText('Run stream ended.')).toBeInTheDocument()
 
     rendered.rerender(<ConnectionBanner status="failed" error={null} connection="auth-error" />)
     expect(screen.getByText('Stream access was denied.')).toBeInTheDocument()
