@@ -1,3 +1,5 @@
+/// <reference types="node" />
+
 import { render } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
