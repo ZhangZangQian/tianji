@@ -10,7 +10,7 @@ export type ThemeMode = 'light' | 'dark'
  * A future dark theme only needs to pass a different token set here.
  */
 export function applyWorkbenchCssVars(): void {
-  const { color } = semanticTokens
+  const { color, font } = semanticTokens
   const vars: Record<string, string> = {
     '--tianji-ink': color.text,
     '--tianji-ink-2': color.textMuted,
@@ -21,6 +21,7 @@ export function applyWorkbenchCssVars(): void {
     '--tianji-hair': color.border,
     '--tianji-hair-2': color.borderStrong,
     '--tianji-signal': color.primary,
+    '--tianji-accent': color.primary,
     '--tianji-signal-ink': color.primaryHover,
     '--tianji-signal-s': color.primarySurface,
     '--tianji-guard': color.warning,
@@ -51,6 +52,9 @@ export function applyWorkbenchCssVars(): void {
     '--tianji-r': `${semanticTokens.radius.control}px`,
     '--tianji-r-lg': `${semanticTokens.radius.panel}px`,
     '--tianji-rail-w': `${semanticTokens.layout.contextRailWidth}px`,
+    '--tianji-display': font.display,
+    '--tianji-sans': font.body,
+    '--tianji-mono': font.mono,
   }
   const root = document.documentElement
   for (const [name, value] of Object.entries(vars)) {
@@ -91,8 +95,9 @@ export function createWorkbenchTheme(mode: ThemeMode): ThemeConfig {
       colorTextSecondary: semanticTokens.color.textMuted,
       colorTextTertiary: semanticTokens.color.textFaint,
       borderRadius: semanticTokens.radius.control,
-      fontFamily:
-        '"IBM Plex Sans", -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif',
+      borderRadiusLG: semanticTokens.radius.panel,
+      fontFamily: semanticTokens.font.body,
+      fontFamilyCode: semanticTokens.font.mono,
     },
     components: {
       Layout: {
@@ -112,6 +117,9 @@ export function createWorkbenchTheme(mode: ThemeMode): ThemeConfig {
       Button: {
         primaryShadow: 'none',
         fontWeight: 500,
+      },
+      Input: {
+        activeShadow: '0 0 0 3px rgba(255, 87, 1, 0.18)',
       },
       Card: {
         headerFontSize: 13,

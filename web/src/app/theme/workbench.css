@@ -1,22 +1,27 @@
-/* ============================================================
-   Tianji workbench — custom component styles.
-   Colours come from --tianji-* CSS variables injected from
-   `app/theme/theme.ts` (single source: `app/theme/tokens.ts`).
-   ============================================================ */
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@600;700&family=Playfair+Display:wght@600;700&display=swap');
 
 :root {
-  --tianji-sans: 'IBM Plex Sans', -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
-  --tianji-mono: 'IBM Plex Mono', ui-monospace, 'Cascadia Mono', Consolas, 'SF Mono', monospace;
+  color-scheme: light;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
 }
 
 body {
+  margin: 0;
   font-family: var(--tianji-sans);
   -webkit-font-smoothing: antialiased;
   background: var(--tianji-canvas);
+  color: var(--tianji-ink);
+  letter-spacing: 0;
 }
 
 ::selection {
   background: var(--tianji-signal-s);
+  color: var(--tianji-ink);
 }
 
 /* ---------- brand ---------- */
