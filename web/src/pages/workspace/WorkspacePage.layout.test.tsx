@@ -47,6 +47,9 @@ it('contains the workspace and gives vertical overflow to the conversation only'
   const inner = element('.tj-workspace__inner')
   const conversation = element('.tj-workspace__conversation')
   const composer = element('.tj-workspace__composer')
+  const composerRow = element('.tj-cmd__row')
+  const composerInput = element('.tj-cmd__row textarea')
+  const composerFooter = element('.tj-cmd__foot')
 
   expect(getComputedStyle(shell).overflow).toBe('hidden')
   expect(getComputedStyle(mainShell).display).toBe('grid')
@@ -58,4 +61,7 @@ it('contains the workspace and gives vertical overflow to the conversation only'
   expect(getComputedStyle(conversation).minHeight).toBe('0')
   expect(getComputedStyle(conversation).overflowY).toBe('auto')
   expect(getComputedStyle(composer).position).toBe('static')
+  expect(getComputedStyle(composerRow).boxSizing).toBe('border-box')
+  expect(getComputedStyle(composerInput).boxSizing).toBe('border-box')
+  expect(getComputedStyle(composerFooter).boxSizing).toBe('border-box')
 })
