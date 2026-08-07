@@ -49,6 +49,7 @@ body {
   min-width: 0;
 }
 .tj-topbar {
+  box-sizing: border-box;
   position: sticky;
   z-index: 30;
   top: 0;
