@@ -39,7 +39,7 @@ describe('WorkspacePage', () => {
   it('shows the simplified unauthenticated workspace and keeps send disabled', () => {
     renderWorkspace()
 
-    expect(screen.getByText('Agentic workspace')).toBeInTheDocument()
+    expect(screen.queryByText('Agentic workspace')).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'How can Tianji help?' })).toBeInTheDocument()
     expect(screen.getByText('Environment')).toBeInTheDocument()
     expect(screen.getByText('Scope')).toBeInTheDocument()

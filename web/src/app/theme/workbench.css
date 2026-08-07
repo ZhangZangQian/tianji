@@ -26,9 +26,12 @@ body {
 
 /* ---------- application shell ---------- */
 .tj-app-shell {
-  min-height: 100vh;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
   display: grid;
   grid-template-columns: 236px minmax(0, 1fr);
+  overflow: hidden;
   background: var(--tianji-canvas);
   transition: grid-template-columns 160ms cubic-bezier(0.2, 0, 0, 1);
 }
@@ -47,6 +50,9 @@ body {
 }
 .tj-main-shell {
   min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: 64px minmax(0, 1fr);
 }
 .tj-topbar {
   box-sizing: border-box;
@@ -67,6 +73,8 @@ body {
 }
 .tj-main-content {
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
 /* ---------- brand and navigation ---------- */
@@ -221,7 +229,11 @@ body {
 @media (max-width: 760px) {
   .tj-app-shell,
   .tj-app-shell--collapsed {
-    display: block;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .tj-main-shell {
+    grid-template-rows: 52px minmax(0, 1fr);
   }
   .tj-sidebar {
     position: static;
@@ -979,37 +991,32 @@ body {
 /* ---------- Agentic workspace ---------- */
 .tj-workspace {
   box-sizing: border-box;
-  min-height: calc(100vh - 64px);
-  padding: 48px 40px 40px;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  padding: 24px 40px 20px;
 }
 .tj-workspace__inner {
   width: 100%;
   max-width: 900px;
-  min-height: calc(100vh - 152px);
+  height: 100%;
+  min-height: 0;
   margin: 0 auto;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
 }
 .tj-workspace__heading {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 24px;
-  margin-bottom: 28px;
-}
-.tj-workspace__eyebrow {
-  margin: 0 0 7px;
-  font-family: var(--tianji-mono);
-  font-size: 10px;
-  font-weight: 500;
-  text-transform: uppercase;
-  color: var(--tianji-signal-ink);
+  gap: 18px;
+  margin-bottom: 14px;
 }
 .tj-workspace__heading h1 {
   margin: 0;
   font-family: var(--tianji-display);
-  font-size: 36px;
-  line-height: 1.18;
+  font-size: 24px;
+  line-height: 1.25;
   font-weight: 700;
   color: var(--tianji-ink);
 }
@@ -1017,14 +1024,14 @@ body {
   margin-top: 16px;
 }
 .tj-workspace__conversation {
-  min-height: 310px;
-  flex: 1;
-  padding: 10px 18px 22px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 8px 18px 16px;
 }
 .tj-workspace__composer {
-  position: sticky;
-  bottom: 20px;
-  z-index: 10;
+  position: static;
   padding-top: 10px;
   background: linear-gradient(to bottom, transparent, var(--tianji-canvas) 10px);
 }
@@ -1036,7 +1043,7 @@ body {
 }
 .tj-workspace-context > div {
   min-width: 0;
-  padding: 14px 18px;
+  padding: 10px 16px;
 }
 .tj-workspace-context > div + div {
   border-left: 1px solid var(--tianji-hair);
@@ -1199,34 +1206,31 @@ body {
 
 @media (max-width: 620px) {
   .tj-workspace {
-    padding: 28px 16px 22px;
-  }
-  .tj-workspace__inner {
-    min-height: calc(100vh - 208px);
+    padding: 14px 16px 12px;
   }
   .tj-workspace__heading {
     align-items: center;
-    gap: 14px;
-    margin-bottom: 22px;
+    gap: 12px;
+    margin-bottom: 12px;
   }
   .tj-workspace__heading h1 {
-    font-size: 28px;
+    font-size: 21px;
   }
   .tj-workspace__conversation {
     min-height: 0;
-    flex: none;
-    padding-inline: 4px;
+    padding: 6px 4px 10px;
   }
   .tj-workspace__composer {
-    position: sticky;
-    bottom: 12px;
-    margin-top: 18px;
+    padding-top: 8px;
   }
   .tj-workspace-context {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
   .tj-workspace-context > div + div {
     border-left: 1px solid var(--tianji-hair);
+  }
+  .tj-workspace-context > div {
+    padding: 9px 10px;
   }
   .tj-empty {
     padding: 44px 8px;
