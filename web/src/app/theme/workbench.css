@@ -1136,6 +1136,11 @@ body {
 .tj-ev--user .tj-ev__txt {
   font-weight: 500;
 }
+.tj-agent-turn__items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
 .tj-reasoning {
   box-sizing: border-box;
   width: 100%;

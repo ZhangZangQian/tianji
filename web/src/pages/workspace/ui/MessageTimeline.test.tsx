@@ -61,6 +61,48 @@ describe('MessageTimeline', () => {
     expect(screen.getByText('Waiting for Agent…')).toBeInTheDocument()
   })
 
+  it('renders the Agent label before a tool-first Agent turn', () => {
+    render(
+      <MessageTimeline
+        items={[
+          {
+            kind: 'message',
+            position: null,
+            id: 'u1',
+            author: 'user',
+            text: 'Check clusters',
+            evidence: [],
+          },
+          {
+            kind: 'tool-call',
+            position: 1,
+            callId: 'call-1',
+            toolName: 'discover',
+            status: 'completed',
+            arguments: {},
+            result: { summary: '0 clusters' },
+            evidence: [],
+          },
+          {
+            kind: 'message',
+            position: 2,
+            id: 'a1',
+            author: 'agent',
+            text: 'No clusters.',
+            evidence: [],
+          },
+        ]}
+      />,
+    )
+
+    const agentLabel = screen.getByText('Tianji')
+    const toolName = screen.getByText('discover')
+    expect(
+      agentLabel.compareDocumentPosition(toolName) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(screen.getAllByText('Tianji')).toHaveLength(1)
+  })
+
   it('renders semantic events in insertion order with item-owned evidence', () => {
     const { container } = render(
       <MessageTimeline

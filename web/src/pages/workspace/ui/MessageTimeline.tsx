@@ -8,6 +8,12 @@ import { ReasoningBlock } from './ReasoningBlock'
 import { TimelineEvidence } from './TimelineEvidence'
 import { ToolCallCard } from './ToolCallCard'
 
+type MessageItem = Extract<WorkspaceTimelineItem, { kind: 'message' }>
+type VisibleTimelineItem = Exclude<WorkspaceTimelineItem, { kind: 'approval' }>
+type TimelineTurn =
+  | { kind: 'user'; key: string; item: MessageItem }
+  | { kind: 'agent'; key: string; items: VisibleTimelineItem[] }
+
 export function EmptyPrompt({ onSuggestion }: { onSuggestion(text: string): void }) {
   const { t } = useTranslation()
   return (
@@ -33,10 +39,12 @@ function MessageRow({
   author,
   children,
   timestamp,
+  timelineKind = 'message',
 }: {
   author: 'user' | 'agent'
   children: React.ReactNode
   timestamp?: string
+  timelineKind?: 'message' | null
 }) {
   const { t } = useTranslation()
   const authorLabel = author === 'user' ? t('workspace.you') : t('workspace.agent')
@@ -44,7 +52,7 @@ function MessageRow({
     <article
       className={`tj-ev tj-ev--${author}`}
       aria-label={`${authorLabel} message`}
-      data-timeline-kind="message"
+      {...(timelineKind ? { 'data-timeline-kind': timelineKind } : {})}
     >
       <div className="tj-ev__body">
         <span className="tj-ev__meta">
@@ -57,6 +65,54 @@ function MessageRow({
   )
 }
 
+function MessageContent({ item, timelineKind = false }: { item: MessageItem; timelineKind?: boolean }) {
+  const { t } = useTranslation()
+  return (
+    <div {...(timelineKind ? { 'data-timeline-kind': 'message' } : {})}>
+      {item.text ? (
+        <div className="tj-ev__txt">
+          <MarkdownMessage text={item.text} />
+        </div>
+      ) : (
+        <div className="tj-ev__txt">
+          <span className="tj-think">
+            {t('workspace.waiting')}
+            <span className="tj-think__cursor" aria-hidden="true" />
+          </span>
+        </div>
+      )}
+      <TimelineEvidence evidence={item.evidence} />
+    </div>
+  )
+}
+
+function groupTimelineIntoTurns(items: WorkspaceTimelineItem[]): TimelineTurn[] {
+  const turns: TimelineTurn[] = []
+  let agentTurn: Extract<TimelineTurn, { kind: 'agent' }> | null = null
+
+  for (const item of items) {
+    if (item.kind === 'approval') continue
+    if (item.kind === 'message' && item.author === 'user') {
+      turns.push({ kind: 'user', key: item.id, item })
+      agentTurn = null
+      continue
+    }
+    if (!agentTurn) {
+      const key =
+        item.kind === 'message'
+          ? item.id
+          : item.kind === 'reasoning'
+            ? item.id
+            : `${item.callId}-${item.position}`
+      agentTurn = { kind: 'agent', key: `agent-turn-${key}`, items: [] }
+      turns.push(agentTurn)
+    }
+    agentTurn.items.push(item)
+  }
+
+  return turns
+}
+
 export function MessageTimeline({
   items,
   onSuggestion,
@@ -66,9 +122,8 @@ export function MessageTimeline({
   onApprovalDecision?(id: string, approved: boolean): Promise<void>
   onSuggestion?(text: string): void
 }) {
-  const { t } = useTranslation()
-  const timeline = items.filter((item) => item.kind !== 'approval')
-  if (timeline.length === 0) {
+  const turns = groupTimelineIntoTurns(items)
+  if (turns.length === 0) {
     return (
       <div aria-live="polite">
         <EmptyPrompt onSuggestion={onSuggestion ?? (() => undefined)} />
@@ -77,28 +132,27 @@ export function MessageTimeline({
   }
   return (
     <Flex vertical gap={6} aria-live="polite">
-      {timeline.map((item) => {
-        if (item.kind === 'reasoning') {
-          return <ReasoningBlock key={item.id} reasoning={item} />
-        }
-        if (item.kind === 'tool-call') {
-          return <ToolCallCard key={`${item.callId}-${item.position}`} tool={item} />
+      {turns.map((turn) => {
+        if (turn.kind === 'user') {
+          return (
+            <MessageRow key={turn.key} author="user">
+              <MessageContent item={turn.item} />
+            </MessageRow>
+          )
         }
         return (
-          <MessageRow key={item.id} author={item.author}>
-            {item.text ? (
-              <div className="tj-ev__txt">
-                <MarkdownMessage text={item.text} />
-              </div>
-            ) : (
-              <div className="tj-ev__txt">
-                <span className="tj-think">
-                  {t('workspace.waiting')}
-                  <span className="tj-think__cursor" aria-hidden="true" />
-                </span>
-              </div>
-            )}
-            <TimelineEvidence evidence={item.evidence} />
+          <MessageRow key={turn.key} author="agent" timelineKind={null}>
+            <div className="tj-agent-turn__items">
+              {turn.items.map((item) => {
+                if (item.kind === 'reasoning') {
+                  return <ReasoningBlock key={item.id} reasoning={item} />
+                }
+                if (item.kind === 'tool-call') {
+                  return <ToolCallCard key={`${item.callId}-${item.position}`} tool={item} />
+                }
+                return <MessageContent key={item.id} item={item} timelineKind />
+              })}
+            </div>
           </MessageRow>
         )
       })}
