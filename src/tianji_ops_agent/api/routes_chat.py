@@ -7,7 +7,7 @@ import json
 from collections.abc import AsyncIterator, Awaitable, Coroutine, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
-from typing import Annotated
+from typing import Annotated, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -20,6 +20,7 @@ from tianji_ops_agent.domain.states import RunStatus
 from tianji_ops_agent.i18n import tr
 from tianji_ops_agent.sessions.repository import AgentRunRecord, ConversationRecord, OperationRecord
 from tianji_ops_agent.sessions.service import SessionService
+from tianji_ops_agent.storage.repositories import RepositoryBundle
 
 _TERMINAL_RUN_STATUSES = frozenset(
     {RunStatus.FINISHED, RunStatus.FAILED, RunStatus.CANCELLED}
@@ -29,15 +30,13 @@ _TERMINAL_RUN_STATUSES = frozenset(
 class ConversationScopeInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    environment: str | None = None
-    cluster_ids: tuple[str, ...] = ()
+    environment: str
+    cluster_ids: tuple[str, ...] = Field(min_length=1)
     namespaces: tuple[str, ...] = ()
 
     @field_validator("environment", mode="after")
     @classmethod
-    def normalize_environment(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
+    def normalize_environment(cls, value: str) -> str:
         normalized = value.strip()
         if not normalized:
             raise ValueError("environment must not be blank")
@@ -57,7 +56,7 @@ class ConversationScopeInput(BaseModel):
 class ConversationCreateInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    scope: ConversationScopeInput = Field(default_factory=ConversationScopeInput)
+    scope: ConversationScopeInput
     title: str | None = Field(default=None, max_length=200)
 
 
@@ -195,6 +194,60 @@ class ChatRouteServices:
 router = APIRouter(prefix="/v1", tags=["chat"])
 
 
+@router.get("/workspace/targets")
+async def workspace_targets(
+    request: Request,
+    actor: Annotated[Actor, Depends(get_actor)],
+) -> dict[str, object]:
+    """Return only target identifiers the authenticated actor may select."""
+    repositories = cast(RepositoryBundle, _services(request).sessions.repositories)
+    environments, clusters = await asyncio.gather(
+        repositories.environments.list_for_organization(actor.organization_id),
+        repositories.clusters.list_for_organization(actor.organization_id),
+    )
+    broad_environment = _has_broad_claim(actor, "environment")
+    broad_cluster = _has_broad_claim(actor, "cluster")
+    broad_namespace = _has_broad_claim(actor, "namespace")
+    exact_environments = _exact_claims(actor.roles, "environment")
+    visible_environment_names = {
+        environment.name
+        for environment in environments
+        if broad_environment or environment.name in exact_environments
+    } | exact_environments
+    environment_names_by_id = {
+        environment.id: environment.name for environment in environments
+    }
+    exact_clusters = _exact_claims(actor.roles, "cluster")
+    visible_clusters = []
+    for cluster in clusters:
+        if not broad_cluster and cluster.external_id not in exact_clusters:
+            continue
+        environment_name = (
+            environment_names_by_id.get(cluster.environment_id)
+            if cluster.environment_id is not None
+            else None
+        )
+        if environment_name is not None and environment_name not in visible_environment_names:
+            continue
+        visible_clusters.append(
+            {
+                "external_id": cluster.external_id,
+                "name": cluster.name,
+                "environment": environment_name,
+            }
+        )
+    visible_clusters.sort(key=lambda item: (str(item["name"]), str(item["external_id"])))
+    return {
+        "environments": [
+            {"name": name} for name in sorted(visible_environment_names)
+        ],
+        "clusters": visible_clusters,
+        "namespaces": sorted(_exact_claims(actor.roles, "namespace")),
+        "allow_custom_environment": broad_environment,
+        "allow_custom_namespaces": broad_namespace,
+    }
+
+
 @router.post("/conversations", status_code=status.HTTP_201_CREATED)
 async def create_conversation(
     payload: ConversationCreateInput,
@@ -202,8 +255,9 @@ async def create_conversation(
     actor: Annotated[Actor, Depends(get_actor)],
 ) -> dict[str, object]:
     services = _services(request)
+    repositories = cast(RepositoryBundle, services.sessions.repositories)
     try:
-        await services.sessions.repositories.organizations.get(actor.organization_id)
+        await repositories.organizations.get(actor.organization_id)
     except (KeyError, LookupError) as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -354,9 +408,7 @@ async def _run_for_actor(
 def _authorize_scope(actor: Actor, scope: ConversationScopeInput, locale: str) -> None:
     if "admin" in actor.roles:
         return
-    if scope.environment is not None and not _claim_allows(
-        actor.roles, "environment", scope.environment
-    ):
+    if not _claim_allows(actor.roles, "environment", scope.environment):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=tr("errors.forbidden", locale))
     if any(not _claim_allows(actor.roles, "cluster", cluster) for cluster in scope.cluster_ids):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=tr("errors.forbidden", locale))
@@ -368,6 +420,19 @@ def _authorize_scope(actor: Actor, scope: ConversationScopeInput, locale: str) -
 
 def _claim_allows(roles: frozenset[str], dimension: str, value: str) -> bool:
     return f"{dimension}:*" in roles or f"{dimension}:{value}" in roles
+
+
+def _has_broad_claim(actor: Actor, dimension: str) -> bool:
+    return "admin" in actor.roles or f"{dimension}:*" in actor.roles
+
+
+def _exact_claims(roles: frozenset[str], dimension: str) -> set[str]:
+    prefix = f"{dimension}:"
+    return {
+        role.removeprefix(prefix)
+        for role in roles
+        if role.startswith(prefix) and role != f"{dimension}:*"
+    }
 
 
 def _target_scopes(

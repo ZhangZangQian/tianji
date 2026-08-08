@@ -44,6 +44,7 @@ from tianji_ops_agent.skills.registry import SkillRegistry
 from tianji_ops_agent.skills.service import SkillService
 from tianji_ops_agent.storage.repositories import (
     ClusterRecord,
+    EnvironmentRecord,
     OrganizationRecord,
     _uuid,
 )
@@ -142,6 +143,16 @@ class _ClusterRepository:
         return tuple(record for record in self.records if record.organization_id == organization_id)
 
 
+class _EnvironmentRepository:
+    def __init__(self, records: tuple[EnvironmentRecord, ...] = ()) -> None:
+        self.records = records
+
+    async def list_for_organization(
+        self, organization_id: str
+    ) -> tuple[EnvironmentRecord, ...]:
+        return tuple(record for record in self.records if record.organization_id == organization_id)
+
+
 class _InstalledSkills:
     async def list_for_organization(self, organization_id: str) -> tuple[object, ...]:
         del organization_id
@@ -175,13 +186,18 @@ class _OrganizationRepository:
 
 
 class _Repositories:
-    def __init__(self, clusters: tuple[ClusterRecord, ...] = ()) -> None:
+    def __init__(
+        self,
+        clusters: tuple[ClusterRecord, ...] = (),
+        environments: tuple[EnvironmentRecord, ...] = (),
+    ) -> None:
         self.organizations = _OrganizationRepository(("org-1", "org-2", ORG_UUID))
         self.conversations = _ConversationRepository()
         self.runs = _RunRepository()
         self.operations = _OperationRepository()
         self.application_events = _EventRepository()
         self.clusters = _ClusterRepository(clusters)
+        self.environments = _EnvironmentRepository(environments)
         self.installed_skills = _InstalledSkills()
         self.skill_assignments = _SkillAssignments()
 
@@ -362,7 +378,14 @@ async def test_conversation_and_plain_chat_create_run_without_operation() -> Non
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as client:
         conversation_response = await client.post(
-            "/v1/conversations", json={"scope": {"cluster_ids": []}}
+            "/v1/conversations",
+            json={
+                "scope": {
+                    "environment": "prod",
+                    "cluster_ids": ["cluster-a"],
+                    "namespaces": ["payments"],
+                }
+            },
         )
         conversation = conversation_response.json()
         run_response = await client.post(
@@ -404,6 +427,154 @@ async def test_conversation_scope_rejects_cluster_outside_actor_claims() -> None
 
     assert response.status_code == 403
     assert response.json() == {"detail": "Forbidden"}
+
+
+@pytest.mark.parametrize(
+    "scope",
+    (
+        {"cluster_ids": ["cluster-a"], "namespaces": []},
+        {"environment": "prod", "cluster_ids": [], "namespaces": []},
+    ),
+)
+@pytest.mark.asyncio
+async def test_conversation_requires_environment_and_cluster(
+    scope: dict[str, object],
+) -> None:
+    """Would fail if the workspace could create an ambiguous unscoped conversation."""
+    repositories = _Repositories()
+    app = _app(repositories, _ChatRuntime(), actor=_actor())
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.post("/v1/conversations", json={"scope": scope})
+
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_workspace_target_catalog_filters_exact_actor_claims() -> None:
+    """Would fail if the workspace leaked unauthorized target names or cluster metadata."""
+    production = EnvironmentRecord.new(
+        organization_id="org-1",
+        name="prod",
+        environment_id="00000000-0000-0000-0000-000000000011",
+    )
+    staging = EnvironmentRecord.new(
+        organization_id="org-1",
+        name="staging",
+        environment_id="00000000-0000-0000-0000-000000000012",
+    )
+    repositories = _Repositories(
+        environments=(production, staging),
+        clusters=(
+            ClusterRecord.new(
+                organization_id="org-1",
+                environment_id=production.id,
+                external_id="cluster-a",
+                name="Primary",
+                metadata={"authorization": "Bearer cluster-secret"},
+                cluster_id="00000000-0000-0000-0000-000000000021",
+            ),
+            ClusterRecord.new(
+                organization_id="org-1",
+                environment_id=staging.id,
+                external_id="cluster-b",
+                name="Staging",
+                cluster_id="00000000-0000-0000-0000-000000000022",
+            ),
+        ),
+    )
+    app = _app(repositories, _ChatRuntime(), actor=_actor())
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.get("/v1/workspace/targets")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "environments": [{"name": "prod"}],
+        "clusters": [
+            {
+                "external_id": "cluster-a",
+                "name": "Primary",
+                "environment": "prod",
+            }
+        ],
+        "namespaces": ["payments"],
+        "allow_custom_environment": False,
+        "allow_custom_namespaces": False,
+    }
+
+
+@pytest.mark.parametrize(
+    "roles",
+    (
+        frozenset({"admin"}),
+        frozenset({"viewer", "environment:*", "cluster:*", "namespace:*"}),
+    ),
+)
+@pytest.mark.asyncio
+async def test_workspace_target_catalog_allows_wildcard_or_admin_targets(
+    roles: frozenset[str],
+) -> None:
+    """Would fail if broad authorized actors could not select configured targets."""
+    production = EnvironmentRecord.new(
+        organization_id="org-1",
+        name="prod",
+        environment_id="00000000-0000-0000-0000-000000000031",
+    )
+    staging = EnvironmentRecord.new(
+        organization_id="org-1",
+        name="staging",
+        environment_id="00000000-0000-0000-0000-000000000032",
+    )
+    repositories = _Repositories(
+        environments=(staging, production),
+        clusters=(
+            ClusterRecord.new(
+                organization_id="org-1",
+                environment_id=staging.id,
+                external_id="cluster-b",
+                name="Staging",
+                cluster_id="00000000-0000-0000-0000-000000000041",
+            ),
+            ClusterRecord.new(
+                organization_id="org-1",
+                environment_id=production.id,
+                external_id="cluster-a",
+                name="Primary",
+                cluster_id="00000000-0000-0000-0000-000000000042",
+            ),
+        ),
+    )
+    app = _app(repositories, _ChatRuntime(), actor=_actor(roles=roles))
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.get("/v1/workspace/targets")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "environments": [{"name": "prod"}, {"name": "staging"}],
+        "clusters": [
+            {
+                "external_id": "cluster-a",
+                "name": "Primary",
+                "environment": "prod",
+            },
+            {
+                "external_id": "cluster-b",
+                "name": "Staging",
+                "environment": "staging",
+            },
+        ],
+        "namespaces": [],
+        "allow_custom_environment": True,
+        "allow_custom_namespaces": True,
+    }
 
 
 @pytest.mark.asyncio
@@ -658,11 +829,17 @@ async def test_jwt_bearer_rejects_invalid_identity_claims(
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as client:
-        response = await client.post(
-            "/v1/conversations",
-            headers={"Authorization": f"Bearer {token}"},
-            json={"scope": {"cluster_ids": []}},
-        )
+            response = await client.post(
+                "/v1/conversations",
+                headers={"Authorization": f"Bearer {token}"},
+                json={
+                    "scope": {
+                        "environment": "prod",
+                        "cluster_ids": ["cluster-a"],
+                        "namespaces": ["payments"],
+                    }
+                },
+            )
 
     assert response.status_code == 401
 
@@ -697,7 +874,13 @@ async def test_conversation_creation_rejects_non_uuid_org_id_claim() -> None:
         response = await client.post(
             "/v1/conversations",
             headers={"Authorization": f"Bearer {token}"},
-            json={"scope": {"cluster_ids": []}},
+            json={
+                "scope": {
+                    "environment": "prod",
+                    "cluster_ids": ["cluster-a"],
+                    "namespaces": ["payments"],
+                }
+            },
         )
 
     assert response.status_code == 401
@@ -733,7 +916,13 @@ async def test_conversation_creation_rejects_unknown_organization() -> None:
         response = await client.post(
             "/v1/conversations",
             headers={"Authorization": f"Bearer {token}"},
-            json={"scope": {"cluster_ids": []}},
+            json={
+                "scope": {
+                    "environment": "prod",
+                    "cluster_ids": ["cluster-a"],
+                    "namespaces": ["payments"],
+                }
+            },
         )
 
     assert response.status_code == 400
@@ -751,7 +940,16 @@ async def test_cancel_marks_run_cancelled_and_stops_runtime_task() -> None:
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as client:
         conversation = (
-            await client.post("/v1/conversations", json={"scope": {"cluster_ids": []}})
+            await client.post(
+                "/v1/conversations",
+                json={
+                    "scope": {
+                        "environment": "prod",
+                        "cluster_ids": ["cluster-a"],
+                        "namespaces": ["payments"],
+                    }
+                },
+            )
         ).json()
         run = (
             await client.post(
