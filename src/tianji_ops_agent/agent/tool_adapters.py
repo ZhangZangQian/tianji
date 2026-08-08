@@ -100,7 +100,10 @@ def _build_tool_adapter(
     return StructuredTool.from_function(
         coroutine=invoke,
         name=spec.name,
-        description=f"Execute governed operations tool '{spec.name}'.",
+        description=(
+            spec.description
+            or f"Execute governed operations tool '{spec.name}'."
+        ),
         args_schema=_injected_input_model(spec, context),
         infer_schema=False,
     )

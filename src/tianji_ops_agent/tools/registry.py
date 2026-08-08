@@ -22,6 +22,7 @@ class ToolSpec(BaseModel):
     default_risk: RiskLevel
     reversible: bool
     supports_dry_run: bool
+    description: str | None = None
 
 
 ToolImplementation = Callable[[BaseModel], Awaitable[ToolResult | object]]

@@ -21,6 +21,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langchain_core.tools import BaseTool
+from langchain_core.utils.json import parse_partial_json
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import Interrupt
 
@@ -366,7 +367,9 @@ class DeepAgentRuntime:
             pending_tool_calls.calls.values(), key=lambda pending: pending.sequence
         )
         for pending in ordered_calls:
-            arguments = _parse_tool_arguments("".join(pending.argument_parts))
+            arguments = _parse_tool_arguments(pending.argument_parts)
+            if arguments is None:
+                continue
             completed_calls.append(
                 {
                     "id": pending.call_id or f"tool-call-{pending.sequence}",
@@ -430,14 +433,27 @@ def _message_text(message: BaseMessage) -> str:
     return "".join(text_parts)
 
 
-def _parse_tool_arguments(value: str) -> dict[str, object]:
-    try:
-        parsed = json.loads(value or "{}")
-    except json.JSONDecodeError as exc:
-        raise ValueError("incomplete tool-call arguments at end of model turn") from exc
+def _normalize_tool_arguments(parsed: object) -> dict[str, object]:
     if isinstance(parsed, dict):
         return parsed
     return {"value": parsed}
+
+
+def _parse_tool_arguments(argument_parts: Sequence[str]) -> dict[str, object] | None:
+    joined = "".join(argument_parts)
+    strict_candidates = (joined or "{}", *reversed(argument_parts))
+    for candidate in strict_candidates:
+        try:
+            return _normalize_tool_arguments(json.loads(candidate))
+        except json.JSONDecodeError:
+            continue
+    try:
+        partial = parse_partial_json(joined or "{}")
+    except json.JSONDecodeError:
+        return None
+    if partial is None:
+        return None
+    return _normalize_tool_arguments(partial)
 
 
 def _interrupt_sequence(value: object) -> tuple[Interrupt, ...]:
