@@ -23,6 +23,11 @@ class MessageDelta(AgentEvent):
     text: str
 
 
+class ReasoningDelta(AgentEvent):
+    type: Literal["reasoning_delta"] = "reasoning_delta"
+    text: str
+
+
 class ToolCallProposed(AgentEvent):
     type: Literal["tool_call_proposed"] = "tool_call_proposed"
     call_id: str

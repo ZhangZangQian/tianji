@@ -16,7 +16,6 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
-    BaseMessage,
     HumanMessage,
     ToolMessage,
 )
@@ -30,6 +29,7 @@ from tianji_ops_agent.agent.events import (
     AgentEvent,
     ApprovalNeeded,
     MessageDelta,
+    ReasoningDelta,
     RunFailed,
     RunFinished,
     RunStarted,
@@ -269,10 +269,7 @@ class DeepAgentRuntime:
             return []
         message, _ = data
         if isinstance(message, AIMessage):
-            events: list[AgentEvent] = []
-            text = _message_text(message)
-            if text:
-                events.append(MessageDelta(text=text))
+            events = _message_content_events(message)
             if isinstance(message, AIMessageChunk):
                 self._accumulate_tool_call_chunks(message, pending_tool_calls)
                 if message.chunk_position == "last":
@@ -416,18 +413,20 @@ class DeepAgentRuntime:
         return events
 
 
-def _message_text(message: BaseMessage) -> str:
-    if isinstance(message.content, str):
-        return message.content
-    text_parts: list[str] = []
-    for block in message.content:
-        if isinstance(block, str):
-            text_parts.append(block)
-        elif isinstance(block, Mapping) and block.get("type") == "text":
+def _message_content_events(message: AIMessage) -> list[AgentEvent]:
+    events: list[AgentEvent] = []
+    for block in message.content_blocks:
+        if not isinstance(block, Mapping):
+            continue
+        if block.get("type") == "reasoning":
+            reasoning = block.get("reasoning")
+            if isinstance(reasoning, str) and reasoning:
+                events.append(ReasoningDelta(text=reasoning))
+        elif block.get("type") == "text":
             text = block.get("text")
-            if isinstance(text, str):
-                text_parts.append(text)
-    return "".join(text_parts)
+            if isinstance(text, str) and text:
+                events.append(MessageDelta(text=text))
+    return events
 
 
 def _parse_tool_arguments(value: str) -> dict[str, object]:
