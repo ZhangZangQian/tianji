@@ -529,6 +529,42 @@ async def test_truncated_tool_arguments_are_recovered(tmp_path: Path) -> None:
     assert [event.type for event in events].count("tool_call_completed") == 1
 
 
+async def test_malformed_tool_arguments_remain_irrecoverable(tmp_path: Path) -> None:
+    """Would fail if a mismatched JSON closer were recovered as a null argument value."""
+
+    @tool
+    def resource_query(kind: str) -> str:
+        """Query one resource kind."""
+        return f"queried {kind}"
+
+    chunks = (
+        AIMessageChunk(
+            content="",
+            tool_call_chunks=[
+                {
+                    "name": "resource_query",
+                    "args": '{"kind":"Pod"]',
+                    "id": "call-malformed",
+                    "index": 0,
+                    "type": "tool_call_chunk",
+                }
+            ],
+            chunk_position="last",
+        ),
+    )
+
+    events = [
+        event
+        async for event in _runtime(
+            ToolCallChunkSequenceChatModel(responses=iter(()), chunks=chunks),
+            tmp_path,
+            tools=(resource_query,),
+        ).run(_run_context("run-malformed"), TextInput(text="query pods"))
+    ]
+
+    assert [event.type for event in events] == ["run_started", "run_failed"]
+
+
 async def test_multiple_complete_unindexed_tool_calls_remain_distinct(tmp_path: Path) -> None:
     """Would fail if independent index-less calls were concatenated into invalid JSON."""
 

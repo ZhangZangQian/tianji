@@ -446,9 +446,12 @@ def _parse_tool_arguments(argument_parts: Sequence[str]) -> dict[str, object]:
         except json.JSONDecodeError:
             continue
     try:
-        return _normalize_tool_arguments(parse_partial_json(joined or "{}"))
+        parsed = parse_partial_json(joined or "{}")
     except json.JSONDecodeError as exc:
         raise ValueError("incomplete tool-call arguments at end of model turn") from exc
+    if parsed is None:
+        raise ValueError("incomplete tool-call arguments at end of model turn")
+    return _normalize_tool_arguments(parsed)
 
 
 def _interrupt_sequence(value: object) -> tuple[Interrupt, ...]:
