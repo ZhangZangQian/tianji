@@ -147,15 +147,36 @@ class MultipleUnindexedToolCallsChatModel(CapturingChatModel):
                 tool_call_chunks=[
                     {
                         "name": "resource_query",
-                        "args": '{"kind":"Pod"}',
+                        "args": '{"kind":',
                         "id": "call-pod",
                         "index": None,
                         "type": "tool_call_chunk",
                     },
                     {
                         "name": "resource_query",
-                        "args": '{"kind":"Service"}',
+                        "args": '{"kind":',
                         "id": "call-service",
+                        "index": None,
+                        "type": "tool_call_chunk",
+                    },
+                ],
+            )
+        )
+        yield ChatGenerationChunk(
+            message=AIMessageChunk(
+                content="",
+                tool_call_chunks=[
+                    {
+                        "name": None,
+                        "args": '"Pod"}',
+                        "id": None,
+                        "index": None,
+                        "type": "tool_call_chunk",
+                    },
+                    {
+                        "name": None,
+                        "args": '"Service"}',
+                        "id": None,
                         "index": None,
                         "type": "tool_call_chunk",
                     },
@@ -530,7 +551,7 @@ async def test_truncated_tool_arguments_are_recovered(tmp_path: Path) -> None:
 
 
 async def test_malformed_tool_arguments_remain_irrecoverable(tmp_path: Path) -> None:
-    """Would fail if a mismatched JSON closer were recovered as a null argument value."""
+    """Would fail if an unrecoverable lane were proposed or failed the whole run."""
 
     @tool
     def resource_query(kind: str) -> str:
@@ -543,7 +564,7 @@ async def test_malformed_tool_arguments_remain_irrecoverable(tmp_path: Path) -> 
             tool_call_chunks=[
                 {
                     "name": "resource_query",
-                    "args": '{"kind":"Pod"]',
+                    "args": "not-json",
                     "id": "call-malformed",
                     "index": 0,
                     "type": "tool_call_chunk",
@@ -562,7 +583,56 @@ async def test_malformed_tool_arguments_remain_irrecoverable(tmp_path: Path) -> 
         ).run(_run_context("run-malformed"), TextInput(text="query pods"))
     ]
 
-    assert [event.type for event in events] == ["run_started", "run_failed"]
+    assert not any(event.type == "tool_call_proposed" for event in events)
+    assert not any(event.type == "run_failed" for event in events)
+
+
+async def test_malformed_tool_call_preserves_valid_sibling(tmp_path: Path) -> None:
+    """Would fail if one malformed tool-call lane aborted its valid sibling."""
+
+    @tool
+    def discover() -> str:
+        """Discover available resources."""
+        return "discovered"
+
+    chunks = (
+        AIMessageChunk(
+            content="",
+            tool_call_chunks=[
+                {
+                    "name": "discover",
+                    "args": "{}",
+                    "id": "call-valid",
+                    "index": 0,
+                    "type": "tool_call_chunk",
+                },
+                {
+                    "name": "resource_query",
+                    "args": "not-json",
+                    "id": "call-invalid",
+                    "index": 1,
+                    "type": "tool_call_chunk",
+                },
+            ],
+            chunk_position="last",
+        ),
+    )
+
+    events = [
+        event
+        async for event in _runtime(
+            ToolCallChunkSequenceChatModel(responses=iter(()), chunks=chunks),
+            tmp_path,
+            tools=(discover,),
+        ).run(_run_context("run-malformed-sibling"), TextInput(text="discover resources"))
+    ]
+
+    proposals = [event for event in events if event.type == "tool_call_proposed"]
+    completions = [event for event in events if event.type == "tool_call_completed"]
+    assert [proposal.call_id for proposal in proposals] == ["call-valid"]
+    assert [completion.call_id for completion in completions] == ["call-valid"]
+    assert "call-invalid" not in [proposal.call_id for proposal in proposals]
+    assert not any(event.type == "run_failed" for event in events)
 
 
 async def test_multiple_complete_unindexed_tool_calls_remain_distinct(tmp_path: Path) -> None:

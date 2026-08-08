@@ -368,6 +368,8 @@ class DeepAgentRuntime:
         )
         for pending in ordered_calls:
             arguments = _parse_tool_arguments(pending.argument_parts)
+            if arguments is None:
+                continue
             completed_calls.append(
                 {
                     "id": pending.call_id or f"tool-call-{pending.sequence}",
@@ -437,7 +439,7 @@ def _normalize_tool_arguments(parsed: object) -> dict[str, object]:
     return {"value": parsed}
 
 
-def _parse_tool_arguments(argument_parts: Sequence[str]) -> dict[str, object]:
+def _parse_tool_arguments(argument_parts: Sequence[str]) -> dict[str, object] | None:
     joined = "".join(argument_parts)
     strict_candidates = (joined or "{}", *reversed(argument_parts))
     for candidate in strict_candidates:
@@ -446,12 +448,9 @@ def _parse_tool_arguments(argument_parts: Sequence[str]) -> dict[str, object]:
         except json.JSONDecodeError:
             continue
     try:
-        parsed = parse_partial_json(joined or "{}")
-    except json.JSONDecodeError as exc:
-        raise ValueError("incomplete tool-call arguments at end of model turn") from exc
-    if parsed is None:
-        raise ValueError("incomplete tool-call arguments at end of model turn")
-    return _normalize_tool_arguments(parsed)
+        return _normalize_tool_arguments(parse_partial_json(joined or "{}"))
+    except json.JSONDecodeError:
+        return None
 
 
 def _interrupt_sequence(value: object) -> tuple[Interrupt, ...]:
