@@ -542,7 +542,7 @@ async def test_gateway_default_rbac_denies_namespace_outside_actor_scope() -> No
     assert calls == 0
 
 
-async def test_gateway_default_rbac_denies_read_scope_dimension_omission() -> None:
+async def test_gateway_default_rbac_denies_read_environment_or_cluster_omission() -> None:
     calls = 0
 
     async def query_implementation(_: BaseModel) -> ToolResult:
@@ -559,7 +559,6 @@ async def test_gateway_default_rbac_denies_read_scope_dimension_omission() -> No
     incomplete_scopes = (
         Scope(organization_id="org-1", cluster="cluster-a", namespaces=("payments",)),
         Scope(organization_id="org-1", environment="prod", namespaces=("payments",)),
-        Scope(organization_id="org-1", environment="prod", cluster="cluster-a"),
     )
 
     for index, scope in enumerate(incomplete_scopes):
@@ -635,6 +634,78 @@ async def test_gateway_default_rbac_allows_wildcards_to_authorize_read_omission(
     assert isinstance(result, ToolResult)
     assert result.status == "success"
     assert calls == 1
+
+
+async def test_gateway_default_rbac_allows_exact_namespace_claim_for_cluster_wide_read() -> None:
+    """Would fail if an empty namespace selection required namespace:* for read tools."""
+    calls = 0
+
+    async def query_implementation(_: BaseModel) -> ToolResult:
+        nonlocal calls
+        calls += 1
+        return ToolResult.succeeded(summary="authorized")
+
+    spec = _spec("resource_query", QueryInput, "read", RiskLevel.READ)
+    gateway = ToolGateway(
+        _registry(spec, query_implementation),
+        DefaultPolicyEngine(),
+        RecordingAuditSink(),
+    )
+
+    result = await gateway.execute(
+        ToolCall(
+            id="call-exact-namespace-cluster-wide-read",
+            name="resource_query",
+            arguments={"kind": "Pod"},
+            actor=_actor(),
+            scope=Scope(
+                organization_id="org-1",
+                environment="prod",
+                cluster="cluster-a",
+                namespaces=(),
+            ),
+        )
+    )
+
+    assert isinstance(result, ToolResult)
+    assert result.status == "success"
+    assert calls == 1
+
+
+async def test_gateway_default_rbac_requires_explicit_namespace_for_mutation() -> None:
+    """Would fail if cluster-wide read semantics also widened mutating tools."""
+    calls = 0
+
+    async def change_implementation(_: BaseModel) -> ToolResult:
+        nonlocal calls
+        calls += 1
+        return ToolResult.succeeded(summary="unexpected")
+
+    spec = _spec("resource_change", ChangeInput, "change", RiskLevel.MEDIUM)
+    gateway = ToolGateway(
+        _registry(spec, change_implementation),
+        DefaultPolicyEngine(),
+        RecordingAuditSink(),
+    )
+
+    result = await gateway.execute(
+        ToolCall(
+            id="call-cluster-wide-mutation",
+            name="resource_change",
+            arguments={"operation": "scale", "replicas": 2},
+            actor=_actor(),
+            scope=Scope(
+                organization_id="org-1",
+                environment="prod",
+                cluster="cluster-a",
+                namespaces=(),
+            ),
+        )
+    )
+
+    assert isinstance(result, PolicyDenied)
+    assert result.rule_id == "authorization.rbac_scope"
+    assert calls == 0
 
 
 async def test_gateway_default_rbac_rejects_malformed_empty_value_claims() -> None:

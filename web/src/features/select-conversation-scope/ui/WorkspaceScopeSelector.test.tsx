@@ -134,6 +134,20 @@ describe('WorkspaceScopeSelector', () => {
     expect(screen.getByLabelText('Scope state')).toHaveTextContent('"namespaces":["platform"]')
   })
 
+  it('explains that cluster-wide reads still require explicit namespaces for mutations', async () => {
+    useAuthStore.getState().setToken('memory-token')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      environments: [{ name: 'prod' }],
+      clusters: [{ external_id: 'cluster-a', name: 'Primary', environment: 'prod' }],
+      namespaces: ['payments'],
+      allow_custom_environment: false,
+      allow_custom_namespaces: false,
+    })))
+    render(<ScopeHarness initialScope={{ environment: 'prod', cluster_ids: ['cluster-a'], namespaces: [] }} />)
+
+    expect(await screen.findByText(/cluster-wide reads.*mutations require explicit namespace selection/i)).toBeInTheDocument()
+  })
+
   it('renders a read-only cluster-wide summary when the conversation is locked', () => {
     render(
       <ScopeHarness

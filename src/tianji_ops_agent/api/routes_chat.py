@@ -30,13 +30,15 @@ _TERMINAL_RUN_STATUSES = frozenset(
 class ConversationScopeInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    environment: str
-    cluster_ids: tuple[str, ...] = Field(min_length=1)
+    environment: str | None = None
+    cluster_ids: tuple[str, ...] = ()
     namespaces: tuple[str, ...] = ()
 
     @field_validator("environment", mode="after")
     @classmethod
-    def normalize_environment(cls, value: str) -> str:
+    def normalize_environment(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         normalized = value.strip()
         if not normalized:
             raise ValueError("environment must not be blank")
@@ -53,10 +55,15 @@ class ConversationScopeInput(BaseModel):
         return normalized
 
 
+class ConversationCreateScopeInput(ConversationScopeInput):
+    environment: str
+    cluster_ids: tuple[str, ...] = Field(min_length=1)
+
+
 class ConversationCreateInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    scope: ConversationScopeInput
+    scope: ConversationCreateScopeInput
     title: str | None = Field(default=None, max_length=200)
 
 
@@ -408,7 +415,9 @@ async def _run_for_actor(
 def _authorize_scope(actor: Actor, scope: ConversationScopeInput, locale: str) -> None:
     if "admin" in actor.roles:
         return
-    if not _claim_allows(actor.roles, "environment", scope.environment):
+    if scope.environment is not None and not _claim_allows(
+        actor.roles, "environment", scope.environment
+    ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=tr("errors.forbidden", locale))
     if any(not _claim_allows(actor.roles, "cluster", cluster) for cluster in scope.cluster_ids):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=tr("errors.forbidden", locale))

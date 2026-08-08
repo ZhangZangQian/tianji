@@ -182,7 +182,7 @@
   "workspace.clustersLabel": "集群",
   "workspace.clustersPlaceholder": "选择一个或多个集群",
   "workspace.clusterRequired": "请至少选择一个集群。",
-  "workspace.clusterWideNamespaceHint": "未选择命名空间：按集群级 / 全部已授权命名空间处理。",
+  "workspace.clusterWideNamespaceHint": "未选择命名空间：读取可覆盖全部已授权命名空间；变更操作必须显式选择命名空间。",
   "workspace.clusterWideNamespaces": "集群级 / 全部已授权命名空间",
   "workspace.environmentLabel": "环境",
   "workspace.environmentPlaceholder": "选择或输入环境",

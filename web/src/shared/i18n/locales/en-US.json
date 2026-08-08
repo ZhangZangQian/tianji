@@ -133,7 +133,7 @@
   "workspace.clustersLabel": "Clusters",
   "workspace.clustersPlaceholder": "Select one or more clusters",
   "workspace.clusterRequired": "Select at least one cluster.",
-  "workspace.clusterWideNamespaceHint": "No namespace selected: cluster-wide / all authorized namespaces.",
+  "workspace.clusterWideNamespaceHint": "No namespace selected: cluster-wide reads use all authorized namespaces; mutations require explicit namespace selection.",
   "workspace.clusterWideNamespaces": "Cluster-wide / all authorized namespaces",
   "workspace.environmentLabel": "Environment",
   "workspace.environmentPlaceholder": "Select or enter an environment",

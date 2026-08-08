@@ -388,7 +388,12 @@ def _claim_allows(roles: frozenset[str], claim: str, value: str | None) -> bool:
 
 def _namespace_claims_allow(roles: frozenset[str], namespaces: tuple[str, ...]) -> bool:
     if not namespaces:
-        return "namespace:*" in roles
+        prefix = "namespace:"
+        return any(
+            role == "namespace:*"
+            or (role.startswith(prefix) and bool(role.removeprefix(prefix).strip()))
+            for role in roles
+        )
     if any(not item.strip() for item in namespaces):
         return False
     return all(_claim_allows(roles, "namespace", item) for item in namespaces)

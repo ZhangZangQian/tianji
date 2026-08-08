@@ -453,6 +453,43 @@ async def test_conversation_requires_environment_and_cluster(
 
 
 @pytest.mark.asyncio
+async def test_legacy_unscoped_conversation_remains_usable() -> None:
+    """Would fail if stricter creation validation also rejected persisted legacy scope."""
+    repositories = _Repositories()
+    runtime = _ChatRuntime()
+    conversation = ConversationRecord.new(
+        organization_id="org-1",
+        title="Legacy conversation",
+        context={"scope": {}},
+    )
+    await repositories.conversations.add(conversation)
+    app = _app(
+        repositories,
+        runtime,
+        actor=_actor(roles=frozenset({"operator"})),
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.post(
+            f"/v1/conversations/{conversation.id}/messages",
+            json={"text": "continue legacy investigation"},
+        )
+        assert response.status_code == 202
+        await runtime.started.wait()
+
+    assert [scope.model_dump(mode="json") for scope in runtime.contexts[0].target_scopes] == [
+        {
+            "organization_id": "org-1",
+            "environment": None,
+            "cluster": None,
+            "namespaces": [],
+        }
+    ]
+
+
+@pytest.mark.asyncio
 async def test_workspace_target_catalog_filters_exact_actor_claims() -> None:
     """Would fail if the workspace leaked unauthorized target names or cluster metadata."""
     production = EnvironmentRecord.new(

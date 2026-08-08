@@ -101,6 +101,43 @@ async def test_alert_created_run_enters_general_runtime_with_complete_bound_scop
 
 
 @pytest.mark.asyncio
+async def test_legacy_alert_without_environment_still_enters_runtime() -> None:
+    """Would fail if strict workspace creation validation rejected legacy alert scope."""
+    conversation = ConversationRecord.new(
+        organization_id="org-1",
+        title="legacy alert",
+        context={
+            "scope": {
+                "environment": None,
+                "cluster_ids": ("cluster-a",),
+                "namespaces": (),
+            }
+        },
+    )
+    run = AgentRunRecord.new(conversation_id=conversation.id, input_text="Investigate alert")
+    runtime = _Runtime()
+    sessions = _Sessions(_Repositories(run, conversation))
+    services = ChatRouteServices(
+        sessions=sessions,  # type: ignore[arg-type]
+        runtime=runtime,
+        agent_profile="default",
+        model_profile="openai-triage",
+    )
+
+    await services.start_alert_run(run.id)
+    for _ in range(20):
+        if runtime.started.is_set() or not services.active_tasks:
+            break
+        await asyncio.sleep(0)
+
+    assert runtime.started.is_set()
+    assert sessions.cancelled == []
+    assert runtime.context is not None
+    assert runtime.context.target_scopes[0].environment is None
+    assert runtime.context.target_scopes[0].cluster == "cluster-a"
+
+
+@pytest.mark.asyncio
 async def test_alert_scheduling_is_tracked_before_lookup_and_shutdown_cancels_it() -> None:
     """Would fail if shutdown could leave a detached alert task waiting on repository I/O."""
     conversation = ConversationRecord.new(

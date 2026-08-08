@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -200,6 +200,91 @@ describe('WorkspacePage', () => {
     expect(screen.getByRole('combobox', { name: 'Environment' })).toBeInTheDocument()
     expect(document.querySelector('.ant-select-content[title="prod"]')).toBeInTheDocument()
     expect(screen.getByLabelText(/message/i)).toHaveValue('Keep target')
+  })
+
+  it('can clear a selected scope before the first message', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(jsonResponse(WORKSPACE_TARGETS)),
+    )
+    renderWorkspace('secret-token')
+
+    await selectRequiredScope(user)
+    const newSession = screen.getByRole('button', { name: 'New session' })
+    expect(newSession).toBeEnabled()
+
+    await user.click(newSession)
+
+    expect(await screen.findByRole('combobox', { name: 'Environment' })).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+  })
+
+  it('clears stale scope and blocks send while a replacement actor catalog loads', async () => {
+    const user = userEvent.setup()
+    let resolveReplacementCatalog: ((response: Response) => void) | undefined
+    const fetchMock = vi.fn().mockImplementation((_path: string, init?: RequestInit) => {
+      const authorization = new Headers(init?.headers).get('Authorization')
+      if (authorization === 'Bearer actor-a') return Promise.resolve(jsonResponse(WORKSPACE_TARGETS))
+      if (authorization === 'Bearer actor-b') {
+        return new Promise<Response>((resolve) => {
+          resolveReplacementCatalog = resolve
+        })
+      }
+      throw new Error(`Unexpected authorization: ${authorization}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderWorkspace('actor-a')
+
+    await user.type(screen.getByLabelText(/message/i), 'Check payments')
+    await selectRequiredScope(user)
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+
+    act(() => useAuthStore.getState().setToken('actor-b'))
+
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Environment' })).toHaveValue(''))
+    expect(screen.getByRole('combobox', { name: 'Environment' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+
+    resolveReplacementCatalog?.(jsonResponse({
+      environments: [{ name: 'staging' }],
+      clusters: [{ external_id: 'cluster-b', name: 'Staging', environment: 'staging' }],
+      namespaces: ['platform'],
+      allow_custom_environment: false,
+      allow_custom_namespaces: false,
+    }))
+  })
+
+  it('ignores a conversation creation result after starting a new session', async () => {
+    const user = userEvent.setup()
+    let resolveCreate: ((response: Response) => void) | undefined
+    const fetchMock = vi.fn().mockImplementation((path: string) => {
+      if (path === '/v1/workspace/targets') return Promise.resolve(jsonResponse(WORKSPACE_TARGETS))
+      if (path === '/v1/conversations') {
+        return new Promise<Response>((resolve) => {
+          resolveCreate = resolve
+        })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderWorkspace('secret-token')
+
+    await user.type(screen.getByLabelText(/message/i), 'Old request')
+    await selectRequiredScope(user)
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    await user.click(screen.getByRole('button', { name: 'New session' }))
+
+    resolveCreate?.(jsonResponse({
+      id: 'conversation-old',
+      status: 'active',
+      scope: { environment: 'prod', cluster_ids: ['cluster-a'], namespaces: ['payments'] },
+    }, 201))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/v1/conversations', expect.anything()))
+    expect(screen.queryByText('Old request')).not.toBeInTheDocument()
+    expect(await screen.findByRole('combobox', { name: 'Environment' })).toHaveValue('')
+    expect(screen.queryByText('conversation-old')).not.toBeInTheDocument()
   })
 
   it('aborts the active stream before a hung cancellation request resolves', async () => {
