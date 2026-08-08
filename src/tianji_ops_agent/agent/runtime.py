@@ -448,9 +448,12 @@ def _parse_tool_arguments(argument_parts: Sequence[str]) -> dict[str, object] | 
         except json.JSONDecodeError:
             continue
     try:
-        return _normalize_tool_arguments(parse_partial_json(joined or "{}"))
+        partial = parse_partial_json(joined or "{}")
     except json.JSONDecodeError:
         return None
+    if partial is None:
+        return None
+    return _normalize_tool_arguments(partial)
 
 
 def _interrupt_sequence(value: object) -> tuple[Interrupt, ...]:

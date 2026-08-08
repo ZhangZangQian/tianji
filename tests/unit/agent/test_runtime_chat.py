@@ -551,7 +551,7 @@ async def test_truncated_tool_arguments_are_recovered(tmp_path: Path) -> None:
 
 
 async def test_malformed_tool_arguments_remain_irrecoverable(tmp_path: Path) -> None:
-    """Would fail if an unrecoverable lane were proposed or failed the whole run."""
+    """Would fail if a mismatched closer were proposed or failed the whole run."""
 
     @tool
     def resource_query(kind: str) -> str:
@@ -564,7 +564,7 @@ async def test_malformed_tool_arguments_remain_irrecoverable(tmp_path: Path) -> 
             tool_call_chunks=[
                 {
                     "name": "resource_query",
-                    "args": "not-json",
+                    "args": '{"kind":"Pod"]',
                     "id": "call-malformed",
                     "index": 0,
                     "type": "tool_call_chunk",
@@ -608,7 +608,7 @@ async def test_malformed_tool_call_preserves_valid_sibling(tmp_path: Path) -> No
                 },
                 {
                     "name": "resource_query",
-                    "args": "not-json",
+                    "args": '{"kind":"Pod"]',
                     "id": "call-invalid",
                     "index": 1,
                     "type": "tool_call_chunk",
