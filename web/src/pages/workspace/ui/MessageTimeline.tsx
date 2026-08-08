@@ -76,7 +76,7 @@ export function MessageTimeline({
     )
   }
   return (
-    <Flex vertical gap={12} aria-live="polite">
+    <Flex vertical gap={6} aria-live="polite">
       {timeline.map((item) => {
         if (item.kind === 'reasoning') {
           return <ReasoningBlock key={item.id} reasoning={item} />

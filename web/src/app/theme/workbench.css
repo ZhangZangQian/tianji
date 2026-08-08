@@ -1104,7 +1104,7 @@ body {
 .tj-ev {
   width: 100%;
   max-width: none;
-  padding: 18px 0;
+  padding: 10px 0;
   border-bottom: 1px solid var(--tianji-hair);
 }
 .tj-ev--user {

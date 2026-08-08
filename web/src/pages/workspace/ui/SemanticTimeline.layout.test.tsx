@@ -33,6 +33,14 @@ it('keeps reasoning, tools, details, and evidence inside the conversation width'
       <MessageTimeline
         items={[
           {
+            kind: 'message',
+            position: null,
+            id: 'user-1',
+            author: 'user',
+            text: 'Check clusters.',
+            evidence: [],
+          },
+          {
             kind: 'reasoning',
             position: 1,
             id: 'reasoning-1',
@@ -48,6 +56,14 @@ it('keeps reasoning, tools, details, and evidence inside the conversation width'
             result: { summary: 'healthy', detail: 'x'.repeat(200) },
             evidence: [`evidence:${'long-reference-'.repeat(20)}`],
           },
+          {
+            kind: 'message',
+            position: 3,
+            id: 'agent-1',
+            author: 'agent',
+            text: 'Both clusters are healthy.',
+            evidence: [],
+          },
         ]}
       />
     </AppProviders>,
@@ -57,6 +73,8 @@ it('keeps reasoning, tools, details, and evidence inside the conversation width'
   const tool = getComputedStyle(element('.tj-tool-event'))
   const details = getComputedStyle(element('.tj-tool-event__details pre'))
   const evidence = getComputedStyle(element('.tj-inline-evidence'))
+  const timeline = getComputedStyle(element('.ant-flex'))
+  const message = getComputedStyle(element('.tj-ev'))
 
   expect(reasoning.borderLeftStyle).toBe('solid')
   expect(reasoning.backgroundColor).not.toBe('')
@@ -68,4 +86,7 @@ it('keeps reasoning, tools, details, and evidence inside the conversation width'
   expect(details.overflow).toBe('auto')
   expect(evidence.minWidth).toBe('0')
   expect(evidence.overflowWrap).toBe('anywhere')
+  expect(timeline.gap).toBe('6px')
+  expect(message.paddingTop).toBe('10px')
+  expect(message.paddingBottom).toBe('10px')
 })
