@@ -7,6 +7,8 @@ import { useAuthStore } from '@/features/auth-session/model/auth-store'
 import i18n from '@/shared/i18n'
 import { AppHeader } from './AppHeader'
 
+const configuredDefaultToken = useAuthStore.getState().token
+
 function renderHeader(path = '/workspace') {
   return render(
     <MemoryRouter initialEntries={[path]}>
@@ -23,6 +25,16 @@ afterEach(async () => {
 })
 
 describe('AppHeader', () => {
+  it('starts authenticated with the configured default token', () => {
+    if (configuredDefaultToken) useAuthStore.getState().setToken(configuredDefaultToken)
+    renderHeader()
+
+    expect(configuredDefaultToken).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Authentication settings' })).toHaveTextContent(
+      'Authenticated',
+    )
+  })
+
   it('renders title and readiness', () => {
     renderHeader()
     expect(screen.getByText('Agent workspace')).toBeInTheDocument()
@@ -47,6 +59,7 @@ describe('AppHeader', () => {
     expect(input).toHaveAttribute('type', 'password')
     expect(input).toHaveAttribute('autocomplete', 'off')
 
+    await user.clear(input)
     await user.type(input, 'secret-token')
 
     expect(useAuthStore.getState().token).toBe('secret-token')

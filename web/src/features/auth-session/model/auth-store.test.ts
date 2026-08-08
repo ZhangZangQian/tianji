@@ -16,9 +16,13 @@ describe('authentication store', () => {
 
     try {
       const { useAuthStore } = await import('./auth-store')
-      useAuthStore.getState().setToken('secret-token')
+      const defaultToken = useAuthStore.getState().token
 
-      expect(useAuthStore.getState().token).toBe('secret-token')
+      expect(defaultToken).toBeTruthy()
+
+      useAuthStore.getState().setToken('replacement-token')
+
+      expect(useAuthStore.getState().token).toBe('replacement-token')
       expect(localStorageWrite).not.toHaveBeenCalled()
       expect(window.localStorage).toHaveLength(0)
       expect(window.sessionStorage).toHaveLength(0)
@@ -26,7 +30,7 @@ describe('authentication store', () => {
 
       vi.resetModules()
       const reloaded = await import('./auth-store')
-      expect(reloaded.useAuthStore.getState().token).toBeNull()
+      expect(reloaded.useAuthStore.getState().token).toBe(defaultToken)
     } finally {
       if (previousIndexedDb) {
         Object.defineProperty(globalThis, 'indexedDB', previousIndexedDb)
