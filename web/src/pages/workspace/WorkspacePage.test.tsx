@@ -287,6 +287,34 @@ describe('WorkspacePage', () => {
     expect(screen.queryByText('conversation-old')).not.toBeInTheDocument()
   })
 
+  it('does not create duplicate conversations when Enter is pressed twice', async () => {
+    const user = userEvent.setup()
+    let resolveCreate: ((response: Response) => void) | undefined
+    const fetchMock = vi.fn().mockImplementation((path: string) => {
+      if (path === '/v1/workspace/targets') return Promise.resolve(jsonResponse(WORKSPACE_TARGETS))
+      if (path === '/v1/conversations') {
+        return new Promise<Response>((resolve) => {
+          resolveCreate = resolve
+        })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderWorkspace('secret-token')
+
+    const message = screen.getByLabelText(/message/i)
+    await user.type(message, 'Only once')
+    await selectRequiredScope(user)
+    await user.click(message)
+    await user.keyboard('{Enter}{Enter}')
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.filter(([path]) => path === '/v1/conversations')).toHaveLength(1)
+    })
+    resolveCreate?.(jsonResponse({ detail: 'Stop test request' }, 503))
+    expect(await screen.findByText('Stop test request')).toBeInTheDocument()
+  })
+
   it('aborts the active stream before a hung cancellation request resolves', async () => {
     const user = userEvent.setup()
     let resolveCancel: ((response: Response) => void) | undefined
@@ -333,6 +361,61 @@ describe('WorkspacePage', () => {
     resolveCancel?.(jsonResponse({ id: 'run-1', conversation_id: 'conversation-1', status: 'cancelled' }))
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/v1/runs/run-1/cancel', expect.anything()))
     await vi.waitFor(() => expect(screen.queryByText('Waiting for Agent…')).not.toBeInTheDocument())
+  })
+
+  it.each([
+    { label: 'successful', response: jsonResponse({ id: 'run-1', conversation_id: 'conversation-1', status: 'cancelled' }) },
+    { label: 'failed', response: jsonResponse({ detail: 'Old cancellation failed' }, 503) },
+  ])('keeps a reset session clean after a $label cancellation settles', async ({ response }) => {
+    const user = userEvent.setup()
+    let resolveCancel: ((response: Response) => void) | undefined
+    const fetchMock = vi.fn().mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/v1/workspace/targets') return Promise.resolve(jsonResponse(WORKSPACE_TARGETS))
+      if (path === '/v1/conversations') {
+        return Promise.resolve(jsonResponse({
+          id: 'conversation-1',
+          status: 'active',
+          scope: { environment: 'prod', cluster_ids: ['cluster-a'], namespaces: ['payments'] },
+        }, 201))
+      }
+      if (path === '/v1/conversations/conversation-1/messages') {
+        return Promise.resolve(
+          jsonResponse({ id: 'run-1', conversation_id: 'conversation-1', status: 'queued' }, 202),
+        )
+      }
+      if (path === '/v1/runs/run-1/events') {
+        const signal = init?.signal as AbortSignal
+        return new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+        })
+      }
+      if (path === '/v1/runs/run-1/cancel') {
+        return new Promise<Response>((resolve) => {
+          resolveCancel = resolve
+        })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderWorkspace('secret-token')
+
+    await user.type(screen.getByLabelText(/message/i), 'Reset cancellation')
+    await selectRequiredScope(user)
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Cancel Run' })
+    await user.click(screen.getByRole('button', { name: 'Cancel Run' }))
+    await user.click(screen.getByRole('button', { name: 'New session' }))
+
+    const environment = await screen.findByRole('combobox', { name: 'Environment' })
+    expect(environment).toBeEnabled()
+    expect(environment).toHaveValue('')
+
+    resolveCancel?.(response)
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+
+    expect(screen.getByRole('combobox', { name: 'Environment' })).toBeEnabled()
+    expect(screen.queryByText('Old cancellation failed')).not.toBeInTheDocument()
+    expect(screen.queryByText('Reset cancellation')).not.toBeInTheDocument()
   })
 
   it('restores a failed cancellation Run, reconnects it, and allows retry', async () => {

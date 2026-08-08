@@ -1085,7 +1085,7 @@ body {
 }
 .tj-workspace-context__group-label {
   grid-column: 1 / -1;
-  font-family: var(--tianji-mono);
+  font-family: var(--tianji-sans);
   font-size: 10px;
   font-weight: 500;
   text-transform: uppercase;

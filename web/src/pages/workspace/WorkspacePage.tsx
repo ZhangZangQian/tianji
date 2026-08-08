@@ -29,6 +29,7 @@ export function WorkspacePage() {
   const [draft, setDraft] = useState('')
   const [conversationId, setConversationId] = useState<string | null>(null)
   const [runId, setRunId] = useState<string | null>(null)
+  const [submissionPending, setSubmissionPending] = useState(false)
   const [cancellationRequested, setCancellationRequested] = useState(false)
   const [scope, setScope] = useState<ConversationScope>(DEFAULT_SCOPE)
   const createConversation = useCreateConversation()
@@ -38,6 +39,8 @@ export function WorkspacePage() {
   const streamClient = useMemo(() => new RunStreamClient(), [])
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const requestGenerationRef = useRef(0)
+  const activeSubmissionRef = useRef<symbol | null>(null)
+  const activeCancellationRef = useRef<symbol | null>(null)
   const previousTokenRef = useRef(token)
   const catalogReady = Boolean(token && workspaceTargets.data && !workspaceTargets.isFetching)
   const hasValidScope = catalogReady && isScopeValid(scope, workspaceTargets.data)
@@ -45,8 +48,11 @@ export function WorkspacePage() {
 
   const reset = useCallback(() => {
     requestGenerationRef.current += 1
+    activeSubmissionRef.current = null
+    activeCancellationRef.current = null
     setConversationId(null)
     setRunId(null)
+    setSubmissionPending(false)
     setCancellationRequested(false)
     setDraft('')
     setScope(DEFAULT_SCOPE)
@@ -85,8 +91,17 @@ export function WorkspacePage() {
 
   const submit = async () => {
     const text = draft.trim()
-    if (!token || !text || !hasValidScope || sendMessage.isPending || cancelRun.isPending) return
+    if (
+      !token ||
+      !text ||
+      !hasValidScope ||
+      activeSubmissionRef.current ||
+      activeCancellationRef.current
+    ) return
     const requestGeneration = requestGenerationRef.current
+    const submission = Symbol('workspace-submission')
+    activeSubmissionRef.current = submission
+    setSubmissionPending(true)
     try {
       let currentConversation = conversationId
       if (!currentConversation) {
@@ -105,20 +120,30 @@ export function WorkspacePage() {
     } catch (error) {
       if (requestGeneration !== requestGenerationRef.current) return
       dispatch({ type: 'request_failed', detail: safeErrorDetail(error, t) })
+    } finally {
+      if (activeSubmissionRef.current === submission) {
+        activeSubmissionRef.current = null
+        setSubmissionPending(false)
+      }
     }
   }
 
   const cancel = async () => {
-    if (!runId || cancellationRequested) return
+    if (!runId || activeCancellationRef.current) return
     const selectedRunId = runId
     const previousStatus = state.status
+    const requestGeneration = requestGenerationRef.current
+    const cancellation = Symbol('workspace-cancellation')
+    activeCancellationRef.current = cancellation
     setCancellationRequested(true)
     setRunId(null)
     dispatch({ type: 'cancellation_requested' })
     try {
       await cancelRun.mutateAsync(selectedRunId)
+      if (requestGeneration !== requestGenerationRef.current) return
       dispatch({ type: 'cancelled' })
     } catch (error) {
+      if (requestGeneration !== requestGenerationRef.current) return
       setRunId(selectedRunId)
       dispatch({
         type: 'cancellation_failed',
@@ -126,7 +151,10 @@ export function WorkspacePage() {
         detail: safeErrorDetail(error, t),
       })
     } finally {
-      setCancellationRequested(false)
+      if (activeCancellationRef.current === cancellation) {
+        activeCancellationRef.current = null
+        setCancellationRequested(false)
+      }
     }
   }
 
@@ -151,10 +179,8 @@ export function WorkspacePage() {
           scope={scope}
           locked={conversationId !== null}
           disabled={
-            createConversation.isPending ||
-            sendMessage.isPending ||
-            cancellationRequested ||
-            cancelRun.isPending
+            submissionPending ||
+            cancellationRequested
           }
           onChange={setScope}
         />
@@ -171,13 +197,12 @@ export function WorkspacePage() {
               !token ||
               !hasValidScope ||
               !catalogReady ||
-              sendMessage.isPending ||
-              cancellationRequested ||
-              cancelRun.isPending
+              submissionPending ||
+              cancellationRequested
             }
-            sending={sendMessage.isPending || createConversation.isPending}
+            sending={submissionPending}
             canCancel={Boolean(runId) && !['completed', 'failed', 'cancelled'].includes(state.status)}
-            cancelling={cancellationRequested || cancelRun.isPending}
+            cancelling={cancellationRequested}
             textareaRef={composerRef}
             onDraftChange={setDraft}
             onSend={() => void submit()}
