@@ -40,22 +40,8 @@ export type WorkspaceReasoning = {
   position: number
   id: string
   text: string
+  evidence: string[]
 }
-
-export type WorkspaceTimelineItem =
-  | WorkspaceMessage
-  | WorkspaceReasoning
-  | {
-      kind: 'tool-call'
-      position: number
-      callId: string
-      toolName: string
-      status: 'proposed' | 'completed'
-      arguments?: unknown
-      result?: unknown
-      evidence: string[]
-    }
-  | { kind: 'approval'; position: number; id: string; summary: string; status: 'pending' | 'approved' | 'rejected' }
 
 export type WorkspaceToolCall = {
   callId: string
@@ -65,6 +51,12 @@ export type WorkspaceToolCall = {
   result?: unknown
   evidence: string[]
 }
+
+export type WorkspaceTimelineItem =
+  | WorkspaceMessage
+  | WorkspaceReasoning
+  | ({ kind: 'tool-call'; position: number } & WorkspaceToolCall)
+  | { kind: 'approval'; position: number; id: string; summary: string; status: 'pending' | 'approved' | 'rejected' }
 
 export type WorkspaceApproval = {
   id: string

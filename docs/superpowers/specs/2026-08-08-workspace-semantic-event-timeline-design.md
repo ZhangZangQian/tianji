@@ -60,7 +60,7 @@ On the frontend:
 
 The reasoning component uses a special, compact visual treatment:
 
-- A subtle tinted background and left accent rule distinct from final answers and tool cards.
+- A subtle neutral tinted background and left rule distinct from final answers and tool cards, reserving orange for keyboard focus.
 - A localized "Thinking" / "思考过程" label with a small reasoning icon.
 - Muted text color and slightly smaller typography than the final answer.
 - A user-controlled disclosure so long reasoning can be collapsed without removing its place in the timeline.
@@ -73,6 +73,8 @@ Reasoning is rendered as bounded plain text or safe Markdown using the same sani
 The global evidence strip is removed from the Workspace conversation.
 
 - `message_delta.evidence_refs` belong to the Agent message segment receiving that delta.
+- Direct evidence on reasoning deltas belongs to the reasoning segment receiving that delta.
+- Direct evidence on tool proposals belongs to the proposed tool card.
 - Evidence references inside `tool_call_completed.result` belong to the matching tool card.
 - Direct event-level `evidence` or `evidence_refs` values are attached to the semantic item created or updated by that event.
 - References are deduplicated within their owning item.

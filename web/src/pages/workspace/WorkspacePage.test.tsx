@@ -168,6 +168,7 @@ describe('WorkspacePage', () => {
     expect(screen.queryByRole('button', { name: /cancel run/i })).not.toBeInTheDocument()
     resolveCancel?.(jsonResponse({ id: 'run-1', conversation_id: 'conversation-1', status: 'cancelled' }))
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/v1/runs/run-1/cancel', expect.anything()))
+    await vi.waitFor(() => expect(screen.queryByText('Waiting for Agent…')).not.toBeInTheDocument())
   })
 
   it('restores a failed cancellation Run, reconnects it, and allows retry', async () => {

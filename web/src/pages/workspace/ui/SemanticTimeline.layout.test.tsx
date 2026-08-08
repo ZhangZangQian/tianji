@@ -45,6 +45,7 @@ it('keeps reasoning, tools, details, and evidence inside the conversation width'
             position: 1,
             id: 'reasoning-1',
             text: 'Inspect health signals.',
+            evidence: [],
           },
           {
             kind: 'tool-call',
@@ -75,9 +76,13 @@ it('keeps reasoning, tools, details, and evidence inside the conversation width'
   const evidence = getComputedStyle(element('.tj-inline-evidence'))
   const timeline = getComputedStyle(element('.ant-flex'))
   const message = getComputedStyle(element('.tj-ev'))
+  const detailsLabel = getComputedStyle(element('.tj-tool-event__details h4'))
+  const reasoningSummary = element('.tj-reasoning > summary')
+  const toolSummary = element('.tj-tool-event__details > summary')
 
   expect(reasoning.borderLeftStyle).toBe('solid')
   expect(reasoning.backgroundColor).not.toBe('')
+  expect(reasoning.borderLeftColor).toBe('var(--tianji-hair-2)')
   expect(reasoning.boxSizing).toBe('border-box')
   expect(reasoning.width).toBe('100%')
   expect(tool.boxSizing).toBe('border-box')
@@ -86,7 +91,17 @@ it('keeps reasoning, tools, details, and evidence inside the conversation width'
   expect(details.overflow).toBe('auto')
   expect(evidence.minWidth).toBe('0')
   expect(evidence.overflowWrap).toBe('anywhere')
+  expect(evidence.borderTopStyle).toBe('solid')
+  expect(evidence.borderTopWidth).toBe('1px')
+  expect(detailsLabel.letterSpacing).toBe('0')
   expect(timeline.gap).toBe('6px')
   expect(message.paddingTop).toBe('10px')
   expect(message.paddingBottom).toBe('10px')
+
+  reasoningSummary.focus()
+  expect(getComputedStyle(reasoningSummary).outlineStyle).toBe('solid')
+  expect(getComputedStyle(reasoningSummary).outlineWidth).toBe('2px')
+  toolSummary.focus()
+  expect(getComputedStyle(toolSummary).outlineStyle).toBe('solid')
+  expect(getComputedStyle(toolSummary).outlineWidth).toBe('2px')
 })

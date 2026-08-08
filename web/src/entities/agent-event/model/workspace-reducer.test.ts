@@ -202,6 +202,95 @@ describe('workspaceReducer', () => {
     expect(state.timeline[1]).toMatchObject({ evidence: ['evidence:cluster-health'] })
   })
 
+  it('preserves proposal name and arguments when completion omits them', () => {
+    let state = agentEvent(submit(), 2, {
+      type: 'tool_call_proposed',
+      call_id: 'call-1',
+      tool_name: 'discover',
+      arguments: { kind: 'cluster' },
+    })
+    state = agentEvent(state, 3, {
+      type: 'tool_call_completed',
+      call_id: 'call-1',
+      result: { summary: 'healthy' },
+    })
+
+    expect(state.timeline[1]).toMatchObject({
+      kind: 'tool-call',
+      toolName: 'discover',
+      arguments: { kind: 'cluster' },
+      status: 'completed',
+    })
+  })
+
+  it('does not invent a tool card for an unmatched completion', () => {
+    const state = agentEvent(submit(), 2, {
+      type: 'tool_call_completed',
+      call_id: 'missing',
+      result: { summary: 'orphan' },
+    })
+
+    expect(state.timeline.map((item) => item.kind)).toEqual(['message', 'message'])
+  })
+
+  it('attaches direct evidence to reasoning and tool proposal owners', () => {
+    let state = agentEvent(submit(), 2, {
+      type: 'reasoning_delta',
+      text: 'Inspect signals.',
+      evidence_refs: ['evidence:reasoning'],
+    })
+    state = agentEvent(state, 3, {
+      type: 'tool_call_proposed',
+      call_id: 'call-1',
+      tool_name: 'discover',
+      arguments: {},
+      evidence: ['evidence:proposal'],
+    })
+
+    expect(state.timeline[1]).toMatchObject({ evidence: ['evidence:reasoning'] })
+    expect(state.timeline[2]).toMatchObject({ evidence: ['evidence:proposal'] })
+  })
+
+  it('local cancellation removes the unresolved agent placeholder', () => {
+    const state = workspaceReducer(submit(), { type: 'cancelled' })
+
+    expect(state.timeline).toEqual([
+      expect.objectContaining({ kind: 'message', author: 'user', text: 'Check clusters' }),
+    ])
+  })
+
+  it('approval removes the reasoning placeholder before a later answer', () => {
+    let state = agentEvent(submit(), 2, { type: 'reasoning_delta', text: 'Need approval.' })
+    state = agentEvent(state, 3, {
+      type: 'approval_needed',
+      request: { approval_id: 'approval-1', summary: 'Restart cluster' },
+    })
+    state = agentEvent(state, 4, { type: 'message_delta', text: 'Approval requested.' })
+
+    expect(state.timeline.map((item) => item.kind)).toEqual([
+      'message',
+      'reasoning',
+      'approval',
+      'message',
+    ])
+    expect(
+      state.timeline.filter(
+        (item) => item.kind === 'message' && item.author === 'agent' && item.text === '',
+      ),
+    ).toHaveLength(0)
+  })
+
+  it('terminal event after approval does not retain the reasoning placeholder', () => {
+    let state = agentEvent(submit(), 2, { type: 'reasoning_delta', text: 'Need approval.' })
+    state = agentEvent(state, 3, {
+      type: 'approval_needed',
+      request: { approval_id: 'approval-1', summary: 'Restart cluster' },
+    })
+    state = agentEvent(state, 4, { type: 'run_finished' })
+
+    expect(state.timeline.map((item) => item.kind)).toEqual(['message', 'reasoning', 'approval'])
+  })
+
   it('keeps A1, B1, A2, B2 in submission order', () => {
     let state = submit('A1')
     state = agentEvent(state, 2, { type: 'message_delta', text: 'B1' })

@@ -210,6 +210,7 @@ export type WorkspaceReasoning = {
   position: number
   id: string
   text: string
+  evidence: string[]
 }
 ```
 
@@ -234,10 +235,10 @@ function mergeUris(existing: string[], incoming: string[]): string[]
 
 Apply these rules in `applyAgentEvent`:
 
-- `reasoning_delta`: remove a trailing empty Agent placeholder, merge into a trailing reasoning item or append `reasoning-${position}`, then append one empty placeholder `agent-after-reasoning-${position}`.
+- `reasoning_delta`: remove a trailing empty Agent placeholder, merge into a trailing reasoning item or append `reasoning-${position}`, attach direct event evidence to the reasoning owner, then append one empty placeholder `agent-after-reasoning-${position}`.
 - `message_delta`: merge only into a trailing Agent message; otherwise append `agent-event-${position}`. Attach event evidence to that message.
-- `tool_call_proposed`: remove a trailing empty Agent placeholder, append the tool with empty evidence, then append `agent-after-tool-${position}`.
-- `tool_call_completed`: update the matching tool in place, including result evidence.
+- `tool_call_proposed`: remove a trailing empty Agent placeholder, append the tool with direct event evidence, then append `agent-after-tool-${position}`.
+- `tool_call_completed`: update the matching tool in place, including result evidence, while preserving proposal fields omitted by completion; ignore unmatched completions.
 - terminal events: remove a trailing empty Agent placeholder before returning terminal state.
 
 Delete `sortTimeline` and its obsolete tests once it has no consumers.
@@ -441,9 +442,9 @@ Expected: FAIL because the translations and semantic styles do not exist.
 
 Add focused CSS for:
 
-- Reasoning: subtle signal-tinted background, 3px left signal border, compact 12.5px text, disclosure summary with mono label.
+- Reasoning: subtle neutral background, 3px neutral left rule, compact 12.5px text, disclosure summary with mono label, and an orange focus ring.
 - Tool card: hairline border, panel background, compact header, status color, bounded details `pre` with `max-height` and `overflow: auto`.
-- Inline evidence: small mono links, wrapping, no list bullets, compact vertical spacing.
+- Inline evidence: neutral 1px bordered strip, small mono links, wrapping, no list bullets, compact vertical spacing.
 - Mobile: reduce card padding and keep details/content within the conversation width.
 
 Remove obsolete `.tj-evidence-strip` Workspace overrides after the component deletion. Preserve generic `.tj-evid` styles if another surface still uses them.

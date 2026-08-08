@@ -87,7 +87,13 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
     }
   }
   if (action.type === 'cancelled') {
-    return { ...state, status: 'cancelled', error: null, connection: 'terminal' }
+    return {
+      ...state,
+      status: 'cancelled',
+      error: null,
+      connection: 'terminal',
+      timeline: withoutTrailingAgentPlaceholder(state.timeline),
+    }
   }
   if (action.type === 'approval_decided') {
     return {
@@ -135,12 +141,23 @@ function applyAgentEvent(
   if (event.type === 'run_started') return { ...next, status: 'streaming' }
   if (event.type === 'reasoning_delta') {
     const text = typeof event.text === 'string' ? event.text : ''
+    const evidence = evidenceFromEvent(event)
     const timeline = withoutTrailingAgentPlaceholder(next.timeline)
     const trailing = timeline.at(-1)
     if (text && trailing?.kind === 'reasoning') {
-      timeline[timeline.length - 1] = { ...trailing, text: trailing.text + text }
+      timeline[timeline.length - 1] = {
+        ...trailing,
+        text: trailing.text + text,
+        evidence: mergeUris(trailing.evidence, evidence),
+      }
     } else if (text) {
-      timeline.push({ kind: 'reasoning', position, id: `reasoning-${position}`, text })
+      timeline.push({
+        kind: 'reasoning',
+        position,
+        id: `reasoning-${position}`,
+        text,
+        evidence,
+      })
     }
     return {
       ...next,
@@ -173,10 +190,15 @@ function applyAgentEvent(
     return { ...next, status: 'streaming', timeline }
   }
   if (event.type === 'tool_call_proposed') {
-    const toolCall = readToolCall(event, 'proposed')
+    const toolCall = readProposedToolCall(event)
     if (!toolCall) return next
     const timeline = withoutTrailingAgentPlaceholder(next.timeline)
-    timeline.push({ kind: 'tool-call', position, ...toolCall, evidence: [] })
+    timeline.push({
+      kind: 'tool-call',
+      position,
+      ...toolCall,
+      evidence: evidenceFromEvent(event),
+    })
     return {
       ...next,
       status: 'streaming',
@@ -184,32 +206,25 @@ function applyAgentEvent(
     }
   }
   if (event.type === 'tool_call_completed') {
-    const toolCall = readToolCall(event, 'completed')
-    if (!toolCall) return next
+    if (typeof event.call_id !== 'string') return next
     const timeline = [...next.timeline]
-    const existing = timeline.findIndex((item) => item.kind === 'tool-call' && item.callId === toolCall.callId)
+    const existing = timeline.findIndex(
+      (item) => item.kind === 'tool-call' && item.callId === event.call_id,
+    )
     if (existing >= 0) {
       const item = timeline[existing]
       if (item.kind === 'tool-call') {
         timeline[existing] = {
           ...item,
-          ...toolCall,
+          status: 'completed',
+          ...(typeof event.tool_name === 'string' ? { toolName: event.tool_name } : {}),
+          ...(Object.hasOwn(event, 'arguments') ? { arguments: event.arguments } : {}),
+          ...(Object.hasOwn(event, 'result') ? { result: event.result } : {}),
           evidence: mergeUris(item.evidence, evidenceFromEvent(event)),
         }
       }
     } else {
-      const withoutPlaceholder = withoutTrailingAgentPlaceholder(timeline)
-      withoutPlaceholder.push({
-        kind: 'tool-call',
-        position,
-        ...toolCall,
-        evidence: evidenceFromEvent(event),
-      })
-      return {
-        ...next,
-        status: 'streaming',
-        timeline: withAgentPlaceholder(withoutPlaceholder, `agent-after-tool-${position}`),
-      }
+      return { ...next, status: 'streaming' }
     }
     return { ...next, status: 'streaming', timeline }
   }
@@ -219,7 +234,10 @@ function applyAgentEvent(
     return {
       ...next,
       status: 'waiting-approval',
-      timeline: [...next.timeline, { kind: 'approval', position, ...approval }],
+      timeline: [
+        ...withoutTrailingAgentPlaceholder(next.timeline),
+        { kind: 'approval', position, ...approval },
+      ],
     }
   }
   if (event.type === 'operation_updated' || next.operation !== state.operation) {
@@ -256,12 +274,12 @@ function applyAgentEvent(
   return { ...next, activities: [...next.activities, activity] }
 }
 
-function readToolCall(event: AgentEventPayload, status: WorkspaceToolCall['status']): WorkspaceToolCall | null {
+function readProposedToolCall(event: AgentEventPayload): WorkspaceToolCall | null {
   if (typeof event.call_id !== 'string') return null
   return {
     callId: event.call_id,
     toolName: typeof event.tool_name === 'string' ? event.tool_name : i18n.t('workspace.toolCall'),
-    status,
+    status: 'proposed',
     arguments: event.arguments,
     result: event.result,
     evidence: [],

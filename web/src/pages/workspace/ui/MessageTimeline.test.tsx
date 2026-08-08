@@ -71,6 +71,7 @@ describe('MessageTimeline', () => {
             position: 1,
             id: 'reasoning-1',
             text: 'Inspect health signals.',
+            evidence: ['evidence:reasoning'],
           },
           {
             kind: 'message',
@@ -95,6 +96,7 @@ describe('MessageTimeline', () => {
             position: 4,
             id: 'reasoning-4',
             text: 'Both results are healthy.',
+            evidence: [],
           },
           {
             kind: 'approval',
@@ -122,6 +124,9 @@ describe('MessageTimeline', () => {
     ).toEqual(['message', 'reasoning', 'message', 'tool-call', 'reasoning', 'message'])
     expect(screen.getAllByText('Thinking')).toHaveLength(2)
     expect(screen.getByText('Inspect health signals.')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'evidence:reasoning' }).closest('details')).toHaveClass(
+      'tj-reasoning',
+    )
     expect(screen.getByText('discover')).toBeInTheDocument()
     expect(screen.getByText('Completed')).toBeInTheDocument()
     expect(screen.getByText('2 clusters')).toBeInTheDocument()
