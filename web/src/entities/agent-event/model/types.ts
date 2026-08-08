@@ -27,13 +27,24 @@ export type AgentEventPayload = {
 }
 
 export type WorkspaceMessage = {
+  kind: 'message'
+  position: number | null
   id: string
   author: 'user' | 'agent'
+  text: string
+  evidence: string[]
+}
+
+export type WorkspaceReasoning = {
+  kind: 'reasoning'
+  position: number
+  id: string
   text: string
 }
 
 export type WorkspaceTimelineItem =
-  | { kind: 'message'; position: number | null; id: string; author: 'user' | 'agent'; text: string }
+  | WorkspaceMessage
+  | WorkspaceReasoning
   | {
       kind: 'tool-call'
       position: number
@@ -42,6 +53,7 @@ export type WorkspaceTimelineItem =
       status: 'proposed' | 'completed'
       arguments?: unknown
       result?: unknown
+      evidence: string[]
     }
   | { kind: 'approval'; position: number; id: string; summary: string; status: 'pending' | 'approved' | 'rejected' }
 
@@ -51,6 +63,7 @@ export type WorkspaceToolCall = {
   status: 'proposed' | 'completed'
   arguments?: unknown
   result?: unknown
+  evidence: string[]
 }
 
 export type WorkspaceApproval = {

@@ -19,8 +19,8 @@ describe('MessageTimeline', () => {
     render(
       <MessageTimeline
         items={[
-          { kind: 'message', position: null, id: 'u1', author: 'user', text: '**status**?' },
-          { kind: 'message', position: 3, id: 'a1', author: 'agent', text: 'All **healthy**' },
+          { kind: 'message', position: null, id: 'u1', author: 'user', text: '**status**?', evidence: [] },
+          { kind: 'message', position: 3, id: 'a1', author: 'agent', text: 'All **healthy**', evidence: [] },
         ]}
       />,
     )
@@ -35,10 +35,10 @@ describe('MessageTimeline', () => {
     const { container } = render(
       <MessageTimeline
         items={[
-          { kind: 'message', position: null, id: 'u1', author: 'user', text: 'A1' },
-          { kind: 'message', position: 2, id: 'a1', author: 'agent', text: 'B1' },
-          { kind: 'message', position: null, id: 'u2', author: 'user', text: 'A2' },
-          { kind: 'message', position: 5, id: 'a2', author: 'agent', text: 'B2' },
+          { kind: 'message', position: null, id: 'u1', author: 'user', text: 'A1', evidence: [] },
+          { kind: 'message', position: 2, id: 'a1', author: 'agent', text: 'B1', evidence: [] },
+          { kind: 'message', position: null, id: 'u2', author: 'user', text: 'A2', evidence: [] },
+          { kind: 'message', position: 5, id: 'a2', author: 'agent', text: 'B2', evidence: [] },
         ]}
       />,
     )
@@ -54,7 +54,7 @@ describe('MessageTimeline', () => {
   it('keeps the waiting placeholder for an empty agent message', () => {
     render(
       <MessageTimeline
-        items={[{ kind: 'message', position: null, id: 'a1', author: 'agent', text: '' }]}
+        items={[{ kind: 'message', position: null, id: 'a1', author: 'agent', text: '', evidence: [] }]}
       />,
     )
 
@@ -65,7 +65,7 @@ describe('MessageTimeline', () => {
     render(
       <MessageTimeline
         items={[
-          { kind: 'message', position: null, id: 'u1', author: 'user', text: 'Check payments' },
+          { kind: 'message', position: null, id: 'u1', author: 'user', text: 'Check payments', evidence: [] },
           {
             kind: 'tool-call',
             position: 2,
@@ -73,6 +73,7 @@ describe('MessageTimeline', () => {
             toolName: 'discover',
             status: 'completed',
             result: '{"data":{}}',
+            evidence: [],
           },
           {
             kind: 'approval',
@@ -81,7 +82,7 @@ describe('MessageTimeline', () => {
             summary: 'Restart payments',
             status: 'pending',
           },
-          { kind: 'message', position: 5, id: 'a1', author: 'agent', text: 'Payments are healthy.' },
+          { kind: 'message', position: 5, id: 'a1', author: 'agent', text: 'Payments are healthy.', evidence: [] },
         ]}
       />,
     )

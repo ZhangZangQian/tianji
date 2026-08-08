@@ -38,10 +38,6 @@ export function createInitialWorkspaceState(): WorkspaceState {
   }
 }
 
-export function sortTimeline(items: WorkspaceTimelineItem[]): WorkspaceTimelineItem[] {
-  return [...items].sort((a, b) => (a.position ?? -1) - (b.position ?? -1))
-}
-
 export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction): WorkspaceState {
   if (action.type === 'reset') return createInitialWorkspaceState()
   if (action.type === 'conversation_creating') {
@@ -57,8 +53,22 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       error: null,
       timeline: [
         ...state.timeline,
-        { kind: 'message', position: null, id: `user-${suffix}`, author: 'user', text: action.text },
-        { kind: 'message', position: null, id: `agent-${suffix}`, author: 'agent', text: '' },
+        {
+          kind: 'message',
+          position: null,
+          id: `user-${suffix}`,
+          author: 'user',
+          text: action.text,
+          evidence: [],
+        },
+        {
+          kind: 'message',
+          position: null,
+          id: `agent-${suffix}`,
+          author: 'agent',
+          text: '',
+          evidence: [],
+        },
       ],
     }
   }
@@ -119,31 +129,45 @@ function applyAgentEvent(
     ...state,
     lastEventId: position,
     error: null,
-    evidence: mergeEvidence(state.evidence, event),
+    evidence: mergeUris(state.evidence, evidenceFromEvent(event)),
     operation: readOperation(event.operation) ?? state.operation,
   }
   if (event.type === 'run_started') return { ...next, status: 'streaming' }
+  if (event.type === 'reasoning_delta') {
+    const text = typeof event.text === 'string' ? event.text : ''
+    const timeline = withoutTrailingAgentPlaceholder(next.timeline)
+    const trailing = timeline.at(-1)
+    if (text && trailing?.kind === 'reasoning') {
+      timeline[timeline.length - 1] = { ...trailing, text: trailing.text + text }
+    } else if (text) {
+      timeline.push({ kind: 'reasoning', position, id: `reasoning-${position}`, text })
+    }
+    return {
+      ...next,
+      status: 'streaming',
+      timeline: withAgentPlaceholder(timeline, `agent-after-reasoning-${position}`),
+    }
+  }
   if (event.type === 'message_delta') {
     const text = typeof event.text === 'string' ? event.text : ''
+    const evidence = evidenceFromEvent(event)
     const timeline = [...next.timeline]
-    let agentIndex = -1
-    for (let i = timeline.length - 1; i >= 0; i--) {
-      const item = timeline[i]
-      if (item.kind === 'message' && item.author === 'agent') {
-        agentIndex = i
-        break
-      }
-    }
-    if (agentIndex < 0) {
-      timeline.push({ kind: 'message', position, id: `agent-event-${position}`, author: 'agent', text })
+    const trailing = timeline.at(-1)
+    if (trailing?.kind !== 'message' || trailing.author !== 'agent') {
+      timeline.push({
+        kind: 'message',
+        position,
+        id: `agent-event-${position}`,
+        author: 'agent',
+        text,
+        evidence,
+      })
     } else {
-      const current = timeline[agentIndex]
-      if (current.kind === 'message') {
-        timeline[agentIndex] = {
-          ...current,
-          position: current.position ?? position,
-          text: current.text + text,
-        }
+      timeline[timeline.length - 1] = {
+        ...trailing,
+        position: trailing.position ?? position,
+        text: trailing.text + text,
+        evidence: mergeUris(trailing.evidence, evidence),
       }
     }
     return { ...next, status: 'streaming', timeline }
@@ -151,10 +175,12 @@ function applyAgentEvent(
   if (event.type === 'tool_call_proposed') {
     const toolCall = readToolCall(event, 'proposed')
     if (!toolCall) return next
+    const timeline = withoutTrailingAgentPlaceholder(next.timeline)
+    timeline.push({ kind: 'tool-call', position, ...toolCall, evidence: [] })
     return {
       ...next,
       status: 'streaming',
-      timeline: [...next.timeline, { kind: 'tool-call', position, ...toolCall }],
+      timeline: withAgentPlaceholder(timeline, `agent-after-tool-${position}`),
     }
   }
   if (event.type === 'tool_call_completed') {
@@ -164,9 +190,26 @@ function applyAgentEvent(
     const existing = timeline.findIndex((item) => item.kind === 'tool-call' && item.callId === toolCall.callId)
     if (existing >= 0) {
       const item = timeline[existing]
-      if (item.kind === 'tool-call') timeline[existing] = { ...item, ...toolCall }
+      if (item.kind === 'tool-call') {
+        timeline[existing] = {
+          ...item,
+          ...toolCall,
+          evidence: mergeUris(item.evidence, evidenceFromEvent(event)),
+        }
+      }
     } else {
-      timeline.push({ kind: 'tool-call', position, ...toolCall })
+      const withoutPlaceholder = withoutTrailingAgentPlaceholder(timeline)
+      withoutPlaceholder.push({
+        kind: 'tool-call',
+        position,
+        ...toolCall,
+        evidence: evidenceFromEvent(event),
+      })
+      return {
+        ...next,
+        status: 'streaming',
+        timeline: withAgentPlaceholder(withoutPlaceholder, `agent-after-tool-${position}`),
+      }
     }
     return { ...next, status: 'streaming', timeline }
   }
@@ -185,13 +228,25 @@ function applyAgentEvent(
       return { ...next, status: 'operation-terminal' }
     }
   }
-  if (event.type === 'run_cancelled') return { ...next, status: 'cancelled' }
+  if (event.type === 'run_cancelled') {
+    return { ...next, status: 'cancelled', timeline: withoutTrailingAgentPlaceholder(next.timeline) }
+  }
   if (event.type === 'run_failed') {
-    return { ...next, status: 'failed', error: safeString(event.error) ?? i18n.t('workspace.runFailed') }
+    return {
+      ...next,
+      status: 'failed',
+      error: safeString(event.error) ?? i18n.t('workspace.runFailed'),
+      timeline: withoutTrailingAgentPlaceholder(next.timeline),
+    }
   }
   if (event.type === 'run_finished') {
     const budget = isRecord(event.consumed_budget) ? event.consumed_budget : null
-    return { ...next, status: 'completed', budget }
+    return {
+      ...next,
+      status: 'completed',
+      budget,
+      timeline: withoutTrailingAgentPlaceholder(next.timeline),
+    }
   }
   const activity: WorkspaceActivity = {
     id: `event-${position}`,
@@ -209,6 +264,7 @@ function readToolCall(event: AgentEventPayload, status: WorkspaceToolCall['statu
     status,
     arguments: event.arguments,
     result: event.result,
+    evidence: [],
   }
 }
 
@@ -230,11 +286,50 @@ function readOperation(value: unknown): WorkspaceOperation | null {
   }
 }
 
-function mergeEvidence(existing: string[], event: AgentEventPayload): string[] {
+function withoutTrailingAgentPlaceholder(
+  items: WorkspaceTimelineItem[],
+): WorkspaceTimelineItem[] {
+  const trailing = items.at(-1)
+  if (trailing?.kind === 'message' && trailing.author === 'agent' && !trailing.text) {
+    return items.slice(0, -1)
+  }
+  return [...items]
+}
+
+function withAgentPlaceholder(
+  items: WorkspaceTimelineItem[],
+  id: string,
+): WorkspaceTimelineItem[] {
+  const trailing = items.at(-1)
+  if (trailing?.kind === 'message' && trailing.author === 'agent' && !trailing.text) {
+    return items
+  }
+  return [
+    ...items,
+    { kind: 'message', position: null, id, author: 'agent', text: '', evidence: [] },
+  ]
+}
+
+function evidenceFromEvent(event: AgentEventPayload): string[] {
   const values = [event.evidence, event.evidence_refs]
-  if (isRecord(event.result)) values.push(event.result.evidence_refs)
-  const found = values.flatMap((value) => extractUris(value))
-  return [...new Set([...existing, ...found])]
+  const result = parseRecord(event.result)
+  if (result) values.push(result.evidence_refs)
+  return mergeUris([], values.flatMap((value) => extractUris(value)))
+}
+
+function mergeUris(existing: string[], incoming: string[]): string[] {
+  return [...new Set([...existing, ...incoming])]
+}
+
+function parseRecord(value: unknown): Record<string, unknown> | null {
+  if (isRecord(value)) return value
+  if (typeof value !== 'string') return null
+  try {
+    const parsed: unknown = JSON.parse(value)
+    return isRecord(parsed) ? parsed : null
+  } catch {
+    return null
+  }
 }
 
 function extractUris(value: unknown): string[] {
