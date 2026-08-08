@@ -258,11 +258,31 @@ class BuiltInToolSet:
     def register(self, registry: ToolRegistry) -> None:
         """Register the stable schemas and contextual implementations once."""
         registry.register(
-            _spec("discover", DiscoverInput, "read", RiskLevel.READ, reversible=True),
+            _spec(
+                "discover",
+                DiscoverInput,
+                "read",
+                RiskLevel.READ,
+                reversible=True,
+                description=(
+                    "List configured Kubernetes clusters visible to the current organization. "
+                    "Use this tool to answer which clusters are available."
+                ),
+            ),
             contextual_implementation=self._discover,
         )
         registry.register(
-            _spec("resource_query", ResourceQueryInput, "read", RiskLevel.READ, reversible=True),
+            _spec(
+                "resource_query",
+                ResourceQueryInput,
+                "read",
+                RiskLevel.READ,
+                reversible=True,
+                description=(
+                    "Query Kubernetes resources inside a selected cluster. The discover operation "
+                    "lists API resource kinds within that cluster; it does not list configured clusters."
+                ),
+            ),
             contextual_implementation=self._resource_query,
         )
         registry.register(
@@ -272,11 +292,24 @@ class BuiltInToolSet:
                 "read",
                 RiskLevel.READ,
                 reversible=True,
+                description=(
+                    "Query Prometheus metrics or Loki logs for a supplied expression and time range."
+                ),
             ),
             contextual_implementation=self._telemetry_query,
         )
         registry.register(
-            _spec("change_query", ChangeQueryInput, "read", RiskLevel.READ, reversible=True),
+            _spec(
+                "change_query",
+                ChangeQueryInput,
+                "read",
+                RiskLevel.READ,
+                reversible=True,
+                description=(
+                    "Query code, configuration, build, and deployment changes for a workload "
+                    "in a selected cluster and time range."
+                ),
+            ),
             contextual_implementation=self._change_query,
         )
         registry.register(
@@ -287,12 +320,25 @@ class BuiltInToolSet:
                 RiskLevel.LOW,
                 reversible=True,
                 supports_dry_run=True,
+                description=(
+                    "Preview or apply a structured change to one Kubernetes resource inside a "
+                    "selected cluster."
+                ),
             ),
             contextual_implementation=self._resource_change,
             impact_analyzer=_resource_change_impact,
         )
         registry.register(
-            _spec("shell_run", ShellRunInput, "shell", RiskLevel.UNKNOWN),
+            _spec(
+                "shell_run",
+                ShellRunInput,
+                "shell",
+                RiskLevel.UNKNOWN,
+                description=(
+                    "Run an administrator-classified diagnostic command in an isolated environment "
+                    "inside a selected cluster."
+                ),
+            ),
             contextual_implementation=self._shell_run,
             impact_analyzer=self._shell_impact,
         )
@@ -399,6 +445,7 @@ def _spec(
     *,
     reversible: bool = False,
     supports_dry_run: bool = False,
+    description: str | None = None,
 ) -> ToolSpec:
     return ToolSpec(
         name=name,
@@ -407,6 +454,7 @@ def _spec(
         default_risk=default_risk,
         reversible=reversible,
         supports_dry_run=supports_dry_run,
+        description=description,
     )
 
 
