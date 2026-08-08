@@ -108,6 +108,13 @@ export function createWorkbenchTheme(mode: ThemeMode): ThemeConfig {
         itemHoverBg: semanticTokens.color.siderHover,
         itemColor: semanticTokens.color.siderText,
         itemHoverColor: semanticTokens.color.siderTextStrong,
+        // Tighten inline items toward the prototype's compact instrument-deck
+        // nav: 13px / 500 weight, 16px icons, tighter height.
+        itemHeight: 34,
+        itemMarginInline: 0,
+        itemMarginBlock: 2,
+        fontSize: 13,
+        iconSize: 16,
       },
       Button: {
         primaryShadow: 'none',

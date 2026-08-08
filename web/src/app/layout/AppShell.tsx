@@ -11,6 +11,9 @@ export function AppShell({ content }: { content?: ReactNode }) {
   const [collapsed, setCollapsed] = useState(false)
   const [breakpointCollapsed, setBreakpointCollapsed] = useState(false)
   const isCollapsed = collapsed || breakpointCollapsed
+  // Pending human-approval count. Wired to the approvals list hook when that
+  // data source lands; until then it is 0 so the amber badge stays hidden.
+  const pendingApprovals = 0
 
   useEffect(() => {
     const handleScroll = () => window.scrollTo({ top: 0 })
@@ -30,7 +33,11 @@ export function AppShell({ content }: { content?: ReactNode }) {
         onBreakpoint={setBreakpointCollapsed}
         style={{ position: 'sticky', top: 0, height: '100vh', borderRight: `1px solid var(--tianji-sd-line)` }}
       >
-        <PrimaryNavigation collapsed={isCollapsed} onToggle={() => setCollapsed((value) => !value)} />
+        <PrimaryNavigation
+          collapsed={isCollapsed}
+          onToggle={() => setCollapsed((value) => !value)}
+          pendingApprovals={pendingApprovals}
+        />
       </Layout.Sider>
       <Layout>
         <Layout.Header

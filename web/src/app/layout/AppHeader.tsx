@@ -14,9 +14,6 @@ export function AppHeader() {
         <Typography.Text className="tj-topbar__title" strong>
           {t('header.appTitle')}
         </Typography.Text>
-        <Typography.Text style={{ fontFamily: 'var(--tianji-mono)', fontSize: 11, color: 'var(--tianji-ink-3)' }}>
-          v0.1.0 · pilot
-        </Typography.Text>
       </Flex>
       <Flex align="center" gap={14}>
         <span className="tj-beam" title="API ready">

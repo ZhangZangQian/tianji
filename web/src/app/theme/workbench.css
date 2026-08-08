@@ -19,6 +19,130 @@ body {
   background: var(--tianji-signal-s);
 }
 
+/* ---------- sider / primary navigation ---------- */
+.tj-sider {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.tj-sider .tj-nav {
+  flex: 1;
+  min-height: 0;
+  padding: 12px 10px;
+  font-size: 13px;
+}
+/* Active item gains a hairline border so "selected" reads as a bordered
+   capsule, matching the prototype's instrument-deck look. antd's cssinjs
+   injects a transparent border on the selected item at runtime; pin the
+   colour with !important so the bordered-capsule reads reliably. */
+.tj-nav .ant-menu-item.ant-menu-item-selected,
+.tj-nav .ant-menu-item.ant-menu-item-selected:hover {
+  border-color: var(--tianji-sd-active-bd) !important;
+  border-radius: var(--tianji-r) !important;
+}
+/* Inline (expanded) items: tighten padding toward the prototype's 8px 11px
+   capsule. The leading 24px is antd's icon-column inset and is left intact. */
+.tj-nav.ant-menu-inline .ant-menu-item {
+  padding-inline-end: 11px;
+  margin-inline: 0;
+  border: 1px solid transparent;
+  border-radius: var(--tianji-r);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+/* Brand-stroke icon: fix to 16px and keep it 11px from the label, matching
+   the prototype's gap. In antd v6 the icon SVG is a direct child of the
+   menu item (no .ant-menu-item-icon wrapper) and uses width="1em", so size
+   and gap must be set on the SVG itself. */
+.tj-nav .ant-menu-item > svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  margin-inline-end: 11px;
+  opacity: 0.9;
+}
+/* Collapsed (icon-only) mode: clear the icon's right margin so antd can
+   centre the icon, and square up the item shape. */
+.tj-nav.ant-menu-inline-collapsed > .ant-menu-item {
+  padding-inline: 0;
+  border: 1px solid transparent;
+  border-radius: var(--tianji-r);
+}
+.tj-nav.ant-menu-inline-collapsed .ant-menu-item > svg {
+  margin-inline-end: 0;
+}
+.tj-nav .ant-menu-title-content {
+  flex: 1;
+  min-width: 0;
+}
+.tj-nav__link {
+  display: flex;
+  align-items: center;
+}
+.tj-nav__label {
+  flex: 1;
+  min-width: 0;
+}
+.tj-nav__badge {
+  margin-left: auto;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--tianji-guard);
+  color: var(--tianji-on-guard);
+  font-family: var(--tianji-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 17px;
+  text-align: center;
+}
+/* Collapsed mode renders a dot instead of a count. The dot anchors to the
+   item's icon wrapper, which is the only visible element when collapsed. */
+.tj-nav__badge--dot {
+  min-width: 7px;
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  position: absolute;
+  top: 4px;
+  right: 4px;
+}
+.tj-nav.ant-menu-inline-collapsed .ant-menu-item {
+  position: relative;
+}
+.tj-sider__footwrap {
+  border-top: 1px solid var(--tianji-sd-line);
+}
+.tj-sider__toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 10px;
+  padding: 6px 11px;
+  height: 32px;
+  color: var(--tianji-sd-fg);
+  border-radius: var(--tianji-r);
+}
+.tj-sider__toggle:hover {
+  background: var(--tianji-sd-hover);
+  color: var(--tianji-sd-fg-strong);
+}
+.tj-sider__toggle.ant-btn-text {
+  width: auto;
+}
+.tj-sider__foot {
+  display: flex;
+  justify-content: space-between;
+  padding: 12px 18px 14px;
+  font-family: var(--tianji-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--tianji-sd-fg-mut);
+}
+
 /* ---------- brand ---------- */
 .tj-brand {
   display: flex;
