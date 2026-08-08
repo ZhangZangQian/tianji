@@ -240,6 +240,45 @@ async def test_plain_chat_streams_response_without_operation(tmp_path: Path) -> 
     assert not any(event.type == "operation_created" for event in events)
 
 
+async def test_reasoning_and_text_blocks_emit_in_presentation_order(tmp_path: Path) -> None:
+    """Would fail if explicit reasoning were dropped, reordered, or leaked metadata."""
+    model = CapturingChatModel(
+        responses=iter(
+            (
+                AIMessage(
+                    content=[
+                        {
+                            "type": "reasoning",
+                            "reasoning": "Check cluster health.",
+                            "extras": {"signature": "must-not-leak"},
+                        },
+                        {"type": "text", "text": "Both clusters are healthy."},
+                    ]
+                ),
+            )
+        )
+    )
+
+    events = [
+        event
+        async for event in _runtime(model, tmp_path).run(
+            _run_context("run-reasoning"), TextInput(text="check clusters")
+        )
+    ]
+
+    assert [event.type for event in events] == [
+        "run_started",
+        "reasoning_delta",
+        "message_delta",
+        "run_finished",
+    ]
+    assert events[1].model_dump() == {
+        "type": "reasoning_delta",
+        "text": "Check cluster health.",
+    }
+    assert "must-not-leak" not in json.dumps(events[1].model_dump())
+
+
 async def test_model_middleware_redacts_user_evidence_before_provider_call(
     tmp_path: Path,
 ) -> None:

@@ -1,69 +1,57 @@
-/**
- * Semantic colour tokens for the Tianji workbench (light theme).
- *
- * Naming follows the prototype's "mission log" concept: neutral graphite
- * surfaces, a teal agent accent (`signal`), an amber human gate (`guard`),
- * and status colours that are the only chroma on the page.
- *
- * Every custom component reads its colours from `--tianji-*` CSS variables
- * (injected from here in `app/theme/theme.ts`), so the hex values below are
- * the single source of truth for both Ant Design tokens and custom CSS.
- */
+/** Agentic semantic tokens shared by Ant Design and custom workbench CSS. */
 export const semanticTokens = {
   color: {
-    /** neutral graphite ink + surface scale */
-    text: '#20262E',
-    textMuted: '#4B5563',
-    textFaint: '#8892A0',
-    surface: '#FCFDFE',
-    surfaceMuted: '#F1F4F8',
-    canvas: '#EEF1F5',
-    border: '#DDE3EA',
-    borderStrong: '#C2CCD6',
-    /** agent accent — teal */
-    primary: '#0E7490',
-    primaryHover: '#0A5B72',
-    primarySurface: '#E3F1F5',
-    /** human gate — amber */
-    warning: '#C2410C',
-    warningHover: '#9A3412',
-    warningSurface: '#FDEEE2',
-    /** status */
-    success: '#15803D',
-    successSurface: '#E3F1E9',
-    error: '#C0392B',
-    errorSurface: '#FBEAE7',
-    info: '#0E7490',
-    /** text on solid fills */
+    text: '#111827',
+    textMuted: '#374151',
+    textFaint: '#6B7280',
+    surface: '#FFFFFF',
+    surfaceMuted: '#F6F6F1',
+    canvas: '#F6F6F1',
+    border: '#D7D8D1',
+    borderStrong: '#BFC1BA',
+    primary: '#FF5701',
+    primaryHover: '#E64E00',
+    primarySurface: '#FFF0E8',
+    warning: '#D97706',
+    warningHover: '#B45309',
+    warningSurface: '#FFF7E6',
+    success: '#16A34A',
+    successSurface: '#ECFDF3',
+    error: '#DC2626',
+    errorSurface: '#FEF2F2',
+    info: '#2563EB',
     onInk: '#FFFFFF',
     onPrimary: '#FFFFFF',
     onWarning: '#FFFFFF',
     onSuccess: '#FFFFFF',
     onError: '#FFFFFF',
-    /** special surfaces */
-    userBubble: '#20262E',
-    userBubbleText: '#F2F5F9',
-    commandBackground: '#101419',
-    commandText: '#DBE4EE',
-    commandDim: '#687380',
-    /** sider chrome */
+    userBubble: '#111827',
+    userBubbleText: '#FFFFFF',
+    commandBackground: '#FFFFFF',
+    commandText: '#111827',
+    commandDim: '#6B7280',
     siderBackground: '#FFFFFF',
-    siderText: '#4A5562',
-    siderTextStrong: '#20262E',
-    siderTextMuted: '#8A94A1',
-    siderHover: '#F1F4F8',
-    siderActive: '#E9EEF4',
-    siderActiveBorder: '#D5DDE6',
-    siderLine: '#E6EBF1',
+    siderText: '#374151',
+    siderTextStrong: '#111827',
+    siderTextMuted: '#6B7280',
+    siderHover: '#F6F6F1',
+    siderActive: '#FFF0E8',
+    siderActiveBorder: '#FFD0B8',
+    siderLine: '#E9E9E3',
+  },
+  font: {
+    display: '"Playfair Display", "Noto Serif SC", serif',
+    body: '"Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    mono: '"JetBrains Mono", ui-monospace, Menlo, Consolas, monospace',
   },
   radius: {
     control: 6,
-    panel: 10,
+    panel: 8,
   },
   layout: {
-    navigationWidth: 224,
+    navigationWidth: 236,
     navigationCollapsedWidth: 80,
-    contextRailWidth: 300,
+    contextRailWidth: 0,
   },
 } as const
 

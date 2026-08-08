@@ -1,78 +1,150 @@
 import { render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi } from 'vitest'
 
-import { sortTimeline } from '@/entities/agent-event/model/workspace-reducer'
+import '@/shared/i18n'
 
 import { MessageTimeline } from './MessageTimeline'
 
-function onDecision(): Promise<void> {
-  return Promise.resolve()
-}
-
 describe('MessageTimeline', () => {
-  it('shows the empty state when there are no items', () => {
-    render(<MessageTimeline items={[]} approvalsDisabled={false} onApprovalDecision={onDecision} />)
-    expect(screen.getByText('Ask what changed in your cluster.')).not.toBeNull()
+  it('shows the conversation-first empty state when there are no messages', () => {
+    const { container } = render(<MessageTimeline items={[]} />)
+
+    expect(screen.getByText('Start with a specific symptom.')).toBeInTheDocument()
+    expect(screen.getByText(/describe the service, time range, or anomalous signal/i)).toBeInTheDocument()
+    expect(container.querySelector('[aria-live="polite"]')).toBeInTheDocument()
   })
 
   it('renders user and agent messages with markdown applied', () => {
     render(
       <MessageTimeline
         items={[
-          { kind: 'message', position: null, id: 'u1', author: 'user', text: '**status**?' },
-          { kind: 'message', position: 3, id: 'a1', author: 'agent', text: 'All **healthy**' },
+          { kind: 'message', position: null, id: 'u1', author: 'user', text: '**status**?', evidence: [] },
+          { kind: 'message', position: 3, id: 'a1', author: 'agent', text: 'All **healthy**', evidence: [] },
         ]}
-        approvalsDisabled={false}
-        onApprovalDecision={onDecision}
       />,
     )
-    expect(screen.getByText('You')).not.toBeNull()
-    expect(screen.getByText('Agent')).not.toBeNull()
-    expect(screen.getByText('status').closest('strong')).not.toBeNull()
-    expect(screen.getByText('healthy').closest('strong')).not.toBeNull()
+
+    expect(screen.getByText('You')).toBeInTheDocument()
+    expect(screen.getByText('Tianji')).toBeInTheDocument()
+    expect(screen.getByText('status').closest('strong')).toBeInTheDocument()
+    expect(screen.getByText('healthy').closest('strong')).toBeInTheDocument()
+  })
+
+  it('preserves turn order when user messages have no server position', () => {
+    const { container } = render(
+      <MessageTimeline
+        items={[
+          { kind: 'message', position: null, id: 'u1', author: 'user', text: 'A1', evidence: [] },
+          { kind: 'message', position: 2, id: 'a1', author: 'agent', text: 'B1', evidence: [] },
+          { kind: 'message', position: null, id: 'u2', author: 'user', text: 'A2', evidence: [] },
+          { kind: 'message', position: 5, id: 'a2', author: 'agent', text: 'B2', evidence: [] },
+        ]}
+      />,
+    )
+
+    expect([...container.querySelectorAll('.tj-ev__txt')].map((message) => message.textContent)).toEqual([
+      'A1',
+      'B1',
+      'A2',
+      'B2',
+    ])
   })
 
   it('keeps the waiting placeholder for an empty agent message', () => {
     render(
       <MessageTimeline
-        items={[{ kind: 'message', position: null, id: 'a1', author: 'agent', text: '' }]}
-        approvalsDisabled={false}
-        onApprovalDecision={onDecision}
+        items={[{ kind: 'message', position: null, id: 'a1', author: 'agent', text: '', evidence: [] }]}
       />,
     )
-    expect(screen.getByText('Waiting for Agent…')).not.toBeNull()
+
+    expect(screen.getByText('Waiting for Agent…')).toBeInTheDocument()
   })
 
-  it('orders tool calls and approvals chronologically between messages', () => {
-    render(
+  it('renders semantic events in insertion order with item-owned evidence', () => {
+    const { container } = render(
       <MessageTimeline
-        items={sortTimeline([
-          { kind: 'message', position: null, id: 'u1', author: 'user', text: '有集群吗' },
-          { kind: 'message', position: 5, id: 'a1', author: 'agent', text: '没有' },
-          { kind: 'tool-call', position: 2, callId: 'call-1', toolName: 'discover', status: 'completed', result: '{"data":{}}' },
+        items={[
+          { kind: 'message', position: null, id: 'u1', author: 'user', text: 'Check clusters', evidence: [] },
+          {
+            kind: 'reasoning',
+            position: 1,
+            id: 'reasoning-1',
+            text: 'Inspect health signals.',
+            evidence: ['evidence:reasoning'],
+          },
+          {
+            kind: 'message',
+            position: 2,
+            id: 'a1',
+            author: 'agent',
+            text: 'I will inspect the clusters.',
+            evidence: [],
+          },
+          {
+            kind: 'tool-call',
+            position: 3,
+            callId: 'call-1',
+            toolName: 'discover',
+            status: 'completed',
+            arguments: { kind: 'cluster' },
+            result: { summary: '2 clusters', clusters: ['east', 'west'] },
+            evidence: ['evidence:cluster-health'],
+          },
+          {
+            kind: 'reasoning',
+            position: 4,
+            id: 'reasoning-4',
+            text: 'Both results are healthy.',
+            evidence: [],
+          },
           {
             kind: 'approval',
-            position: 4,
+            position: 5,
             id: 'approval-1',
-            summary: 'Restart payments',
+            summary: 'Restart clusters',
             status: 'pending',
           },
-        ])}
-        approvalsDisabled={false}
-        onApprovalDecision={onDecision}
+          {
+            kind: 'message',
+            position: 6,
+            id: 'a2',
+            author: 'agent',
+            text: 'Both clusters are healthy.',
+            evidence: ['evidence:answer'],
+          },
+        ]}
       />,
     )
 
-    const userArticle = screen.getByText('有集群吗').closest('article')
-    const toolSlip = screen.getByText('discover').closest('.tj-slip')
-    const gate = screen.getAllByText('Restart payments')[0]!.closest('.tj-gate')
-    const agentArticle = screen.getByText('没有').closest('article')
-    expect(userArticle).not.toBeNull()
-    expect(toolSlip).not.toBeNull()
-    expect(gate).not.toBeNull()
-    expect(agentArticle).not.toBeNull()
-    expect(userArticle!.compareDocumentPosition(toolSlip!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(toolSlip!.compareDocumentPosition(gate!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(gate!.compareDocumentPosition(agentArticle!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(
+      [...container.querySelectorAll('[data-timeline-kind]')].map((item) =>
+        item.getAttribute('data-timeline-kind'),
+      ),
+    ).toEqual(['message', 'reasoning', 'message', 'tool-call', 'reasoning', 'message'])
+    expect(screen.getAllByText('Thinking')).toHaveLength(2)
+    expect(screen.getByText('Inspect health signals.')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'evidence:reasoning' }).closest('details')).toHaveClass(
+      'tj-reasoning',
+    )
+    expect(screen.getByText('discover')).toBeInTheDocument()
+    expect(screen.getByText('Completed')).toBeInTheDocument()
+    expect(screen.getByText('2 clusters')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'evidence:cluster-health' })).toBeInTheDocument()
+    const answerEvidence = screen.getByRole('link', { name: 'evidence:answer' })
+    expect(answerEvidence.closest('article')).toHaveTextContent('Both clusters are healthy.')
+    expect(screen.queryByText('Restart clusters')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Evidence')).not.toBeInTheDocument()
+  })
+
+  it('moves a suggested investigation into the composer', async () => {
+    const user = userEvent.setup()
+    const onSuggestion = vi.fn()
+    render(<MessageTimeline items={[]} onSuggestion={onSuggestion} />)
+
+    await user.click(screen.getByRole('button', { name: 'checkout-api restart' }))
+
+    expect(onSuggestion).toHaveBeenCalledWith('checkout-api restart')
   })
 })

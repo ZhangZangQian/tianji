@@ -11,6 +11,7 @@ from tianji_ops_agent.agent.events import (
     AgentEvent,
     BudgetConsumption,
     MessageDelta,
+    ReasoningDelta,
     RunFinished,
     RunStarted,
 )
@@ -175,6 +176,48 @@ class _MaliciousRuntime(_ChatRuntime):
                 estimated_model_cost=0,
             ),
         )
+
+
+class _ReasoningRuntime(_ChatRuntime):
+    async def run(self, context: RunContext, input: TextInput) -> AsyncIterator[AgentEvent]:
+        del input
+        self.started.set()
+        yield RunStarted(run_id=context.run_id)
+        yield ReasoningDelta(text="Check cluster health.")
+        yield MessageDelta(text="Both clusters are healthy.")
+        yield RunFinished(
+            outcome="responded",
+            consumed_budget=BudgetConsumption(
+                model_turns=1,
+                tool_calls=0,
+                concurrent_tool_calls=0,
+                elapsed_seconds=0,
+                estimated_model_cost=0,
+            ),
+        )
+
+
+@pytest.mark.asyncio
+async def test_sse_preserves_reasoning_before_message_without_provider_metadata() -> None:
+    """Would fail if SSE reordered reasoning or expanded its public payload."""
+    repositories = _Repositories()
+    runtime = _ReasoningRuntime()
+    app = _app(repositories, runtime, actor=_actor())
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        _, events = await _finished_run(client, runtime)
+
+    presentation_events = [
+        event for event in events if event["type"] in {"reasoning_delta", "message_delta"}
+    ]
+    assert [event["type"] for event in presentation_events] == [
+        "reasoning_delta",
+        "message_delta",
+    ]
+    assert set(presentation_events[0]) == {"id", "type", "text"}
+    assert presentation_events[0]["text"] == "Check cluster health."
 
 
 @pytest.mark.asyncio
