@@ -510,6 +510,59 @@ async def test_cumulative_complete_tool_arguments_use_terminal_json(tmp_path: Pa
     assert [event.type for event in events].count("tool_call_completed") == 1
 
 
+async def test_deepseek_empty_tool_arguments_use_terminal_json(tmp_path: Path) -> None:
+    """Would fail if an empty first chunk lost its lane metadata or terminal arguments."""
+
+    @tool
+    def discover() -> str:
+        """Discover available resources."""
+        return "discovered"
+
+    chunks = (
+        AIMessageChunk(
+            content="",
+            tool_call_chunks=[
+                {
+                    "name": "discover",
+                    "args": "",
+                    "id": "call-deepseek-empty",
+                    "index": 0,
+                    "type": "tool_call_chunk",
+                }
+            ],
+        ),
+        AIMessageChunk(
+            content="",
+            tool_call_chunks=[
+                {
+                    "name": None,
+                    "args": "{}",
+                    "id": None,
+                    "index": 0,
+                    "type": "tool_call_chunk",
+                }
+            ],
+            chunk_position="last",
+        ),
+    )
+
+    events = [
+        event
+        async for event in _runtime(
+            ToolCallChunkSequenceChatModel(responses=iter(()), chunks=chunks),
+            tmp_path,
+            tools=(discover,),
+        ).run(_run_context("run-deepseek-empty"), TextInput(text="discover resources"))
+    ]
+
+    proposals = [event for event in events if event.type == "tool_call_proposed"]
+    assert not any(event.type == "run_failed" for event in events)
+    assert len(proposals) == 1
+    assert proposals[0].tool_name == "discover"
+    assert proposals[0].arguments == {}
+    assert [event.type for event in events].count("tool_call_completed") == 1
+
+
 async def test_truncated_tool_arguments_are_recovered(tmp_path: Path) -> None:
     """Would fail if terminal truncated JSON remained a hard stream failure."""
 
