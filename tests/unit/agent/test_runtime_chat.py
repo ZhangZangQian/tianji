@@ -105,6 +105,27 @@ class FragmentedToolCallChatModel(CapturingChatModel):
         )
 
 
+class ToolCallChunkSequenceChatModel(CapturingChatModel):
+    chunks: tuple[AIMessageChunk, ...]
+
+    def _stream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> Iterator[ChatGenerationChunk]:
+        del stop, run_manager, kwargs
+        self.request_texts.append("\n".join(str(message.content) for message in messages))
+        if any(isinstance(message, ToolMessage) for message in messages):
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(content="Tool handled", chunk_position="last")
+            )
+            return
+        for chunk in self.chunks:
+            yield ChatGenerationChunk(message=chunk)
+
+
 class MultipleUnindexedToolCallsChatModel(CapturingChatModel):
     def _stream(
         self,
@@ -359,6 +380,150 @@ async def test_fragmented_tool_arguments_emit_one_complete_proposal(tmp_path: Pa
     ]
 
     proposals = [event for event in events if event.type == "tool_call_proposed"]
+    assert len(proposals) == 1
+    assert proposals[0].arguments == {"kind": "Pod"}
+    assert [event.type for event in events].count("tool_call_completed") == 1
+
+
+async def test_repeated_complete_tool_arguments_use_terminal_json(tmp_path: Path) -> None:
+    """Would fail if repeated complete chunks were concatenated instead of recovered."""
+
+    @tool
+    def resource_query(kind: str) -> str:
+        """Query one resource kind."""
+        return f"queried {kind}"
+
+    chunks = (
+        AIMessageChunk(
+            content="",
+            tool_call_chunks=[
+                {
+                    "name": "resource_query",
+                    "args": '{"kind":"Pod"}',
+                    "id": "call-repeated",
+                    "index": 0,
+                    "type": "tool_call_chunk",
+                }
+            ],
+        ),
+        AIMessageChunk(
+            content="",
+            tool_call_chunks=[
+                {
+                    "name": None,
+                    "args": '{"kind":"Pod"}',
+                    "id": None,
+                    "index": 0,
+                    "type": "tool_call_chunk",
+                }
+            ],
+            chunk_position="last",
+        ),
+    )
+
+    events = [
+        event
+        async for event in _runtime(
+            ToolCallChunkSequenceChatModel(responses=iter(()), chunks=chunks),
+            tmp_path,
+            tools=(resource_query,),
+        ).run(_run_context("run-repeated"), TextInput(text="query pods"))
+    ]
+
+    proposals = [event for event in events if event.type == "tool_call_proposed"]
+    assert not any(event.type == "run_failed" for event in events)
+    assert len(proposals) == 1
+    assert proposals[0].arguments == {"kind": "Pod"}
+    assert [event.type for event in events].count("tool_call_completed") == 1
+
+
+async def test_cumulative_complete_tool_arguments_use_terminal_json(tmp_path: Path) -> None:
+    """Would fail if a complete terminal chunk were appended to its partial prefix."""
+
+    @tool
+    def resource_query(kind: str) -> str:
+        """Query one resource kind."""
+        return f"queried {kind}"
+
+    chunks = (
+        AIMessageChunk(
+            content="",
+            tool_call_chunks=[
+                {
+                    "name": "resource_query",
+                    "args": '{"kind":',
+                    "id": "call-cumulative",
+                    "index": 0,
+                    "type": "tool_call_chunk",
+                }
+            ],
+        ),
+        AIMessageChunk(
+            content="",
+            tool_call_chunks=[
+                {
+                    "name": None,
+                    "args": '{"kind":"Pod"}',
+                    "id": None,
+                    "index": 0,
+                    "type": "tool_call_chunk",
+                }
+            ],
+            chunk_position="last",
+        ),
+    )
+
+    events = [
+        event
+        async for event in _runtime(
+            ToolCallChunkSequenceChatModel(responses=iter(()), chunks=chunks),
+            tmp_path,
+            tools=(resource_query,),
+        ).run(_run_context("run-cumulative"), TextInput(text="query pods"))
+    ]
+
+    proposals = [event for event in events if event.type == "tool_call_proposed"]
+    assert not any(event.type == "run_failed" for event in events)
+    assert len(proposals) == 1
+    assert proposals[0].arguments == {"kind": "Pod"}
+    assert [event.type for event in events].count("tool_call_completed") == 1
+
+
+async def test_truncated_tool_arguments_are_recovered(tmp_path: Path) -> None:
+    """Would fail if terminal truncated JSON remained a hard stream failure."""
+
+    @tool
+    def resource_query(kind: str) -> str:
+        """Query one resource kind."""
+        return f"queried {kind}"
+
+    chunks = (
+        AIMessageChunk(
+            content="",
+            tool_call_chunks=[
+                {
+                    "name": "resource_query",
+                    "args": '{"kind":"Pod"',
+                    "id": "call-truncated",
+                    "index": 0,
+                    "type": "tool_call_chunk",
+                }
+            ],
+            chunk_position="last",
+        ),
+    )
+
+    events = [
+        event
+        async for event in _runtime(
+            ToolCallChunkSequenceChatModel(responses=iter(()), chunks=chunks),
+            tmp_path,
+            tools=(resource_query,),
+        ).run(_run_context("run-truncated"), TextInput(text="query pods"))
+    ]
+
+    proposals = [event for event in events if event.type == "tool_call_proposed"]
+    assert not any(event.type == "run_failed" for event in events)
     assert len(proposals) == 1
     assert proposals[0].arguments == {"kind": "Pod"}
     assert [event.type for event in events].count("tool_call_completed") == 1
