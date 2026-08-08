@@ -20,6 +20,12 @@ from tianji_ops_agent.api.dependencies import JwtActorResolver
 
 from .test_chat_api import JWT_KEY, NOW, ORG_UUID, _actor, _app, _ChatRuntime, _Repositories
 
+VALID_SCOPE = {
+    "environment": "prod",
+    "cluster_ids": ["cluster-a"],
+    "namespaces": ["payments"],
+}
+
 
 def _parse_sse(body: str) -> list[dict[str, object]]:
     events: list[dict[str, object]] = []
@@ -39,7 +45,7 @@ async def _finished_run(
     client: httpx.AsyncClient, runtime: _ChatRuntime
 ) -> tuple[dict[str, object], list[dict[str, object]]]:
     conversation = (
-        await client.post("/v1/conversations", json={"scope": {"cluster_ids": []}})
+        await client.post("/v1/conversations", json={"scope": VALID_SCOPE})
     ).json()
     run = (
         await client.post(
@@ -133,7 +139,12 @@ async def test_sse_stream_accepts_authorization_bearer_header() -> None:
             "exp": NOW + timedelta(minutes=5),
             "sub": "operator-1",
             "org_id": ORG_UUID,
-            "roles": ["operator"],
+            "roles": [
+                "operator",
+                "environment:prod",
+                "cluster:cluster-a",
+                "namespace:payments",
+            ],
         },
         JWT_KEY,
         algorithm="HS256",
@@ -144,7 +155,7 @@ async def test_sse_stream_accepts_authorization_bearer_header() -> None:
         transport=httpx.ASGITransport(app=app), base_url="http://testserver", headers=headers
     ) as client:
         conversation = (
-            await client.post("/v1/conversations", json={"scope": {"cluster_ids": []}})
+            await client.post("/v1/conversations", json={"scope": VALID_SCOPE})
         ).json()
         run = (
             await client.post(
@@ -231,7 +242,7 @@ async def test_sse_serializes_untrusted_tool_text_as_json_data() -> None:
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as client:
         conversation = (
-            await client.post("/v1/conversations", json={"scope": {"cluster_ids": []}})
+            await client.post("/v1/conversations", json={"scope": VALID_SCOPE})
         ).json()
         run = (
             await client.post(

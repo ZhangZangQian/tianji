@@ -10,13 +10,13 @@ import { useAuthStore } from '@/features/auth-session/model/auth-store'
 import { useCancelRun } from '@/features/cancel-run/api/useCancelRun'
 import { useCreateConversation } from '@/features/create-conversation/api/useCreateConversation'
 import { RunStreamClient } from '@/features/run-stream/api/RunStreamClient'
+import { WorkspaceScopeSelector } from '@/features/select-conversation-scope/ui/WorkspaceScopeSelector'
 import { useSendMessage } from '@/features/send-message/api/useSendMessage'
 import { ApiError } from '@/shared/api/ApiError'
 
 import { ConnectionBanner } from './ui/ConnectionBanner'
 import { MessageComposer } from './ui/MessageComposer'
 import { MessageTimeline } from './ui/MessageTimeline'
-import { WorkspaceContext } from './ui/WorkspaceContext'
 
 const DEFAULT_SCOPE: ConversationScope = { environment: null, cluster_ids: [], namespaces: [] }
 
@@ -34,6 +34,7 @@ export function WorkspacePage() {
   const cancelRun = useCancelRun()
   const streamClient = useMemo(() => new RunStreamClient(), [])
   const composerRef = useRef<HTMLTextAreaElement>(null)
+  const hasValidScope = Boolean(scope.environment?.trim() && scope.cluster_ids.length > 0)
 
   useEffect(() => {
     if (!runId || !token) return
@@ -56,15 +57,15 @@ export function WorkspacePage() {
 
   const submit = async () => {
     const text = draft.trim()
-    if (!token || !text || sendMessage.isPending || cancelRun.isPending) return
+    if (!token || !text || !hasValidScope || sendMessage.isPending || cancelRun.isPending) return
     try {
       let currentConversation = conversationId
       if (!currentConversation) {
         dispatch({ type: 'conversation_creating' })
-        const created = await createConversation.mutateAsync()
+        const created = await createConversation.mutateAsync(scope)
         currentConversation = created.id
         setConversationId(created.id)
-        setScope(created.scope ?? DEFAULT_SCOPE)
+        setScope(created.scope ?? scope)
       }
       const run = await sendMessage.mutateAsync({ conversationId: currentConversation, text })
       dispatch({ type: 'message_submitted', text })
@@ -123,7 +124,17 @@ export function WorkspacePage() {
           </Button>
         </header>
 
-        <WorkspaceContext scope={scope} />
+        <WorkspaceScopeSelector
+          scope={scope}
+          locked={conversationId !== null}
+          disabled={
+            createConversation.isPending ||
+            sendMessage.isPending ||
+            cancellationRequested ||
+            cancelRun.isPending
+          }
+          onChange={setScope}
+        />
         <div className="tj-workspace__banner">
           <ConnectionBanner status={state.status} error={state.error} connection={state.connection} />
         </div>
@@ -133,7 +144,13 @@ export function WorkspacePage() {
         <div className="tj-workspace__composer">
           <MessageComposer
             draft={draft}
-            disabled={!token || sendMessage.isPending || cancellationRequested || cancelRun.isPending}
+            disabled={
+              !token ||
+              !hasValidScope ||
+              sendMessage.isPending ||
+              cancellationRequested ||
+              cancelRun.isPending
+            }
             sending={sendMessage.isPending || createConversation.isPending}
             canCancel={Boolean(runId) && !['completed', 'failed', 'cancelled'].includes(state.status)}
             cancelling={cancellationRequested || cancelRun.isPending}

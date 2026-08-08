@@ -1079,6 +1079,14 @@ body {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
+.tj-workspace-context__group-label {
+  grid-column: 1 / -1;
+  font-family: var(--tianji-mono);
+  font-size: 10px;
+  font-weight: 500;
+  text-transform: uppercase;
+  color: var(--tianji-ink-3);
+}
 .tj-workspace-context__field {
   display: grid;
   min-width: 0;

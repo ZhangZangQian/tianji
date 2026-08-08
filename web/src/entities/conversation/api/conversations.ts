@@ -13,10 +13,10 @@ export type ConversationScope = {
 
 export type Conversation = { id: string; status: string; title?: string | null; scope?: ConversationScope }
 
-export function createConversation(token: string): Promise<Conversation> {
+export function createConversation(token: string, scope: ConversationScope): Promise<Conversation> {
   return apiRequest('/v1/conversations', {
     method: 'POST',
     token,
-    json: { scope: { cluster_ids: [], namespaces: [] } },
+    json: { scope },
   })
 }

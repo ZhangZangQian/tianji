@@ -20,6 +20,31 @@ function streamResponse(body: string): Response {
   return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
 }
 
+const WORKSPACE_TARGETS = {
+  environments: [{ name: 'prod' }],
+  clusters: [{ external_id: 'cluster-a', name: 'Primary', environment: 'prod' }],
+  namespaces: ['payments'],
+  allow_custom_environment: false,
+  allow_custom_namespaces: false,
+}
+
+async function chooseOption(user: ReturnType<typeof userEvent.setup>, label: string) {
+  const option = await screen.findByText(label, { selector: '.ant-select-item-option-content' })
+  await user.click(option)
+}
+
+async function selectRequiredScope(user: ReturnType<typeof userEvent.setup>) {
+  const environment = await screen.findByRole('combobox', { name: 'Environment' })
+  await user.click(environment)
+  await chooseOption(user, 'prod')
+  const clusters = screen.getByRole('combobox', { name: 'Clusters' })
+  await user.click(clusters)
+  await chooseOption(user, 'Primary')
+  const namespaces = screen.getByRole('combobox', { name: 'Namespaces' })
+  await user.click(namespaces)
+  await chooseOption(user, 'payments')
+}
+
 function renderWorkspace(token?: string) {
   if (token) useAuthStore.getState().setToken(token)
   return render(
@@ -62,13 +87,21 @@ describe('WorkspacePage', () => {
   it('creates a conversation, streams messages, updates context, and starts a new session', async () => {
     const user = userEvent.setup()
     const fetchMock = vi.fn().mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/v1/workspace/targets') return Promise.resolve(jsonResponse(WORKSPACE_TARGETS))
       if (path === '/v1/conversations') {
+        expect(JSON.parse(String(init?.body))).toEqual({
+          scope: {
+            environment: 'prod',
+            cluster_ids: ['cluster-a'],
+            namespaces: ['payments'],
+          },
+        })
         return Promise.resolve(
           jsonResponse(
             {
               id: 'conversation-1',
               status: 'active',
-              scope: { environment: 'production', cluster_ids: ['east-1'], namespaces: ['payments'] },
+              scope: { environment: 'prod', cluster_ids: ['cluster-a'], namespaces: ['payments'] },
             },
             201,
           ),
@@ -97,12 +130,16 @@ describe('WorkspacePage', () => {
     renderWorkspace('secret-token')
 
     await user.type(screen.getByLabelText(/message/i), 'Check payments')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    await selectRequiredScope(user)
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
     await user.click(screen.getByRole('button', { name: 'Send' }))
 
     expect(await screen.findByText('Payments are healthy.')).toBeInTheDocument()
     expect(screen.getByText('Check payments')).toBeInTheDocument()
-    expect(screen.getByText('production')).toBeInTheDocument()
-    expect(screen.getByText('east-1 / payments')).toBeInTheDocument()
+    expect(screen.getByText('prod')).toBeInTheDocument()
+    expect(screen.getByText(/cluster-a/)).toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'Environment' })).not.toBeInTheDocument()
     const evidence = screen.getByRole('link', { name: 'evidence:run-1' })
     expect(evidence.closest('article')).toHaveTextContent('Payments are healthy.')
     expect(screen.queryByText('Completed')).not.toBeInTheDocument()
@@ -111,22 +148,58 @@ describe('WorkspacePage', () => {
     await user.click(screen.getByRole('button', { name: 'New session' }))
     expect(screen.queryByText('Check payments')).not.toBeInTheDocument()
     expect(screen.getByText('Start with a specific symptom.')).toBeInTheDocument()
+    expect(await screen.findByRole('combobox', { name: 'Environment' })).toHaveValue('')
   })
 
   it('keeps the draft after message submission fails', async () => {
     const user = userEvent.setup()
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(jsonResponse({ id: 'conversation-1', status: 'active' }, 201))
-      .mockResolvedValueOnce(jsonResponse({ detail: 'Service unavailable' }, 503))
+    const fetchMock = vi.fn().mockImplementation((path: string) => {
+      if (path === '/v1/workspace/targets') return Promise.resolve(jsonResponse(WORKSPACE_TARGETS))
+      if (path === '/v1/conversations') {
+        return Promise.resolve(
+          jsonResponse({
+            id: 'conversation-1',
+            status: 'active',
+            scope: { environment: 'prod', cluster_ids: ['cluster-a'], namespaces: ['payments'] },
+          }, 201),
+        )
+      }
+      if (path === '/v1/conversations/conversation-1/messages') {
+        return Promise.resolve(jsonResponse({ detail: 'Service unavailable' }, 503))
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
     vi.stubGlobal('fetch', fetchMock)
     renderWorkspace('secret-token')
 
     await user.type(screen.getByLabelText(/message/i), 'Keep this draft')
+    await selectRequiredScope(user)
     await user.click(screen.getByRole('button', { name: 'Send' }))
 
     expect(await screen.findByText('Service unavailable')).toBeInTheDocument()
     expect(screen.getByLabelText(/message/i)).toHaveValue('Keep this draft')
+  })
+
+  it('keeps the selected scope editable after conversation creation fails', async () => {
+    const user = userEvent.setup()
+    const fetchMock = vi.fn().mockImplementation((path: string) => {
+      if (path === '/v1/workspace/targets') return Promise.resolve(jsonResponse(WORKSPACE_TARGETS))
+      if (path === '/v1/conversations') {
+        return Promise.resolve(jsonResponse({ detail: 'Target catalog changed' }, 409))
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderWorkspace('secret-token')
+
+    await user.type(screen.getByLabelText(/message/i), 'Keep target')
+    await selectRequiredScope(user)
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+
+    expect(await screen.findByText('Target catalog changed')).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Environment' })).toBeInTheDocument()
+    expect(document.querySelector('.ant-select-content[title="prod"]')).toBeInTheDocument()
+    expect(screen.getByLabelText(/message/i)).toHaveValue('Keep target')
   })
 
   it('aborts the active stream before a hung cancellation request resolves', async () => {
@@ -134,8 +207,13 @@ describe('WorkspacePage', () => {
     let resolveCancel: ((response: Response) => void) | undefined
     const streamSignals: AbortSignal[] = []
     const fetchMock = vi.fn().mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/v1/workspace/targets') return Promise.resolve(jsonResponse(WORKSPACE_TARGETS))
       if (path === '/v1/conversations') {
-        return Promise.resolve(jsonResponse({ id: 'conversation-1', status: 'active' }, 201))
+        return Promise.resolve(jsonResponse({
+          id: 'conversation-1',
+          status: 'active',
+          scope: { environment: 'prod', cluster_ids: ['cluster-a'], namespaces: ['payments'] },
+        }, 201))
       }
       if (path === '/v1/conversations/conversation-1/messages') {
         return Promise.resolve(
@@ -160,6 +238,7 @@ describe('WorkspacePage', () => {
     renderWorkspace('secret-token')
 
     await user.type(screen.getByLabelText(/message/i), 'Cancel this run')
+    await selectRequiredScope(user)
     await user.click(screen.getByRole('button', { name: 'Send' }))
     await vi.waitFor(() => expect(streamSignals).toHaveLength(1))
     await user.click(screen.getByRole('button', { name: 'Cancel Run' }))
@@ -176,8 +255,13 @@ describe('WorkspacePage', () => {
     const streamSignals: AbortSignal[] = []
     let cancellationAttempts = 0
     const fetchMock = vi.fn().mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/v1/workspace/targets') return Promise.resolve(jsonResponse(WORKSPACE_TARGETS))
       if (path === '/v1/conversations') {
-        return Promise.resolve(jsonResponse({ id: 'conversation-1', status: 'active' }, 201))
+        return Promise.resolve(jsonResponse({
+          id: 'conversation-1',
+          status: 'active',
+          scope: { environment: 'prod', cluster_ids: ['cluster-a'], namespaces: ['payments'] },
+        }, 201))
       }
       if (path === '/v1/conversations/conversation-1/messages') {
         return Promise.resolve(
@@ -205,6 +289,7 @@ describe('WorkspacePage', () => {
     renderWorkspace('secret-token')
 
     await user.type(screen.getByLabelText(/message/i), 'Retry cancellation')
+    await selectRequiredScope(user)
     await user.click(screen.getByRole('button', { name: 'Send' }))
     await vi.waitFor(() => expect(streamSignals).toHaveLength(1))
     await user.click(screen.getByRole('button', { name: 'Cancel Run' }))
@@ -224,8 +309,13 @@ describe('WorkspacePage', () => {
     const user = userEvent.setup()
     const streamSignals: AbortSignal[] = []
     const fetchMock = vi.fn().mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/v1/workspace/targets') return Promise.resolve(jsonResponse(WORKSPACE_TARGETS))
       if (path === '/v1/conversations') {
-        return Promise.resolve(jsonResponse({ id: 'conversation-1', status: 'active' }, 201))
+        return Promise.resolve(jsonResponse({
+          id: 'conversation-1',
+          status: 'active',
+          scope: { environment: 'prod', cluster_ids: ['cluster-a'], namespaces: ['payments'] },
+        }, 201))
       }
       if (path === '/v1/conversations/conversation-1/messages') {
         return Promise.resolve(
@@ -245,6 +335,7 @@ describe('WorkspacePage', () => {
     const rendered = renderWorkspace('secret-token')
 
     await user.type(screen.getByLabelText(/message/i), 'Unmount this run')
+    await selectRequiredScope(user)
     await user.click(screen.getByRole('button', { name: 'Send' }))
     await vi.waitFor(() => expect(streamSignals).toHaveLength(1))
 

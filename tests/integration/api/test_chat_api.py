@@ -485,7 +485,23 @@ async def test_workspace_target_catalog_filters_exact_actor_claims() -> None:
             ),
         ),
     )
-    app = _app(repositories, _ChatRuntime(), actor=_actor())
+    app = _app(
+        repositories,
+        _ChatRuntime(),
+        actor=_actor(
+            roles=frozenset(
+                {
+                    "operator",
+                    "environment:prod",
+                    "environment:",
+                    "cluster:cluster-a",
+                    "cluster:",
+                    "namespace:payments",
+                    "namespace:",
+                }
+            )
+        ),
+    )
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"

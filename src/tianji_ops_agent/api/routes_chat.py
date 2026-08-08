@@ -428,11 +428,14 @@ def _has_broad_claim(actor: Actor, dimension: str) -> bool:
 
 def _exact_claims(roles: frozenset[str], dimension: str) -> set[str]:
     prefix = f"{dimension}:"
-    return {
-        role.removeprefix(prefix)
-        for role in roles
-        if role.startswith(prefix) and role != f"{dimension}:*"
-    }
+    claims = set()
+    for role in roles:
+        if not role.startswith(prefix) or role == f"{dimension}:*":
+            continue
+        value = role.removeprefix(prefix)
+        if value.strip():
+            claims.add(value)
+    return claims
 
 
 def _target_scopes(

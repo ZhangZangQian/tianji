@@ -312,8 +312,21 @@ async def test_run_created_with_request_locale() -> None:
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as client:
-        headers = {"Authorization": f"Bearer {_token()}", "Accept-Language": "zh-CN"}
-        created = await client.post("/v1/conversations", json={"scope": {}}, headers=headers)
+        headers = {
+            "Authorization": f"Bearer {_token(roles=['operator', 'environment:prod', 'cluster:cluster-a', 'namespace:payments'])}",
+            "Accept-Language": "zh-CN",
+        }
+        created = await client.post(
+            "/v1/conversations",
+            json={
+                "scope": {
+                    "environment": "prod",
+                    "cluster_ids": ["cluster-a"],
+                    "namespaces": ["payments"],
+                }
+            },
+            headers=headers,
+        )
         conversation_id = created.json()["id"]
         started = await client.post(
             f"/v1/conversations/{conversation_id}/messages",
@@ -334,8 +347,20 @@ async def test_run_created_with_default_locale() -> None:
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as client:
-        headers = {"Authorization": f"Bearer {_token()}"}
-        created = await client.post("/v1/conversations", json={"scope": {}}, headers=headers)
+        headers = {
+            "Authorization": f"Bearer {_token(roles=['operator', 'environment:prod', 'cluster:cluster-a', 'namespace:payments'])}"
+        }
+        created = await client.post(
+            "/v1/conversations",
+            json={
+                "scope": {
+                    "environment": "prod",
+                    "cluster_ids": ["cluster-a"],
+                    "namespaces": ["payments"],
+                }
+            },
+            headers=headers,
+        )
         conversation_id = created.json()["id"]
         started = await client.post(
             f"/v1/conversations/{conversation_id}/messages",

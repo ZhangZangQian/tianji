@@ -123,6 +123,7 @@ export function WorkspaceScopeSelector({
         ) : null}
       </div>
       <div className="tj-workspace-context__scope">
+        <span className="tj-workspace-context__group-label">{t('workspace.scopeLabel')}</span>
         <div className="tj-workspace-context__field">
           <label htmlFor="workspace-clusters">{t('workspace.clustersLabel')}</label>
           <Select
