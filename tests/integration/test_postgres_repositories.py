@@ -553,6 +553,32 @@ async def test_environment_and_cluster_repositories_round_trip_metadata(
     assert await repositories.clusters.get(cluster.id) == cluster
 
 
+async def test_environment_repository_lists_only_one_organization(
+    repositories: PostgresRepositories,
+) -> None:
+    """Would fail if workspace target discovery crossed organization boundaries."""
+    organization_id = await _organization(repositories)
+    other_organization_id = await _organization(repositories)
+    production = EnvironmentRecord.new(
+        organization_id=organization_id,
+        name="production",
+    )
+    staging = EnvironmentRecord.new(
+        organization_id=organization_id,
+        name="staging",
+    )
+    foreign = EnvironmentRecord.new(
+        organization_id=other_organization_id,
+        name="foreign",
+    )
+    for environment in (staging, production, foreign):
+        await repositories.environments.add(environment)
+
+    stored = await repositories.environments.list_for_organization(organization_id)
+
+    assert stored == (production, staging)
+
+
 async def test_incident_fingerprint_is_unique_within_organization(
     repositories: PostgresRepositories,
 ) -> None:

@@ -643,6 +643,10 @@ class EnvironmentRepository(Protocol):
 
     async def get(self, environment_id: str) -> EnvironmentRecord: ...
 
+    async def list_for_organization(
+        self, organization_id: str
+    ) -> tuple[EnvironmentRecord, ...]: ...
+
 
 class ClusterRepository(Protocol):
     async def add(self, cluster: ClusterRecord) -> None: ...
@@ -895,6 +899,19 @@ class _EnvironmentRepository(_PostgresRepository):
             missing=f"unknown environment: {environment_id}",
         )
         return _environment(row)
+
+    async def list_for_organization(
+        self, organization_id: str
+    ) -> tuple[EnvironmentRecord, ...]:
+        rows = await self._fetch_all(
+            """
+            SELECT * FROM environments
+            WHERE organization_id = %s
+            ORDER BY name, id
+            """,
+            (_uuid(organization_id),),
+        )
+        return tuple(_environment(row) for row in rows)
 
 
 class _ClusterRepository(_PostgresRepository):
