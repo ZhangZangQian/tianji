@@ -232,7 +232,7 @@ class _RepositoryCapabilityCatalog:
                 summary="Capability discovery scope is not authorized.",
             )
         clusters = await self._repositories.clusters.list_for_organization(actor.organization_id)
-        visible = [cluster for cluster in clusters if scope.cluster in {None, cluster.id}]
+        visible = [cluster for cluster in clusters if scope.cluster in {None, cluster.external_id}]
         return ToolResult.succeeded(
             summary=f"Discovered {len(visible)} configured clusters.",
             data={

@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import re
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -315,7 +316,7 @@ class ClusterGateway:
                 actor_id=call.actor.id,
                 environment=call.scope.environment,
                 namespaces=call.scope.namespaces,
-                roles=tuple(call.actor.roles),
+                roles=_canonical_roles(call.actor.roles),
                 cluster_wide_mutation_grant=cluster_wide_mutation_grant,
             ),
             locale=locale,
@@ -547,6 +548,20 @@ def _binding_tuple(bindings: Iterable[ClusterTokenBinding]) -> tuple[ClusterToke
             raise ValueError("duplicate executor token hash")
         result.append(binding)
     return tuple(result)
+
+
+_CANONICAL_ROLE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]*")
+
+
+def _canonical_roles(roles: Iterable[str]) -> tuple[str, ...]:
+    """Forward only canonical identifier roles to the executor.
+
+    Control-plane wildcard claims (e.g. ``cluster:*``, ``environment:*``) are
+    authorization-layer concepts that the executor never interprets; they are
+    filtered out so the wire ``ExecutorAuthorization.roles`` satisfies the
+    executor's canonical-identifier contract.
+    """
+    return tuple(sorted({role for role in roles if _CANONICAL_ROLE.fullmatch(role)}))
 
 
 def _find_binding(

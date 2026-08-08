@@ -719,3 +719,41 @@ async def test_cluster_wide_grant_expiry_shortens_local_transport_timeout() -> N
 
     assert result.error_code == "mutation_outcome_unknown"
     assert result.retryable is False
+
+
+async def test_wildcard_roles_are_filtered_from_executor_authorization() -> None:
+    """Would fail if control-plane wildcard claims (cluster:*) reached the executor wire model.
+
+    The executor's ``ExecutorAuthorization.roles`` validator rejects non-canonical
+    identifiers such as ``cluster:*``.  These wildcard claims are control-plane
+    authorization concepts that the executor never interprets, so the gateway
+    must filter them before constructing the wire request.
+    """
+    clock = FakeClock(datetime(2026, 8, 1, tzinfo=UTC))
+    gateway = _gateway(clock)
+    transport = RecordingTransport()
+    gateway.connect(_hello(), bearer_token="token-a", transport=transport)
+    call = ToolCall(
+        id="call-1",
+        name="resource_query",
+        arguments={"kind": "Deployment", "namespace": "payments"},
+        actor=Actor(
+            id="operator-1",
+            organization_id="org-1",
+            roles=frozenset({"admin", "operator", "cluster:*", "environment:*", "namespace:*"}),
+        ),
+        scope=Scope(
+            organization_id="org-1",
+            environment="prod",
+            cluster="cluster-a",
+            namespaces=("payments",),
+        ),
+    )
+
+    result = await gateway.execute("cluster-a", call)
+
+    assert result.status == "success"
+    request = transport.requests[0]
+    assert request.authorized_scope is not None
+    assert request.authorized_scope.roles == ("admin", "operator")
+    assert "*" not in request.model_dump_json()
