@@ -51,7 +51,9 @@ Only reasoning content explicitly returned by the configured model provider is e
 
 On the frontend:
 
-- Consecutive `reasoning_delta` events append to the trailing reasoning segment.
+- A reasoning delta removes a trailing empty Agent placeholder before inserting or updating the reasoning segment.
+- Consecutive `reasoning_delta` events append to the same reasoning segment.
+- A fresh empty Agent placeholder is kept after the reasoning segment so subsequent answer text and the streaming waiting state appear in the correct location.
 - A message, tool call, approval, or terminal event closes the current reasoning segment.
 - A later reasoning delta creates a new segment at its new event position.
 - Empty reasoning blocks are ignored.
