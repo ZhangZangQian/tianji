@@ -61,37 +61,76 @@ describe('MessageTimeline', () => {
     expect(screen.getByText('Waiting for Agent…')).toBeInTheDocument()
   })
 
-  it('keeps operational events out of the simplified conversation', () => {
-    render(
+  it('renders semantic events in insertion order with item-owned evidence', () => {
+    const { container } = render(
       <MessageTimeline
         items={[
-          { kind: 'message', position: null, id: 'u1', author: 'user', text: 'Check payments', evidence: [] },
+          { kind: 'message', position: null, id: 'u1', author: 'user', text: 'Check clusters', evidence: [] },
           {
-            kind: 'tool-call',
+            kind: 'reasoning',
+            position: 1,
+            id: 'reasoning-1',
+            text: 'Inspect health signals.',
+          },
+          {
+            kind: 'message',
             position: 2,
-            callId: 'call-1',
-            toolName: 'discover',
-            status: 'completed',
-            result: '{"data":{}}',
+            id: 'a1',
+            author: 'agent',
+            text: 'I will inspect the clusters.',
             evidence: [],
           },
           {
-            kind: 'approval',
+            kind: 'tool-call',
+            position: 3,
+            callId: 'call-1',
+            toolName: 'discover',
+            status: 'completed',
+            arguments: { kind: 'cluster' },
+            result: { summary: '2 clusters', clusters: ['east', 'west'] },
+            evidence: ['evidence:cluster-health'],
+          },
+          {
+            kind: 'reasoning',
             position: 4,
+            id: 'reasoning-4',
+            text: 'Both results are healthy.',
+          },
+          {
+            kind: 'approval',
+            position: 5,
             id: 'approval-1',
-            summary: 'Restart payments',
+            summary: 'Restart clusters',
             status: 'pending',
           },
-          { kind: 'message', position: 5, id: 'a1', author: 'agent', text: 'Payments are healthy.', evidence: [] },
+          {
+            kind: 'message',
+            position: 6,
+            id: 'a2',
+            author: 'agent',
+            text: 'Both clusters are healthy.',
+            evidence: ['evidence:answer'],
+          },
         ]}
       />,
     )
 
-    expect(screen.getByText('Check payments')).toBeInTheDocument()
-    expect(screen.getByText('Payments are healthy.')).toBeInTheDocument()
-    expect(screen.queryByText('discover')).not.toBeInTheDocument()
-    expect(screen.queryByText('Restart payments')).not.toBeInTheDocument()
+    expect(
+      [...container.querySelectorAll('[data-timeline-kind]')].map((item) =>
+        item.getAttribute('data-timeline-kind'),
+      ),
+    ).toEqual(['message', 'reasoning', 'message', 'tool-call', 'reasoning', 'message'])
+    expect(screen.getAllByText('Thinking')).toHaveLength(2)
+    expect(screen.getByText('Inspect health signals.')).toBeInTheDocument()
+    expect(screen.getByText('discover')).toBeInTheDocument()
+    expect(screen.getByText('Completed')).toBeInTheDocument()
+    expect(screen.getByText('2 clusters')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'evidence:cluster-health' })).toBeInTheDocument()
+    const answerEvidence = screen.getByRole('link', { name: 'evidence:answer' })
+    expect(answerEvidence.closest('article')).toHaveTextContent('Both clusters are healthy.')
+    expect(screen.queryByText('Restart clusters')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Evidence')).not.toBeInTheDocument()
   })
 
   it('moves a suggested investigation into the composer', async () => {

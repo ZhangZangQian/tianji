@@ -103,7 +103,8 @@ describe('WorkspacePage', () => {
     expect(screen.getByText('Check payments')).toBeInTheDocument()
     expect(screen.getByText('production')).toBeInTheDocument()
     expect(screen.getByText('east-1 / payments')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'evidence:run-1' })).toBeInTheDocument()
+    const evidence = screen.getByRole('link', { name: 'evidence:run-1' })
+    expect(evidence.closest('article')).toHaveTextContent('Payments are healthy.')
     expect(screen.queryByText('Completed')).not.toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('')
 

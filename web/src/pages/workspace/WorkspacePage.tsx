@@ -14,7 +14,6 @@ import { useSendMessage } from '@/features/send-message/api/useSendMessage'
 import { ApiError } from '@/shared/api/ApiError'
 
 import { ConnectionBanner } from './ui/ConnectionBanner'
-import { EvidenceStrip } from './ui/EvidenceStrip'
 import { MessageComposer } from './ui/MessageComposer'
 import { MessageTimeline } from './ui/MessageTimeline'
 import { WorkspaceContext } from './ui/WorkspaceContext'
@@ -130,7 +129,6 @@ export function WorkspacePage() {
         </div>
         <div className="tj-workspace__conversation">
           <MessageTimeline items={state.timeline} onSuggestion={applySuggestion} />
-          <EvidenceStrip evidence={state.evidence} />
         </div>
         <div className="tj-workspace__composer">
           <MessageComposer

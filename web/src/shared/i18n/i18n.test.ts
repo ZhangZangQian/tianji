@@ -56,6 +56,26 @@ describe('workspace keys', () => {
   it('workspace keys translated', () => {
     expect(zhCN['workspace.send']).toBe('发送')
   })
+
+  it('semantic timeline keys are complete in English and Chinese', () => {
+    expect(
+      [
+        'workspace.thinking',
+        'workspace.toolRunning',
+        'workspace.toolCompleted',
+        'workspace.toolArguments',
+        'workspace.toolResult',
+        'workspace.toolDetails',
+      ].map((key) => [enUS[key as keyof typeof enUS], zhCN[key as keyof typeof zhCN]]),
+    ).toEqual([
+      ['Thinking', '思考过程'],
+      ['Running', '运行中'],
+      ['Completed', '已完成'],
+      ['Arguments', '参数'],
+      ['Result', '结果'],
+      ['Details', '详情'],
+    ])
+  })
 })
 
 describe('navigation labels', () => {
