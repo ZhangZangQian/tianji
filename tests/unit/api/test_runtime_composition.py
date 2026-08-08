@@ -47,6 +47,7 @@ def test_provider_factories_build_configured_models_from_external_credentials(
     """Would fail if profile selection ignored providers or embedded API keys in metadata."""
     monkeypatch.setenv("PRODUCTION_OPENAI_KEY", "openai-secret-marker")
     monkeypatch.setenv("PRODUCTION_ANTHROPIC_KEY", "anthropic-secret-marker")
+    monkeypatch.setenv("PRODUCTION_DEEPSEEK_KEY", "deepseek-secret-marker")
     profiles = {
         "openai": _profile(
             profile_id="openai",
@@ -58,10 +59,16 @@ def test_provider_factories_build_configured_models_from_external_credentials(
             provider="anthropic",
             credential_env_var="PRODUCTION_ANTHROPIC_KEY",
         ),
+        "deepseek": _profile(
+            profile_id="deepseek",
+            provider="deepseek",
+            credential_env_var="PRODUCTION_DEEPSEEK_KEY",
+        ),
     }
     try:
         composition = importlib.import_module("tianji_ops_agent.api.composition")
         openai_module = importlib.import_module("langchain_openai")
+        deepseek_module = importlib.import_module("langchain_deepseek")
     except ModuleNotFoundError as error:
         raise AssertionError("production model provider composition is unavailable") from error
     gateway = ModelGateway(
@@ -71,11 +78,14 @@ def test_provider_factories_build_configured_models_from_external_credentials(
 
     openai_model = gateway.get_model("openai")
     anthropic_model = gateway.get_model("anthropic")
+    deepseek_model = gateway.get_model("deepseek")
 
     assert isinstance(openai_model, openai_module.ChatOpenAI)
     assert type(anthropic_model).__name__ == "ChatAnthropic"
+    assert isinstance(deepseek_model, deepseek_module.ChatDeepSeek)
     assert "openai-secret-marker" not in repr(openai_model)
     assert "anthropic-secret-marker" not in repr(anthropic_model)
+    assert "deepseek-secret-marker" not in repr(deepseek_model)
 
 
 def test_provider_factory_rejects_a_missing_external_credential() -> None:

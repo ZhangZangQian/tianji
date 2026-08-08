@@ -1,12 +1,11 @@
 {
   "profiles": [
     {
-      "id": "deepseek",
-      "provider": "openai",
+      "id": "deepseek-triage",
+      "provider": "deepseek",
       "model": "deepseek-v4-flash",
       "generation": {
-        "temperature": 0,
-        "base_url": "https://api.deepseek.com"
+        "temperature": 0
       },
       "credential_env_var": "DEEPSEEK_API_KEY"
     }

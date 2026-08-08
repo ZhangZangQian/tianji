@@ -39,7 +39,7 @@ from tianji_ops_agent.tools.policy import DefaultPolicyEngine
 from tianji_ops_agent.tools.registry import ToolRegistry
 from tianji_ops_agent.tools.shell_classifier import DeterministicShellClassifier
 
-_SUPPORTED_MODEL_PROVIDERS = frozenset({"anthropic", "openai"})
+_SUPPORTED_MODEL_PROVIDERS = frozenset({"anthropic", "deepseek", "openai"})
 _READ_ONLY_EXECUTOR_TOOLS = frozenset({"discover", "resource_query"})
 
 
