@@ -56,15 +56,57 @@ class DiscoverInput(StrictToolInput):
 
 
 class ResourceQueryInput(StrictToolInput):
-    operation: Literal["discover", "get", "list", "events", "diff"] = "get"
-    kind: str | None = None
-    api_version: str | None = None
-    namespace: str | None = None
-    name: str | None = None
-    label_selector: str | None = None
-    field_selector: str | None = None
-    limit: int = Field(default=100, ge=1, le=1_000)
-    baseline: Mapping[str, object] | None = None
+    operation: Literal["discover", "get", "list", "events", "diff"] = Field(
+        default="get",
+        description=(
+            "Kubernetes read operation: discover lists available API resource Kinds; get "
+            "retrieves one named resource; list returns matching resources; events returns "
+            "Kubernetes Events; diff compares a named resource with baseline."
+        ),
+    )
+    kind: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        description=(
+            "Exact singular PascalCase Kubernetes Kind, for example Node, Pod, or Deployment. "
+            "Do not pass kubectl-style lowercase or plural resource names such as node or nodes."
+        ),
+        examples=["Node", "Pod", "Deployment"],
+    )
+    api_version: str | None = Field(
+        default=None,
+        description="Kubernetes API version used to disambiguate a Kind.",
+        examples=["v1", "apps/v1"],
+    )
+    namespace: str | None = Field(
+        default=None,
+        description=(
+            "Namespace for namespaced resources. Omit it for cluster-scoped resources such as Node."
+        ),
+    )
+    name: str | None = Field(
+        default=None,
+        description="Resource name required by get and diff operations.",
+    )
+    label_selector: str | None = Field(
+        default=None,
+        description="Kubernetes label selector used by list, for example app=api.",
+    )
+    field_selector: str | None = Field(
+        default=None,
+        description="Kubernetes field selector used by list.",
+    )
+    limit: int = Field(
+        default=100,
+        ge=1,
+        le=1_000,
+        description="Maximum number of list or event results to return.",
+    )
+    baseline: Mapping[str, object] | None = Field(
+        default=None,
+        description="Baseline Kubernetes resource snapshot required by diff.",
+    )
 
 
 class TelemetryQueryInput(StrictToolInput):
@@ -279,8 +321,9 @@ class BuiltInToolSet:
                 RiskLevel.READ,
                 reversible=True,
                 description=(
-                    "Query Kubernetes resources inside a selected cluster. The discover operation "
-                    "lists API resource kinds within that cluster; it does not list configured clusters."
+                    "Query Kubernetes resources inside a selected cluster. Pass kind as the exact "
+                    "singular PascalCase Kubernetes Kind, for example Node rather than nodes. If the "
+                    "Kind is unknown, call this tool with operation='discover' first."
                 ),
             ),
             contextual_implementation=self._resource_query,

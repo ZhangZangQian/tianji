@@ -41,7 +41,28 @@ def test_builtin_adapters_expose_cluster_discovery_semantics() -> None:
         "List configured Kubernetes clusters visible to the current organization. "
         "Use this tool to answer which clusters are available."
     )
-    assert descriptions["resource_query"] == (
-        "Query Kubernetes resources inside a selected cluster. The discover operation "
-        "lists API resource kinds within that cluster; it does not list configured clusters."
+    resource_query = next(tool for tool in tools if tool.name == "resource_query")
+    assert resource_query.description == (
+        "Query Kubernetes resources inside a selected cluster. Pass kind as the exact "
+        "singular PascalCase Kubernetes Kind, for example Node rather than nodes. If the "
+        "Kind is unknown, call this tool with operation='discover' first."
     )
+
+    schema = resource_query.args_schema.model_json_schema()
+    properties = schema["properties"]
+    assert properties["kind"]["description"] == (
+        "Exact singular PascalCase Kubernetes Kind, for example Node, Pod, or Deployment. "
+        "Do not pass kubectl-style lowercase or plural resource names such as node or nodes."
+    )
+    assert properties["kind"]["examples"] == ["Node", "Pod", "Deployment"]
+    kind_string_schema = next(
+        member
+        for member in properties["kind"]["anyOf"]
+        if member.get("type") == "string"
+    )
+    assert kind_string_schema["minLength"] == 1
+    assert kind_string_schema["maxLength"] == 128
+    assert "discover" in properties["operation"]["description"]
+    assert properties["api_version"]["examples"] == ["v1", "apps/v1"]
+    assert "cluster-scoped" in properties["namespace"]["description"]
+    assert "get and diff" in properties["name"]["description"]
