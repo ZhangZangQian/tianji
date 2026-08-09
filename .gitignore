@@ -17,3 +17,4 @@ web/coverage/
 web/*.tsbuildinfo
 src/tianji_ops_agent/web/dist/
 data/
+.qoder/
