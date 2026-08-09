@@ -663,7 +663,16 @@ class KubernetesExecutor:
                 )
             if not kind:
                 return _failure("kind_required", "Kubernetes resource kind is required.")
-            resource = await self._facade.resolve(kind, api_version=api_version)
+            try:
+                resource = await self._facade.resolve(kind, api_version=api_version)
+            except KubernetesApiError as exc:
+                if exc.error_code != "kubernetes_resource_not_found":
+                    raise
+                return await self._resource_kind_not_found(
+                    kind,
+                    api_version=api_version,
+                    original=exc,
+                )
             namespace_failure = _namespace_failure(resource, namespace)
             if namespace_failure is not None:
                 return namespace_failure
@@ -704,6 +713,41 @@ class KubernetesExecutor:
             )
         except Exception as exc:  # noqa: BLE001 - Kubernetes boundary normalization
             return _api_failure(exc, mutation=False)
+
+    async def _resource_kind_not_found(
+        self,
+        requested_kind: str,
+        *,
+        api_version: str | None,
+        original: KubernetesApiError,
+    ) -> ToolResult:
+        try:
+            resources = await self._facade.discover()
+        except Exception:  # noqa: BLE001 - suggestion lookup is best-effort only
+            return _api_failure(original, mutation=False)
+        suggested_kind = _suggest_resource_kind(
+            requested_kind,
+            api_version,
+            resources,
+        )
+        data: dict[str, object] = {"requested_kind": requested_kind}
+        if suggested_kind is not None:
+            data["suggested_kind"] = suggested_kind
+            summary = (
+                f"Kubernetes resource kind '{requested_kind}' was not found. "
+                f"Do you mean '{suggested_kind}'?"
+            )
+        else:
+            summary = (
+                f"Kubernetes resource kind '{requested_kind}' was not found. "
+                "Use resource_query with operation='discover' to list available kinds."
+            )
+        return ToolResult.failed(
+            error_code="kubernetes_resource_not_found",
+            retryable=False,
+            summary=summary,
+            data=data,
+        )
 
     async def preview_change(
         self,

@@ -161,13 +161,19 @@ class FakeKubernetesFacade:
         }
         self.calls: list[tuple[str, dict[str, object]]] = []
         self.error: KubernetesApiError | None = None
+        self.resolve_error: KubernetesApiError | None = None
+        self.discover_error: KubernetesApiError | None = None
 
     async def discover(self) -> tuple[ResourceDescriptor, ...]:
+        if self.discover_error is not None:
+            raise self.discover_error
         self._raise_error()
         self.calls.append(("discover", {}))
         return tuple(self.resources.values())
 
     async def resolve(self, kind: str, *, api_version: str | None = None) -> ResourceDescriptor:
+        if self.resolve_error is not None:
+            raise self.resolve_error
         self._raise_error()
         resource = self.resources[kind]
         if api_version is not None and resource.api_version != api_version:
@@ -679,6 +685,101 @@ async def test_dynamic_resolution_errors_are_actionable(
 
     assert result.error_code == error_code
     assert result.retryable is False
+
+
+async def test_invalid_plural_kind_returns_canonical_suggestion(
+    kubernetes_executor: KubernetesExecutor,
+    facade: FakeKubernetesFacade,
+) -> None:
+    """Would fail if invalid plural kinds did not include a canonical replacement."""
+    facade.resources["Node"] = ResourceDescriptor(
+        api_version="v1",
+        kind="Node",
+        plural="nodes",
+        namespaced=False,
+    )
+    facade.resolve_error = KubernetesApiError(
+        status=404,
+        reason="resource type not found",
+        error_code="kubernetes_resource_not_found",
+    )
+
+    result = await kubernetes_executor.query(operation="list", kind="nodes")
+
+    assert result.status == "failed"
+    assert result.error_code == "kubernetes_resource_not_found"
+    assert result.retryable is False
+    assert result.summary == (
+        "Kubernetes resource kind 'nodes' was not found. Do you mean 'Node'?"
+    )
+    assert result.data == {
+        "requested_kind": "nodes",
+        "suggested_kind": "Node",
+    }
+    assert facade.calls == [("discover", {})]
+
+
+async def test_unknown_kind_prompts_resource_discovery_without_guessing(
+    kubernetes_executor: KubernetesExecutor,
+    facade: FakeKubernetesFacade,
+) -> None:
+    """Would fail if unknown kinds were guessed instead of guiding discovery."""
+    facade.resolve_error = KubernetesApiError(
+        status=404,
+        reason="resource type not found",
+        error_code="kubernetes_resource_not_found",
+    )
+
+    result = await kubernetes_executor.query(
+        operation="list",
+        kind="totally-unrelated",
+    )
+
+    assert result.summary == (
+        "Kubernetes resource kind 'totally-unrelated' was not found. Use resource_query "
+        "with operation='discover' to list available kinds."
+    )
+    assert result.data == {"requested_kind": "totally-unrelated"}
+
+
+async def test_suggestion_discovery_failure_preserves_original_failure(
+    kubernetes_executor: KubernetesExecutor,
+    facade: FakeKubernetesFacade,
+) -> None:
+    """Would fail if best-effort suggestion lookup masked the original error code."""
+    original = KubernetesApiError(
+        status=404,
+        reason="resource type not found",
+        error_code="kubernetes_resource_not_found",
+    )
+    facade.resolve_error = original
+    facade.discover_error = KubernetesApiError(
+        status=503,
+        reason="discovery unavailable",
+    )
+
+    result = await kubernetes_executor.query(operation="list", kind="nodes")
+
+    assert result.status == "failed"
+    assert result.error_code == "kubernetes_resource_not_found"
+    assert result.retryable is False
+    assert result.summary == "Kubernetes resource discovery failed."
+    assert result.data == {}
+
+
+async def test_canonical_kind_does_not_trigger_suggestion_discovery(
+    kubernetes_executor: KubernetesExecutor,
+    facade: FakeKubernetesFacade,
+) -> None:
+    """Would fail if successful canonical queries performed needless discovery."""
+    result = await kubernetes_executor.query(
+        operation="list",
+        kind="Deployment",
+        namespace="payments",
+    )
+
+    assert result.status == "success"
+    assert ("discover", {}) not in facade.calls
 
 
 async def test_namespaced_resource_requires_namespace(
