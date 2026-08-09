@@ -97,7 +97,9 @@ Matching proceeds as follows:
 
 1. Normalize the requested value and aliases with Unicode `casefold()`.
 2. If the normalized input exactly matches an alias that maps to one canonical Kind,
-   suggest that Kind. This handles `node` and `nodes` without accepting them.
+   suggest that Kind only when the original input is not already that exact canonical
+   spelling. This handles `node` and `nodes` without producing a useless `Node` to `Node`
+   self-suggestion when discovery state is inconsistent.
 3. Otherwise calculate `difflib.SequenceMatcher` similarity between the input and every
    alias. A canonical Kind's score is the highest score of its aliases.
 4. The best candidate must score at least `0.75`. This admits a simple transposition such
