@@ -122,46 +122,43 @@ export function WorkspaceScopeSelector({
           <span className="tj-workspace-context__hint">{t('workspace.environmentRequired')}</span>
         ) : null}
       </div>
-      <div className="tj-workspace-context__scope">
-        <span className="tj-workspace-context__group-label">{t('workspace.scopeLabel')}</span>
-        <div className="tj-workspace-context__field">
-          <label htmlFor="workspace-clusters">{t('workspace.clustersLabel')}</label>
-          <Select
-            id="workspace-clusters"
-            aria-label={t('workspace.clustersLabel')}
-            mode="multiple"
-            allowClear
-            disabled={controlsDisabled || !scope.environment}
-            options={clusterOptions}
-            placeholder={t('workspace.clustersPlaceholder')}
-            status={scope.environment && scope.cluster_ids.length === 0 ? 'error' : undefined}
-            value={scope.cluster_ids}
-            onChange={(clusterIds) => onChange({ ...scope, cluster_ids: clusterIds })}
-          />
-          {scope.environment && scope.cluster_ids.length === 0 ? (
-            <span className="tj-workspace-context__hint">{t('workspace.clusterRequired')}</span>
-          ) : null}
-        </div>
-        <div className="tj-workspace-context__field">
-          <label htmlFor="workspace-namespaces">{t('workspace.namespacesLabel')}</label>
-          <Select
-            id="workspace-namespaces"
-            aria-label={t('workspace.namespacesLabel')}
-            mode={catalog?.allow_custom_namespaces ? 'tags' : 'multiple'}
-            allowClear
-            disabled={controlsDisabled || !scope.environment}
-            options={namespaceOptions}
-            placeholder={t('workspace.namespacesPlaceholder')}
-            tokenSeparators={[',']}
-            value={scope.namespaces}
-            onChange={(namespaces) => onChange({ ...scope, namespaces })}
-          />
-          <span className="tj-workspace-context__hint">
-            {scope.namespaces.length === 0
-              ? t('workspace.clusterWideNamespaceHint')
-              : t('workspace.namespaceMutationHint')}
-          </span>
-        </div>
+      <div className="tj-workspace-context__field">
+        <label htmlFor="workspace-clusters">{t('workspace.clustersLabel')}</label>
+        <Select
+          id="workspace-clusters"
+          aria-label={t('workspace.clustersLabel')}
+          mode="multiple"
+          allowClear
+          disabled={controlsDisabled || !scope.environment}
+          options={clusterOptions}
+          placeholder={t('workspace.clustersPlaceholder')}
+          status={scope.environment && scope.cluster_ids.length === 0 ? 'error' : undefined}
+          value={scope.cluster_ids}
+          onChange={(clusterIds) => onChange({ ...scope, cluster_ids: clusterIds })}
+        />
+        {scope.environment && scope.cluster_ids.length === 0 ? (
+          <span className="tj-workspace-context__hint">{t('workspace.clusterRequired')}</span>
+        ) : null}
+      </div>
+      <div className="tj-workspace-context__field">
+        <label htmlFor="workspace-namespaces">{t('workspace.namespacesLabel')}</label>
+        <Select
+          id="workspace-namespaces"
+          aria-label={t('workspace.namespacesLabel')}
+          mode={catalog?.allow_custom_namespaces ? 'tags' : 'multiple'}
+          allowClear
+          disabled={controlsDisabled || !scope.environment}
+          options={namespaceOptions}
+          placeholder={t('workspace.namespacesPlaceholder')}
+          tokenSeparators={[',']}
+          value={scope.namespaces}
+          onChange={(namespaces) => onChange({ ...scope, namespaces })}
+        />
+        <span className="tj-workspace-context__hint">
+          {scope.namespaces.length === 0
+            ? t('workspace.clusterWideNamespaceHint')
+            : t('workspace.namespaceMutationHint')}
+        </span>
       </div>
       {targets.error ? (
         <Alert

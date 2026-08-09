@@ -83,6 +83,26 @@ describe('WorkspaceScopeSelector', () => {
     expect(screen.getByLabelText('Scope state')).toHaveTextContent('"cluster_ids":[]')
   })
 
+  it('renders editable target fields as three peer columns without a nested scope group', async () => {
+    useAuthStore.getState().setToken('memory-token')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      environments: [{ name: 'prod' }],
+      clusters: [{ external_id: 'cluster-a', name: 'Primary', environment: 'prod' }],
+      namespaces: ['payments'],
+      allow_custom_environment: false,
+      allow_custom_namespaces: false,
+    })))
+
+    const { container } = render(<ScopeHarness />)
+
+    await screen.findByRole('combobox', { name: 'Environment' })
+    expect(container.querySelectorAll(
+      '.tj-workspace-context--editable > .tj-workspace-context__field',
+    )).toHaveLength(3)
+    expect(container.querySelector('.tj-workspace-context__scope')).not.toBeInTheDocument()
+    expect(screen.queryByText('Scope')).not.toBeInTheDocument()
+  })
+
   it('selects exact namespace claims without accepting arbitrary tags', async () => {
     const user = userEvent.setup()
     useAuthStore.getState().setToken('memory-token')
