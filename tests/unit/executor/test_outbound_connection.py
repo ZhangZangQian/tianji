@@ -39,6 +39,9 @@ class _Connection:
             raise StopAsyncIteration
         return self._incoming.pop(0)
 
+    async def close(self) -> None:
+        pass
+
 
 class _Handler:
     async def handle(self, request: ExecuteRequest) -> ExecuteResult:
@@ -169,20 +172,11 @@ async def test_permanent_control_plane_identity_rejection_ends_real_reconnect_lo
         ]
     )
 
-    class _Connections:
-        def __init__(self) -> None:
-            self.used = False
+    async def connect(*args: object, **kwargs: object) -> _Connection:
+        del args, kwargs
+        return connection
 
-        def __aiter__(self) -> _Connections:
-            return self
-
-        async def __anext__(self) -> _Connection:
-            if self.used:
-                raise StopAsyncIteration
-            self.used = True
-            return connection
-
-    monkeypatch.setattr("websockets.asyncio.client.connect", lambda *args, **kwargs: _Connections())
+    monkeypatch.setattr("websockets.asyncio.client.connect", connect)
     client = OutboundExecutorClient(
         identity=ExecutorIdentity("org-1", "cluster-a", "executor-a"), handler=_Handler()
     )
@@ -196,36 +190,40 @@ async def test_transient_connection_close_reconnects() -> None:
     """Would fail if a non-policy WebSocket close stopped the Executor reconnect loop."""
     connections = (_Connection([]), _Connection([]))
 
-    class _Connections:
-        def __init__(self) -> None:
-            self.index = 0
-
-        def __aiter__(self) -> _Connections:
-            return self
-
-        async def __anext__(self) -> _Connection:
-            if self.index == len(connections):
-                raise StopAsyncIteration
-            connection = connections[self.index]
-            self.index += 1
-            return connection
-
     client = OutboundExecutorClient(
-        identity=ExecutorIdentity("org-1", "cluster-a", "executor-a"), handler=_Handler()
+        identity=ExecutorIdentity("org-1", "cluster-a", "executor-a"),
+        handler=_Handler(),
+        reconnect_delay_seconds=0.01,
     )
     attempts: list[int] = []
+    reconnected = asyncio.Event()
+    connection_index = 0
+
+    async def connect(*args: object, **kwargs: object) -> _Connection:
+        nonlocal connection_index
+        del args, kwargs
+        connection = connections[min(connection_index, len(connections) - 1)]
+        connection_index += 1
+        return connection
 
     async def run_connection(connection: _Connection) -> None:
         del connection
         attempts.append(len(attempts))
         if len(attempts) == 1:
             raise ConnectionClosedError(Close(1011, "transient"), Close(1011, "transient"), True)
+        reconnected.set()
 
     client.run_connection = run_connection  # type: ignore[method-assign]
 
     from unittest.mock import patch
 
-    with patch("websockets.asyncio.client.connect", return_value=_Connections()):
-        await client.run_forever("wss://control-plane.example/connect", "token-a")
+    with patch("websockets.asyncio.client.connect", side_effect=connect):
+        task = asyncio.create_task(
+            client.run_forever("wss://control-plane.example/connect", "token-a")
+        )
+        await asyncio.wait_for(reconnected.wait(), timeout=1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
     assert attempts == [0, 1]
