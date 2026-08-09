@@ -22,6 +22,7 @@ from tianji_ops_agent.approvals.service import (
     CheckpointBinding,
     PreparedApproval,
 )
+from tianji_ops_agent.domain.models import Scope
 from tianji_ops_agent.domain.states import OperationSnapshot, OperationStatus
 from tianji_ops_agent.skills.registry import SkillRegistry
 from tianji_ops_agent.storage.repositories import ApprovalRecord
@@ -196,6 +197,37 @@ async def test_plain_chat_streams_response_without_operation(tmp_path: Path) -> 
     ]
     assert events[1].model_dump() == {"type": "message_delta", "text": "Hello back"}
     assert not any(event.type == "operation_created" for event in events)
+
+
+async def test_runtime_injects_target_scopes_into_model_system_prompt(
+    tmp_path: Path,
+) -> None:
+    model = CapturingChatModel(responses=iter(("Scoped response",)))
+    context = replace(
+        _run_context("run-scoped-prompt"),
+        target_scopes=(
+            Scope(
+                organization_id="org-1",
+                environment="prod",
+                cluster="cluster-a",
+                namespaces=("payments",),
+            ),
+        ),
+    )
+
+    _ = [
+        event
+        async for event in _runtime(model, tmp_path).run(
+            context,
+            TextInput(text="inspect the selected target"),
+        )
+    ]
+
+    provider_request = model.request_texts[-1]
+    assert '"environment":"prod"' in provider_request
+    assert '"cluster":"cluster-a"' in provider_request
+    assert '"namespaces":["payments"]' in provider_request
+    assert "hard instruction boundary" in provider_request
 
 
 async def test_model_middleware_redacts_user_evidence_before_provider_call(

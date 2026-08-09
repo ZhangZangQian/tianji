@@ -124,7 +124,11 @@ class DeepAgentRuntime:
             agent = create_deep_agent(
                 model=self._model_gateway.get_model(context.model_profile),
                 tools=self._tool_provider(context),
-                system_prompt=build_system_prompt(context.operation, locale=context.locale),
+                system_prompt=build_system_prompt(
+                    context.operation,
+                    locale=context.locale,
+                    target_scopes=context.target_scopes,
+                ),
                 skills=skill_sources or None,
                 middleware=self._middleware_factory(context, tracker),
                 backend=backend,
