@@ -31,6 +31,7 @@ it('keeps reasoning, tools, details, and evidence inside the conversation width'
   render(
     <AppProviders>
       <MessageTimeline
+        status="streaming"
         items={[
           {
             kind: 'message',

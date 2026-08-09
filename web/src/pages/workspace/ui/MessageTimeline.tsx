@@ -1,7 +1,7 @@
 import { Flex } from 'antd'
 import { useTranslation } from 'react-i18next'
 
-import type { WorkspaceTimelineItem } from '@/entities/agent-event/model/types'
+import type { WorkspaceStatus, WorkspaceTimelineItem } from '@/entities/agent-event/model/types'
 import { MarkdownMessage } from '@/shared/ui/MarkdownMessage'
 
 import { ReasoningBlock } from './ReasoningBlock'
@@ -113,11 +113,27 @@ function groupTimelineIntoTurns(items: WorkspaceTimelineItem[]): TimelineTurn[] 
   return turns
 }
 
+const ACTIVE_REASONING_STATUSES = new Set<WorkspaceStatus>(['streaming', 'reconnecting'])
+
+function isSubstantiveAgentItem(item: VisibleTimelineItem): boolean {
+  return item.kind === 'tool-call' || (item.kind === 'message' && item.text.length > 0)
+}
+
+function isReasoningActive(
+  items: VisibleTimelineItem[],
+  index: number,
+  status: WorkspaceStatus,
+): boolean {
+  return ACTIVE_REASONING_STATUSES.has(status) && !items.slice(index + 1).some(isSubstantiveAgentItem)
+}
+
 export function MessageTimeline({
   items,
+  status,
   onSuggestion,
 }: {
   items: WorkspaceTimelineItem[]
+  status: WorkspaceStatus
   approvalsDisabled?: boolean
   onApprovalDecision?(id: string, approved: boolean): Promise<void>
   onSuggestion?(text: string): void
@@ -143,9 +159,15 @@ export function MessageTimeline({
         return (
           <MessageRow key={turn.key} author="agent" timelineKind={null}>
             <div className="tj-agent-turn__items">
-              {turn.items.map((item) => {
+              {turn.items.map((item, index) => {
                 if (item.kind === 'reasoning') {
-                  return <ReasoningBlock key={item.id} reasoning={item} />
+                  return (
+                    <ReasoningBlock
+                      key={item.id}
+                      reasoning={item}
+                      active={isReasoningActive(turn.items, index, status)}
+                    />
+                  )
                 }
                 if (item.kind === 'tool-call') {
                   return <ToolCallCard key={`${item.callId}-${item.position}`} tool={item} />

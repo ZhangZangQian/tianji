@@ -7,9 +7,21 @@ import { MarkdownMessage } from '@/shared/ui/MarkdownMessage'
 
 import { TimelineEvidence } from './TimelineEvidence'
 
-export function ReasoningBlock({ reasoning }: { reasoning: WorkspaceReasoning }) {
+export function ReasoningBlock({
+  reasoning,
+  active,
+}: {
+  reasoning: WorkspaceReasoning
+  active: boolean
+}) {
   const { t } = useTranslation()
-  const [open, setOpen] = useState(true)
+  const [open, setOpen] = useState(active)
+  const [previousActive, setPreviousActive] = useState(active)
+
+  if (previousActive !== active) {
+    setPreviousActive(active)
+    if (previousActive && !active) setOpen(false)
+  }
 
   return (
     <details

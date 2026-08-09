@@ -188,7 +188,7 @@ export function WorkspacePage() {
           <ConnectionBanner status={state.status} error={state.error} connection={state.connection} />
         </div>
         <div className="tj-workspace__conversation">
-          <MessageTimeline items={state.timeline} onSuggestion={applySuggestion} />
+          <MessageTimeline items={state.timeline} status={state.status} onSuggestion={applySuggestion} />
         </div>
         <div className="tj-workspace__composer">
           <MessageComposer
