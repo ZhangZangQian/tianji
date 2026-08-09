@@ -216,4 +216,63 @@ describe('MessageTimeline', () => {
       expect(container.querySelector('.tj-reasoning')).not.toHaveAttribute('open')
     },
   )
+
+  it('keeps reopened historical reasoning open while a later turn starts and completes', async () => {
+    const user = userEvent.setup()
+    const historicalTurn = [
+      { kind: 'reasoning' as const, position: 1, id: 'reasoning-1', text: 'Historical reasoning.', evidence: [] },
+      { kind: 'message' as const, position: null, id: 'agent-after-reasoning-1', author: 'agent' as const, text: '', evidence: [] },
+    ]
+    const { rerender } = render(<MessageTimeline items={historicalTurn} status="streaming" />)
+    const historicalDetails = screen.getByText('Historical reasoning.').closest('details')
+
+    rerender(<MessageTimeline items={historicalTurn.slice(0, 1)} status="completed" />)
+    await user.click(historicalDetails!.querySelector('summary')!)
+
+    const activeLaterTurn = [
+      ...historicalTurn.slice(0, 1),
+      { kind: 'message' as const, position: null, id: 'user-2', author: 'user' as const, text: 'Check again.', evidence: [] },
+      { kind: 'reasoning' as const, position: 4, id: 'reasoning-4', text: 'Current reasoning.', evidence: [] },
+      { kind: 'message' as const, position: null, id: 'agent-after-reasoning-4', author: 'agent' as const, text: '', evidence: [] },
+    ]
+    rerender(<MessageTimeline items={activeLaterTurn} status="streaming" />)
+    const currentDetails = screen.getByText('Current reasoning.').closest('details')
+
+    expect(historicalDetails).toHaveAttribute('open')
+    expect(currentDetails).toHaveAttribute('open')
+
+    rerender(
+      <MessageTimeline
+        items={[
+          ...activeLaterTurn.slice(0, -1),
+          { kind: 'message', position: 5, id: 'agent-5', author: 'agent', text: 'Done.', evidence: [] },
+        ]}
+        status="completed"
+      />,
+    )
+
+    expect(historicalDetails).toHaveAttribute('open')
+    expect(currentDetails).not.toHaveAttribute('open')
+  })
+
+  it('keeps approval-completed reasoning open across reconnecting and waiting', async () => {
+    const user = userEvent.setup()
+    const activeItems = [
+      { kind: 'reasoning' as const, position: 1, id: 'reasoning-1', text: 'Approval reasoning.', evidence: [] },
+      { kind: 'message' as const, position: null, id: 'agent-after-reasoning-1', author: 'agent' as const, text: '', evidence: [] },
+    ]
+    const approvalItems = [
+      activeItems[0],
+      { kind: 'approval' as const, position: 2, id: 'approval-2', summary: 'Restart cluster', status: 'pending' as const },
+    ]
+    const { rerender } = render(<MessageTimeline items={activeItems} status="streaming" />)
+    const details = screen.getByText('Approval reasoning.').closest('details')
+
+    rerender(<MessageTimeline items={approvalItems} status="waiting-approval" />)
+    await user.click(details!.querySelector('summary')!)
+    rerender(<MessageTimeline items={approvalItems} status="reconnecting" />)
+    rerender(<MessageTimeline items={approvalItems} status="waiting-approval" />)
+
+    expect(details).toHaveAttribute('open')
+  })
 })

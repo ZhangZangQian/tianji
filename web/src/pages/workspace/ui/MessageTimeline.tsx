@@ -115,16 +115,17 @@ function groupTimelineIntoTurns(items: WorkspaceTimelineItem[]): TimelineTurn[] 
 
 const ACTIVE_REASONING_STATUSES = new Set<WorkspaceStatus>(['streaming', 'reconnecting'])
 
-function isSubstantiveAgentItem(item: VisibleTimelineItem): boolean {
-  return item.kind === 'tool-call' || (item.kind === 'message' && item.text.length > 0)
-}
-
-function isReasoningActive(
-  items: VisibleTimelineItem[],
-  index: number,
+function findActiveReasoning(
+  items: WorkspaceTimelineItem[],
   status: WorkspaceStatus,
-): boolean {
-  return ACTIVE_REASONING_STATUSES.has(status) && !items.slice(index + 1).some(isSubstantiveAgentItem)
+): WorkspaceTimelineItem | null {
+  if (!ACTIVE_REASONING_STATUSES.has(status)) return null
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index]
+    if (item.kind === 'message' && item.author === 'agent' && item.text.length === 0) continue
+    return item.kind === 'reasoning' ? item : null
+  }
+  return null
 }
 
 export function MessageTimeline({
@@ -138,6 +139,7 @@ export function MessageTimeline({
   onApprovalDecision?(id: string, approved: boolean): Promise<void>
   onSuggestion?(text: string): void
 }) {
+  const activeReasoning = findActiveReasoning(items, status)
   const turns = groupTimelineIntoTurns(items)
   if (turns.length === 0) {
     return (
@@ -159,13 +161,13 @@ export function MessageTimeline({
         return (
           <MessageRow key={turn.key} author="agent" timelineKind={null}>
             <div className="tj-agent-turn__items">
-              {turn.items.map((item, index) => {
+              {turn.items.map((item) => {
                 if (item.kind === 'reasoning') {
                   return (
                     <ReasoningBlock
                       key={item.id}
                       reasoning={item}
-                      active={isReasoningActive(turn.items, index, status)}
+                      active={item === activeReasoning}
                     />
                   )
                 }
