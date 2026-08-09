@@ -14,6 +14,7 @@ from kubernetes_asyncio.dynamic.exceptions import (
 )
 from kubernetes_asyncio.dynamic.resource import Resource, ResourceList
 
+from tianji_ops_agent.executor import kubernetes as kubernetes_module
 from tianji_ops_agent.executor.kubernetes import (
     InClusterKubernetesFacade,
     KubernetesApiError,
@@ -25,6 +26,93 @@ from tianji_ops_agent.executor.protocol import (
     ExecutorAuthorization,
 )
 from tianji_ops_agent.executor.sandbox import ShellExecutionOutput
+
+
+def _invoke_kind_suggestion(
+    requested_kind: str,
+    api_version: str | None,
+    resources: tuple[ResourceDescriptor, ...],
+) -> str | None:
+    suggestion_function = getattr(
+        kubernetes_module,
+        "_suggest_resource_kind",
+        None,
+    )
+    assert callable(suggestion_function)
+    return suggestion_function(requested_kind, api_version, resources)
+
+
+@pytest.mark.parametrize(
+    ("requested_kind", "expected"),
+    [
+        ("nodes", "Node"),
+        ("node", "Node"),
+        ("Ndoe", "Node"),
+        ("Node", None),
+        ("totally-unrelated", None),
+    ],
+)
+def test_resource_kind_suggestions_are_conservative(
+    requested_kind: str,
+    expected: str | None,
+) -> None:
+    resources = (
+        ResourceDescriptor(
+            api_version="v1",
+            kind="Node",
+            plural="nodes",
+            namespaced=False,
+        ),
+        ResourceDescriptor(
+            api_version="v1",
+            kind="Pod",
+            plural="pods",
+            namespaced=True,
+        ),
+    )
+
+    assert _invoke_kind_suggestion(requested_kind, None, resources) == expected
+
+
+def test_resource_kind_suggestion_rejects_near_equal_candidates() -> None:
+    resources = (
+        ResourceDescriptor(
+            api_version="example.io/v1",
+            kind="NodePool",
+            plural="nodepools",
+            namespaced=False,
+        ),
+        ResourceDescriptor(
+            api_version="example.io/v1",
+            kind="NodePoll",
+            plural="nodepolls",
+            namespaced=False,
+        ),
+    )
+
+    assert _invoke_kind_suggestion("NodePol", None, resources) is None
+
+
+def test_resource_kind_suggestion_respects_api_version() -> None:
+    resources = (
+        ResourceDescriptor(
+            api_version="example.io/v1",
+            kind="Widget",
+            plural="widgets",
+            namespaced=True,
+        ),
+        ResourceDescriptor(
+            api_version="other.io/v1",
+            kind="WidgetSet",
+            plural="widgets",
+            namespaced=True,
+        ),
+    )
+
+    assert (
+        _invoke_kind_suggestion("widgets", "example.io/v1", resources)
+        == "Widget"
+    )
 
 
 class FakeKubernetesFacade:

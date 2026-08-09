@@ -8,6 +8,7 @@ import hmac
 import json
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
+from difflib import SequenceMatcher
 from typing import Any, Literal, Protocol, cast
 
 from kubernetes_asyncio import client as kubernetes_client
@@ -1297,6 +1298,49 @@ def _changed_paths(
         elif left != right:
             paths.append(path)
     return tuple(paths)
+
+
+def _suggest_resource_kind(
+    requested_kind: str,
+    api_version: str | None,
+    resources: Sequence[ResourceDescriptor],
+) -> str | None:
+    normalized = requested_kind.casefold()
+    aliases_by_kind: dict[str, set[str]] = {}
+    for resource in resources:
+        if api_version is not None and resource.api_version != api_version:
+            continue
+        aliases_by_kind.setdefault(resource.kind, set()).update(
+            {resource.kind.casefold(), resource.plural.casefold()}
+        )
+
+    exact = sorted(
+        kind for kind, aliases in aliases_by_kind.items() if normalized in aliases
+    )
+    if len(exact) == 1:
+        return exact[0] if exact[0] != requested_kind else None
+    if exact:
+        return None
+
+    scores = sorted(
+        (
+            max(
+                SequenceMatcher(None, normalized, alias).ratio()
+                for alias in aliases
+            ),
+            kind,
+        )
+        for kind, aliases in aliases_by_kind.items()
+        if aliases
+    )
+    if not scores:
+        return None
+    best_score, best_kind = scores[-1]
+    if best_score < 0.75:
+        return None
+    if len(scores) > 1 and best_score - scores[-2][0] <= 0.10:
+        return None
+    return best_kind
 
 
 def _canonical_hash(value: Mapping[str, object]) -> str:
