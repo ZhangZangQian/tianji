@@ -19,6 +19,7 @@ import { ApiError } from '@/shared/api/ApiError'
 import { ConnectionBanner } from './ui/ConnectionBanner'
 import { MessageComposer } from './ui/MessageComposer'
 import { MessageTimeline } from './ui/MessageTimeline'
+import { useConversationAutoScroll } from './ui/useConversationAutoScroll'
 
 const DEFAULT_SCOPE: ConversationScope = { environment: null, cluster_ids: [], namespaces: [] }
 
@@ -26,6 +27,7 @@ export function WorkspacePage() {
   const { t } = useTranslation()
   const token = useAuthStore((state) => state.token) ?? ''
   const [state, dispatch] = useReducer(workspaceReducer, undefined, createInitialWorkspaceState)
+  const { conversationRef, onConversationScroll } = useConversationAutoScroll(state.timeline)
   const [draft, setDraft] = useState('')
   const [conversationId, setConversationId] = useState<string | null>(null)
   const [runId, setRunId] = useState<string | null>(null)
@@ -187,7 +189,11 @@ export function WorkspacePage() {
         <div className="tj-workspace__banner">
           <ConnectionBanner status={state.status} error={state.error} connection={state.connection} />
         </div>
-        <div className="tj-workspace__conversation">
+        <div
+          className="tj-workspace__conversation"
+          ref={conversationRef}
+          onScroll={onConversationScroll}
+        >
           <MessageTimeline items={state.timeline} status={state.status} onSuggestion={applySuggestion} />
         </div>
         <div className="tj-workspace__composer">
