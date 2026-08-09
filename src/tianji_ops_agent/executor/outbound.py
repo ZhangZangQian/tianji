@@ -144,12 +144,16 @@ class OutboundExecutorClient:
         identity: ExecutorIdentity,
         handler: ExecutorRequestHandler,
         heartbeat_interval_seconds: float = 15,
+        reconnect_delay_seconds: float = 1,
     ) -> None:
         if heartbeat_interval_seconds <= 0:
             raise ValueError("heartbeat interval must be positive")
+        if reconnect_delay_seconds <= 0:
+            raise ValueError("reconnect delay must be positive")
         self._identity = identity
         self._handler = handler
         self._heartbeat_interval_seconds = heartbeat_interval_seconds
+        self._reconnect_delay_seconds = reconnect_delay_seconds
 
     async def run_connection(self, connection: ExecutorWireConnection) -> None:
         hello = ExecutorHello(
@@ -193,20 +197,32 @@ class OutboundExecutorClient:
 
     async def run_forever(self, control_plane_url: str, bearer_token: str) -> None:
         """Reconnect until cancellation; the bearer token stays in the HTTP handshake only."""
-        from websockets.asyncio.client import connect
+        from websockets.asyncio.client import connect, process_exception
         from websockets.exceptions import ConnectionClosed
 
-        async for connection in connect(
-            control_plane_url,
-            additional_headers={"Authorization": f"Bearer {bearer_token}"},
-            max_size=1_048_576,
-        ):
+        while True:
+            try:
+                connection = await connect(
+                    control_plane_url,
+                    additional_headers={"Authorization": f"Bearer {bearer_token}"},
+                    max_size=1_048_576,
+                )
+            except Exception as exc:
+                fatal = process_exception(exc)
+                if fatal is exc:
+                    raise
+                if fatal is not None:
+                    raise fatal from exc
+                await asyncio.sleep(self._reconnect_delay_seconds)
+                continue
             try:
                 await self.run_connection(cast(ExecutorWireConnection, connection))
             except ConnectionClosed as exc:
                 if exc.rcvd is not None and exc.rcvd.code == 1008:
                     raise
-                continue
+            finally:
+                await connection.close()
+            await asyncio.sleep(self._reconnect_delay_seconds)
 
     async def _heartbeat_loop(self, connection: ExecutorWireConnection, generation: object) -> None:
         while True:
